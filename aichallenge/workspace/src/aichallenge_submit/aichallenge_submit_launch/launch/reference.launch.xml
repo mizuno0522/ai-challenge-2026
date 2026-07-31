@@ -12,6 +12,26 @@
        Switch tracks by editing this default (and match it with the simulator's venue arg); pass track:= to override. -->
   <arg name="track" default="citycircuit" description="track preset: citycircuit, kashiwanoha"/>
   <arg name="track_subdir" default="$(eval &quot;'' if '$(var track)' == 'citycircuit' else '$(var track)/'&quot;)"/>
+  <!-- Behavior-tree overtaking. bt_navigator sits between the raceline generator and the
+       MPC: it watches /v2x/vehicle_positions and republishes the base trajectory with a
+       lateral offset when a rival is ahead. Its tuned configs and the mincurv base line
+       exist for citycircuit only, so other tracks keep the plain raceline path. -->
+  <arg name="use_bt_navigator" default="$(eval &quot;'true' if '$(var track)' == 'citycircuit' else 'false'&quot;)"/>
+  <!-- 追い越しパラメータの切り替え。既定はレース用。Safety Gate を回すときだけ
+       dry_aggressive.yaml を指定する（両者の想定シーンの違いは下の node のコメント参照）。 -->
+  <arg name="bt_navigator_params"
+       default="$(find-pkg-share bt_navigator)/config/racing.yaml"/>
+  <!-- Base raceline fed to the planner. On citycircuit this must be the same mincurv line
+       the MPC follows (config.yaml: env/final_ver3/traj_mincurv_opt.csv), otherwise routing
+       through bt_navigator costs lap time even when it is just passing the path through.
+       2026-07-28: the _opt_ file re-optimises the line for lap time under the limits
+       measured from run 20260728-214527 (accel only ~0.4 m/s^2, so corner exit speed
+       dominates). Minimum radius 2.92 to 3.49 m and minimum speed 21.3 to 23.3 km/h,
+       at the same 1.79 m wall clearance as the old line and a LOWER peak steering rate
+       (p99 0.60 vs 0.44 rad/s, against the 0.70 steer_rate_max). Revert by dropping the
+       '_opt' from both this file and config.yaml; they must always be the same line. -->
+  <arg name="base_raceline_file"
+       default="$(eval &quot;'traj_mincurv_opt2_final_ver3.csv' if '$(var track)' == 'citycircuit' else '$(var track)/raceline_awsim_30km_from_garage.csv'&quot;)"/>
   <!-- Map -->
   <arg name="lanelet2_map_file" default="$(var track_subdir)lanelet2_map.osm" description="lanelet2 map file name"/>
   <arg name="pointcloud_map_file" default="pointcloud_map.pcd" description="pointcloud map file name"/>
@@ -128,11 +148,68 @@
       <push-ros-namespace namespace="scenario_planning"/>
 
       <!-- Customizable -->
-      <node pkg="simple_trajectory_generator" exec="simple_trajectory_generator_node" name="simple_trajectory_generator" output="screen">
-            <param name="csv_path" value="$(find-pkg-share simple_trajectory_generator)/data/$(var track_subdir)raceline_awsim_30km_from_garage.csv"/>
+      <!-- With bt_navigator: isolate the base line on raw_trajectory so bt_navigator owns
+           the `trajectory` topic the MPC subscribes to. -->
+      <node pkg="simple_trajectory_generator" exec="simple_trajectory_generator_node" name="simple_trajectory_generator" output="screen"
+            if="$(var use_bt_navigator)">
+            <param name="csv_path" value="$(find-pkg-share simple_trajectory_generator)/data/$(var base_raceline_file)"/>
+            <param name="z" value="6.5"/>
+            <!-- The node publishes "trajectory" (simple_trajectory_generator.cpp); divert it. -->
+            <remap from="trajectory" to="raw_trajectory"/>
+      </node>
+
+      <!-- Without bt_navigator: publish `trajectory` directly, as before. -->
+      <node pkg="simple_trajectory_generator" exec="simple_trajectory_generator_node" name="simple_trajectory_generator" output="screen"
+            unless="$(var use_bt_navigator)">
+            <param name="csv_path" value="$(find-pkg-share simple_trajectory_generator)/data/$(var base_raceline_file)"/>
             <param name="z" value="6.5"/>
       </node>
-      
+
+      <!-- Overtaking is silently absent whenever use_bt_navigator is false. A cloud
+           qualifying run (2026-07-30) went the whole race with no bt_navigator process
+           and nobody noticed until the rosbag was analysed afterwards: 4 contacts with
+           rivals, and the mpc-side V2X check reported "front none" for all 364 samples
+           while a rival sat within 8 m for 15% of the race. Say so out loud at startup. -->
+      <log message="OVERTAKE DISABLED: use_bt_navigator=false (track=$(var track)). No rival detection, no passing." unless="$(var use_bt_navigator)"/>
+
+      <!-- Behavior Tree navigator: rival detection ahead -> overtake / cruise decision. -->
+      <node pkg="bt_navigator" exec="bt_navigator_node" name="bt_navigator_node" output="screen"
+            if="$(var use_bt_navigator)">
+        <param name="use_sim_time" value="$(var use_sim_time)"/>
+        <param name="bt_xml_path" value="$(find-pkg-share bt_navigator)/config/behavior_tree.xml"/>
+        <!-- Overtaking parameters. racing.yaml / dry_aggressive.yaml / wet_safety.yaml are
+             interchangeable, but they are NOT tuned for the same problem:
+               racing.yaml        … 走行中のライバルを速度域で抜く（レース本番）
+               dry_aggressive.yaml … Safety Gate scenario2（静止カート・狭所・接近距離7m）
+             両者は offset_d / maneuver_length / max_lateral_accel が大きく異なる。
+             Gate 用の値でレースをすると offset_d(0.9m) < min_overtake_clearance(1.45m) と
+             なり、追い越しが原理的に成立しない（2026-07-28 実測、詳細は racing.yaml 冒頭）。
+             Safety Gate を回すときは bt_navigator_params を dry_aggressive.yaml に戻すこと。 -->
+        <param from="$(var bt_navigator_params)"/>
+        <!-- Own ID, used to drop ego from the V2X array. -->
+        <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
+        <!-- Measured drivable corridor of the reference line. Without it the avoidance
+             offset ignores the track width, which is what used to steer into walls.
+             MUST be regenerated whenever base_raceline_file changes: ub/lb are the room
+             measured *from the line being offset*, so a corridor belonging to a different
+             line clamps against the wrong geometry. corridor_opt.csv goes with
+             traj_mincurv_opt; corridor.csv goes with the original traj_mincurv. -->
+        <param name="corridor_csv"
+               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/corridor_opt2.csv"/>
+        <!-- Occupancy grid, used to measure the room actually left of/right of the car
+             from its own pose. corridor_csv is measured from the reference line, and the
+             car sits 2-3 m off that line in corners, so the CSV alone lets the offset add
+             on top of the cornering deviation and reach the wall. The official penalty
+             breakdown of the 2026-07-31 baseline was 21 wall / 24 total, which is that.
+             Same map the MPC uses; if it is missing the node falls back to the CSV. -->
+        <param name="occupancy_grid_yaml"
+               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/occupancy_grid_map.yaml"/>
+        <remap from="input/odometry" to="/localization/kinematic_state"/>
+        <remap from="input/base_trajectory" to="raw_trajectory"/>
+        <remap from="input/rivals" to="/v2x/vehicle_positions"/>
+        <remap from="output/mpc_trajectory" to="trajectory"/>
+      </node>
+
     </group>
   </group>
 
@@ -148,6 +225,9 @@
     <include file="$(find-pkg-share aichallenge_submit_launch)/launch/control/mpc.launch.xml">
       <arg name="use_sim_time" value="$(var use_sim_time)"/>
       <arg name="track" value="$(var track)"/>
+      <!-- Avoidance is bt_navigator's lateral offset. MPC's own grid-map search adds
+           solve latency and can stall the vehicle, so keep it explicitly off. -->
+      <arg name="use_obstacle_avoidance" value="false"/>
     </include>
   </group>
 
@@ -169,6 +249,17 @@
 
   <group if="$(eval &quot;'$(var control_method)' == 'rl_train'&quot;)">
     <include file="$(find-pkg-share aichallenge_submit_launch)/launch/control/rl_train.launch.xml"/>
+  </group>
+
+  <!-- Boost item supervisor: AWSIM's official boost item is SIM-only (/awsim/status,
+       /awsim/cmd), independent of the control method / MPC-side boost hack above. -->
+  <group if="$(var use_sim_time)">
+    <include file="$(find-pkg-share multi_purpose_mpc_ros)/launch/boost_supervisor.launch.xml">
+      <arg name="track" value="$(var track)"/>
+      <!-- bt_navigator decides whether the way ahead is clear. If it is not running there
+           is nobody to ask, so let the boost fire on its race-state/geometry gates alone. -->
+      <arg name="require_permission" value="$(var use_bt_navigator)"/>
+    </include>
   </group>
 
   <!-- Map -->

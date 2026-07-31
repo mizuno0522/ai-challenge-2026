@@ -1,4 +1,4 @@
-from .numpy.layers import (
+from numpy_nn_common.layers import (
     relu,
     tanh,
     linear,
@@ -6,7 +6,7 @@ from .numpy.layers import (
     conv2d,
 )
 
-from .numpy.initializers import (
+from numpy_nn_common.initializers import (
     kaiming_normal_init,
     zeros_init,
 )

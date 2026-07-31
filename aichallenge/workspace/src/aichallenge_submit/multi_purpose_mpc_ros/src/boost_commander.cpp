@@ -23,8 +23,8 @@ BoostCommander::BoostCommander(rclcpp::Node::SharedPtr node)
 
 void BoostCommander::run()
 {
-  rclcpp::Rate high_rate(1700);
-  rclcpp::Rate low_rate(50);
+  rclcpp::Rate high_rate(kBoostPublishRateHz);
+  rclcpp::Rate low_rate(kNormalPublishRateHz);
 
   while (rclcpp::ok())
   {

@@ -28,15 +28,30 @@ make eval → run_evaluation.bash → evaluation.launch.xml
 
 | スクリプト | 用途 | 引数 | 主な設定 |
 |---|---|---|---|
-| `eval.sh` | 評価 | - | 1台 / 6 laps / 600s / count開始 / handicap・wall-recovery・ranking off |
+| `qualify.sh` | **クラウド予選の再現** | 車両数 N（既定 3） | 3台 / 6 laps / 600s / sync開始 / collisions・handicap・wall-recovery・ranking **すべて on**（＝AWSIM の既定） |
+| `eval.sh` | 単独ラップタイム評価 | - | 1台 / 6 laps / 600s / sync開始 / handicap・wall-recovery・ranking off |
 | `dev.sh` | 開発 | 車両数 N（既定 1） | unlimited laps・timeout / count開始 / handicap・wall-recovery・ranking off |
-| `parallel.sh` | 複数台レース | - | 3台 / 6 laps / 600s / sync開始 / handicap・ranking・start-random off / wall-recovery off |
+| `parallel.sh` | 複数台レース（開発用） | - | 3台 / 6 laps / 600s / sync開始 / collisions・handicap・wall-recovery・ranking on / start-random off |
 | `gate.sh` | Safety Gate テスト | テスト番号 1/2/3/all（既定 all） | 1台。all は test1〜3 を順次実行 |
 | `sample-scenario.sh` | シナリオ指定起動 | - | `StreamingAssets/Race/official.yaml` を `--scenario` で読み込む |
 | `multiplay-server.sh` | Multiplay 専用サーバー | - | `-batchmode -nographics`、port 7777 |
 | `multiplay-host.sh` | Multiplay ホスト | - | 127.0.0.1:7777、vehicle-index 1 |
 | `multiplay-client.sh` | Multiplay クライアント | - | 127.0.0.1:7777、vehicle-index 1 |
 | `simulator.sh`（既定） | 引数なし素起動 | - | 起動時UIで設定を選択 |
+
+### どのモードで測るか
+
+**順位・追い越し・接触を見るときは `qualify.sh` を使うこと。** `eval.sh` は1台走行なので
+接触も追い越しも構造的に起こらず、単独ラップタイムの A/B にしか使えない。実際 2026-07-30 に、
+手元 `eval` で 40-41s/lap・ペナルティ0 だった同じコードが、クラウド予選では接触4-8回で
+2位に終わっている。クラウドとの差は「3台 / `--collisions on` / `--handicap on` /
+`--wall-recovery on`」の4点で、`qualify.sh` はそれを AWSIM の既定値どおりに揃えたもの。
+
+- `--handicap on` … 先頭車の加速度上限を下げる。同一走行の実測（クリーンエア・指令a_max張り付き時の
+  p95 dv/dt）で 先頭時 0.30-0.51 m/s² / 非先頭時 0.55-0.81 m/s²。
+- `--collisions on` … 車車間の当たり判定。off だと接触ペナルティが一切発生しない。
+- `--wall-recovery on` … 接触時に速度が **+1.39 m/s (5 km/h) に約10秒固定**されてから解放される。
+  1回あたり再加速込みで実測18-40秒の損失（1周43秒）。
 
 - start-mode: `dev.sh` は count（全車接地後にカウントダウン開始、`/admin/awsim/start` 不要）。
   `eval.sh` / `parallel.sh` は sync（`/admin/awsim/start` 待ち。評価では awsim_state_manager が

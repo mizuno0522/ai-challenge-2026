@@ -14,6 +14,9 @@
     <param name="use_sim_time" value="$(var use_sim_time)"/>
     <param name="use_boost_acceleration" value="false"/>
     <param name="use_obstacle_avoidance" value="$(var use_obstacle_avoidance)"/>
-    <param name="use_stats" value="false"/>
+    <!-- Logs control-loop rate and per-block timings. Needed to tell a genuine CPU
+         shortfall (e.g. dev2/dev3 running several Autoware stacks at once) apart from a
+         planning bug. Set back to false once the numbers are known. -->
+    <param name="use_stats" value="true"/>
   </node>
 </launch>

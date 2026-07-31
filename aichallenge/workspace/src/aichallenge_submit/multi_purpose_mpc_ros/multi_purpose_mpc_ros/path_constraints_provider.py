@@ -21,14 +21,14 @@ from nav_msgs.msg import Odometry
 from autoware_auto_planning_msgs.msg import Trajectory
 
 # Multi_Purpose_MPC
-from multi_purpose_mpc_ros.core.map import Map, Obstacle
+from multi_purpose_mpc_ros.core.map import Obstacle
 from multi_purpose_mpc_ros.core.reference_path import ReferencePath
 from multi_purpose_mpc_ros.core.spatial_bicycle_models import BicycleModel
 from multi_purpose_mpc_ros.core.MPC import MPC
-from multi_purpose_mpc_ros.core.utils import load_waypoints, kmh_to_m_per_sec, load_ref_path
+from multi_purpose_mpc_ros.core.utils import load_waypoints, kmh_to_m_per_sec
 
 # Project
-from multi_purpose_mpc_ros.common import convert_to_namedtuple, file_exists
+from multi_purpose_mpc_ros.common import convert_to_namedtuple, file_exists, build_map_and_reference_path
 from multi_purpose_mpc_ros.obstacle_manager import ObstacleManager
 from multi_purpose_mpc_ros_msgs.msg import PathConstraints, BorderCells
 
@@ -114,39 +114,6 @@ class PathConstraintsProvider(Node):
             self._obstacles_updated = True
 
     def _initialize(self) -> None:
-        def create_map() -> Map:
-            return Map(self.in_pkg_share(self._cfg.map.yaml_path)) # type: ignore
-
-        def create_ref_path(map: Map) -> ReferencePath:
-            cfg_ref_path = self._cfg.reference_path # type: ignore
-
-            is_ref_path_given = cfg_ref_path.csv_path != "" # type: ignore
-            if is_ref_path_given:
-                print("Using given reference path")
-                wp_x, wp_y, _, _ = load_ref_path(self.in_pkg_share(self._cfg.reference_path.csv_path)) # type: ignore
-                return ReferencePath(
-                    map,
-                    wp_x,
-                    wp_y,
-                    cfg_ref_path.resolution,
-                    cfg_ref_path.smoothing_distance,
-                    cfg_ref_path.max_width,
-                    cfg_ref_path.circular)
-
-            else:
-                print("Using waypoints to create reference path")
-                wp_x, wp_y = load_waypoints(self.in_pkg_share(self._cfg.waypoints.csv_path)) # type: ignore
-
-                return ReferencePath(
-                    map,
-                    wp_x,
-                    wp_y,
-                    cfg_ref_path.resolution,
-                    cfg_ref_path.smoothing_distance,
-                    cfg_ref_path.max_width,
-                    cfg_ref_path.circular)
-
-
         def create_obstacles() -> List[Obstacle]:
             use_csv_obstacles = self._cfg.obstacles.csv_path != "" # type: ignore
             if use_csv_obstacles:
@@ -207,8 +174,8 @@ class PathConstraintsProvider(Node):
                 "v_min": 0.0, "v_max": mpc_config.v_max, "ay_max": mpc_config.ay_max}
             car.reference_path.compute_speed_profile(speed_profile_constraints)
 
-        self._map = create_map()
-        self._reference_path = create_ref_path(self._map)
+        self._map, self._reference_path = build_map_and_reference_path(
+            self._cfg, self.in_pkg_share, self.get_logger().info)
         self._obstacles = create_obstacles()
         self._car = create_car(self._reference_path)
         self._mpc_cfg, self._mpc = create_mpc(self._car)

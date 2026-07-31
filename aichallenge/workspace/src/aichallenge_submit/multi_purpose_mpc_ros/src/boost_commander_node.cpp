@@ -10,9 +10,10 @@ int main(int argc, char *argv[])
 
   rclcpp::executors::MultiThreadedExecutor executor;
   executor.add_node(node);
-  std::thread([&executor]() { executor.spin(); }).detach();
+  std::thread executor_thread([&executor]() { executor.spin(); });
   command_publisher->run();
 
   rclcpp::shutdown();
+  executor_thread.join();
   return EXIT_SUCCESS;
 }

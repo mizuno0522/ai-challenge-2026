@@ -1,5 +1,10 @@
 from typing import List, Tuple
+import numpy as np
 import pandas as pd
+
+def wrap_to_pi(angle):
+    """Wraps an angle (or array of angles) in radians to [-pi, pi)."""
+    return np.mod(angle + np.pi, 2 * np.pi) - np.pi
 
 def format_time(seconds):
     minutes = int(seconds // 60)

@@ -33,6 +33,7 @@ install(PROGRAMS
   scripts/run_mpc_simulation.bash
   scripts/run_reference_path_visualizer.bash
   scripts/run_reference_velocity_configulator.bash
+  scripts/run_boost_supervisor.bash
   scripts/path_constraints_provider.bash
   scripts/mpc_controller
   scripts/mpc_simulation
@@ -42,6 +43,7 @@ install(PROGRAMS
   scripts/publish_initialpose_gnss
   scripts/reference_path_visualizer
   scripts/reference_velocity_configulator
+  scripts/boost_supervisor
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -62,6 +64,11 @@ execute_process(
 )
 if(install_result)
     message(FATAL_ERROR "Failed to install python dependencies in virtual environment")
+endif()
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_multi_purpose_mpc_ros_python test)
 endif()
 
 ament_auto_package(INSTALL_TO_SHARE

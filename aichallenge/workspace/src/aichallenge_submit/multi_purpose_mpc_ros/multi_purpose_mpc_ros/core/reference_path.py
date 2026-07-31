@@ -1,11 +1,12 @@
 from typing import List, Optional
+import logging
 import numpy as np
 import numpy.ma as ma
 import math
 import copy
 from multi_purpose_mpc_ros.core.map import Map, Obstacle
+from multi_purpose_mpc_ros.core.utils import wrap_to_pi
 from skimage.draw import line_aa
-import matplotlib.pyplot as plt
 from scipy import sparse
 import osqp
 import itertools
@@ -160,7 +161,7 @@ class BorderCells:
 
 class ReferencePath:
     def __init__(self, map, wp_x, wp_y, resolution, smoothing_distance,
-                 max_width, circular):
+                 max_width, circular, width_source=None):
         """
         Reference Path object. Create a reference trajectory from specified
         corner points with given resolution. Smoothing around corners can be
@@ -174,6 +175,10 @@ class ReferencePath:
         path by averaging neighborhood of waypoints
         :param max_width: maximum width of path to both sides in m
         :param circular: True if path circular
+        :param width_source: an already-measured ReferencePath to take corridor bounds
+        from, instead of re-running the (expensive) occupancy-grid raycast. Use for
+        repeated rebuilds during a run: the walls do not move, so the bounds only need
+        shifting by this path's lateral displacement from the measured one.
         """
 
         self.org_wp_x = wp_x
@@ -205,7 +210,20 @@ class ReferencePath:
         self.length, self.segment_lengths = self._compute_length()
 
         # Compute path width (attribute of each waypoint)
-        self._compute_width(max_width=max_width)
+        # _compute_width() raycasts 9 directions to both sides of every waypoint against
+        # the occupancy grid: measured at 247ms average / 343ms worst case. With
+        # update_by_topic (bt_navigator offsets arriving ~10Hz) this rebuild happens
+        # continuously and alone dropped the control loop from 40Hz to ~6.6Hz.
+        #
+        # These bounds are NOT optional padding: measured on citycircuit, the real
+        # corridor half-width is 1.73-4.01m and is below max_width(6.0) at 100% of
+        # waypoints. Dropping them and using max_width lets the MPC plan up to 4.27m
+        # outside the wall. So instead of skipping, reuse the bounds already measured
+        # on the initial CSV path -- the walls do not move, only this path does.
+        if width_source is not None:
+            self._adopt_width_from(width_source, max_width)
+        else:
+            self._compute_width(max_width=max_width)
 
         self.path_constraints: Optional[List[np.ndarray]] = None
         self.border_cells = BorderCells()
@@ -227,6 +245,49 @@ class ReferencePath:
             wp.dynamic_border_cells = copy.deepcopy(wp.static_border_cells)
             wp.ub_sm = copy.deepcopy(wp.ub)
             wp.lb_sm = copy.deepcopy(wp.lb)
+
+    def _adopt_width_from(self, source: 'ReferencePath', max_width: float) -> None:
+        """Take corridor bounds from an already-measured path instead of raycasting.
+
+        The occupancy grid is static, so the walls sit where `source` measured them.
+        This path is the same track line displaced sideways (bt_navigator's avoidance
+        offset), so for each waypoint we find the nearest measured waypoint and shift
+        its bounds by our signed lateral displacement from it: move 1m to the left and
+        there is 1m less room on the left and 1m more on the right.
+        """
+        src_xy = np.array([(wp.x, wp.y) for wp in source.waypoints])
+        src_psi = np.array([wp.psi for wp in source.waypoints])
+        src_ub = np.array([wp.ub for wp in source.waypoints])
+        src_lb = np.array([wp.lb for wp in source.waypoints])
+
+        own_xy = np.array([(wp.x, wp.y) for wp in self.waypoints])
+
+        # Nearest measured waypoint for each of ours (one vectorised pass).
+        d = own_xy[:, None, :] - src_xy[None, :, :]
+        nearest = np.argmin(np.einsum('ijk,ijk->ij', d, d), axis=1)
+
+        # Signed lateral displacement, positive to the left, in the measured
+        # waypoint's frame -- the same convention _compute_width() uses for ub/lb.
+        psi = src_psi[nearest]
+        dx = own_xy[:, 0] - src_xy[nearest, 0]
+        dy = own_xy[:, 1] - src_xy[nearest, 1]
+        lateral = -dx * np.sin(psi) + dy * np.cos(psi)
+
+        ub = np.clip(src_ub[nearest] - lateral, None, max_width)
+        lb = np.clip(src_lb[nearest] - lateral, -max_width, None)
+
+        for i, wp in enumerate(self.waypoints):
+            # A path offset further than the corridor allows leaves no feasible room.
+            # Collapse to a point rather than emitting an inverted interval; MPC's
+            # safety-margin relaxation then handles it.
+            if ub[i] < lb[i]:
+                wp.ub = wp.lb = 0.0
+            else:
+                wp.ub = float(ub[i])
+                wp.lb = float(lb[i])
+            wp.static_border_cells = source.waypoints[nearest[i]].static_border_cells
+
+        self.reset_dynamic_constraints()
 
     def set_v_ref(self, v_ref: List[float]) -> None:
         for wp, v in zip(self.waypoints, v_ref):
@@ -261,14 +322,20 @@ class ReferencePath:
         wp_y = [wp for segment in wp_y for wp in segment] + [gp_y]
 
         # Smooth path
-        wp_xs = []
-        wp_ys = []
-        for wp_id in range(self.smoothing_distance, len(wp_x) -
-                                                    self.smoothing_distance):
-            wp_xs.append(np.mean(wp_x[wp_id - self.smoothing_distance:wp_id
-                                            + self.smoothing_distance + 1]))
-            wp_ys.append(np.mean(wp_y[wp_id - self.smoothing_distance:wp_id
-                                            + self.smoothing_distance + 1]))
+        # With smoothing_distance == 0 the window average is just the point itself, so
+        # skip the per-point np.mean() calls entirely (this runs on every rebuild).
+        if self.smoothing_distance == 0:
+            wp_xs = list(wp_x)
+            wp_ys = list(wp_y)
+        else:
+            wp_xs = []
+            wp_ys = []
+            for wp_id in range(self.smoothing_distance, len(wp_x) -
+                                                        self.smoothing_distance):
+                wp_xs.append(np.mean(wp_x[wp_id - self.smoothing_distance:wp_id
+                                                + self.smoothing_distance + 1]))
+                wp_ys.append(np.mean(wp_y[wp_id - self.smoothing_distance:wp_id
+                                                + self.smoothing_distance + 1]))
 
         # Construct list of waypoint objects
         waypoints = list(zip(wp_xs, wp_ys))
@@ -316,8 +383,7 @@ class ReferencePath:
                 prev_wp = np.array(waypoint_coordinates[wp_id - 1])
                 dif_behind = current_wp - prev_wp
                 angle_behind = np.arctan2(dif_behind[1], dif_behind[0])
-                angle_dif = np.mod(psi - angle_behind + math.pi, 2 * math.pi) \
-                            - math.pi
+                angle_dif = wrap_to_pi(psi - angle_behind)
                 kappa = angle_dif / (dist_ahead + self.eps)
 
             waypoints.append(Waypoint(x, y, psi, kappa))
@@ -357,10 +423,8 @@ class ReferencePath:
 
         # Iterate over all waypoints
         for wp_id, wp in enumerate(self.waypoints):
-            left_angle = np.mod(wp.psi + math.pi / 2 + math.pi,
-                             2 * math.pi) - math.pi
-            right_angle = np.mod(wp.psi - math.pi / 2 + math.pi,
-                               2 * math.pi) - math.pi
+            left_angle = wrap_to_pi(wp.psi + math.pi / 2)
+            right_angle = wrap_to_pi(wp.psi - math.pi / 2)
 
             # Get pixel coordinates of waypoint
             wp_x, wp_y = self.map.w2m(wp.x, wp.y)
@@ -456,7 +520,7 @@ class ReferencePath:
         # Set optimization horizon
         N = self.n_waypoints - 1
         if N < 2:
-            print("Path too short for speed profile computation!")
+            logging.getLogger(__name__).warning("Path too short for speed profile computation!")
             return False
 
         # Constraints
@@ -739,10 +803,8 @@ class ReferencePath:
                 # wp.lb_sm = lb_sm
 
                 # Compute absolute angle of bound cell
-                angle_ub = np.mod(math.pi / 2 + wp.psi + math.pi,
-                                      2 * math.pi) - math.pi
-                angle_lb = np.mod(-math.pi / 2 + wp.psi + math.pi,
-                                      2 * math.pi) - math.pi
+                angle_ub = wrap_to_pi(math.pi / 2 + wp.psi)
+                angle_lb = wrap_to_pi(-math.pi / 2 + wp.psi)
                 # Compute cell on bound for computed distance ub_sm and lb_sm
                 ub_sm_ls = wp.x + ub_sm * np.cos(angle_ub), wp.y + ub_sm * np.sin(
                         angle_ub)
@@ -767,7 +829,6 @@ class ReferencePath:
         dynamic_lower_bounds = []
 
         for n in range(N):
-            # print(f"wp_id: {wp_id}, N: {N}, n: {n}")
             wp = self.get_waypoint(wp_id+n)
 
             # Subtract safety margin
@@ -780,10 +841,8 @@ class ReferencePath:
                 lb_sm = 0.0
 
             # Compute absolute angle of bound cell
-            angle_ub = np.mod(math.pi / 2 + wp.psi + math.pi,
-                                  2 * math.pi) - math.pi
-            angle_lb = np.mod(-math.pi / 2 + wp.psi + math.pi,
-                                  2 * math.pi) - math.pi
+            angle_ub = wrap_to_pi(math.pi / 2 + wp.psi)
+            angle_lb = wrap_to_pi(-math.pi / 2 + wp.psi)
             # Compute cell on bound for computed distance ub_sm and lb_sm
             ub_sm_ls = wp.x + ub_sm * np.cos(angle_ub), wp.y + ub_sm * np.sin(
                     angle_ub)
@@ -846,11 +905,7 @@ class ReferencePath:
             # border_cellsで囲まれる領域の隙間が狭すぎて障害物回避が困難なため、
             # 回避を諦めてwaypointのstaticなupper boundとlower boundを代わりに使用する
             if segment_length_sm < min_segment_length:
-                # print("Infeasible path detected!")
-                # print(f"Waypoint: {wp_id}, n: {n}, Upper bound: {ub}")
-                # print(f"min_width: {min_width}, safety_margin: {safety_margin}, segment_length: {segment_length}, segment_length_sm: {segment_length_sm}")
                 (ub, lb) = (wp.ub, wp.lb)
-                # print(f"Updated Upper bound: {wp.ub}, Updated Lower bound: {wp.lb}")
 
             # Subtract safety margin
             ub_sm = ub - safety_margin
@@ -864,15 +919,13 @@ class ReferencePath:
             # Check feasibility of the path after subtracting safety margin
             if ub_sm < lb_sm:
                 # 一つ前のifの判定でboundsは正常になっているはずなので、こちらの判定に入る場合は何らかの実装上の異常がある
-                print("!!!! Infeasible path detected !!!!")
+                logging.getLogger(__name__).warning("!!!! Infeasible path detected !!!!")
                 ub_sm = 0.0
                 lb_sm = 0.0
 
             # Compute absolute angle of bound cell
-            angle_ub = np.mod(math.pi / 2 + wp.psi + math.pi,
-                                  2 * math.pi) - math.pi
-            angle_lb = np.mod(-math.pi / 2 + wp.psi + math.pi,
-                                  2 * math.pi) - math.pi
+            angle_ub = wrap_to_pi(math.pi / 2 + wp.psi)
+            angle_lb = wrap_to_pi(-math.pi / 2 + wp.psi)
             # Compute cell on bound for computed distance ub_sm and lb_sm
             ub_sm_ls = wp.x + ub_sm * np.cos(angle_ub), wp.y + ub_sm * np.sin(
                     angle_ub)
@@ -1002,7 +1055,8 @@ class ReferencePath:
             # Set waypoint coordinates as bound cells if no feasible
             # segment available
             else:
-                print(f"No feasible free segment found! wp_id: {wp_id}, n: {n}")
+                logging.getLogger(__name__).warning(
+                    f"No feasible free segment found! wp_id: {wp_id}, n: {n}")
                 ub_ls, lb_ls = (wp.x, wp.y), (wp.x, wp.y)
 
                 # left_angle = np.mod(wp.psi + math.pi / 2 + math.pi,
@@ -1131,94 +1185,3 @@ class ReferencePath:
 
         return np.array(ub_hor), np.array(lb_hor), np.array(border_cells_hor_sm)
 
-
-if __name__ == '__main__':
-
-    # Select Track | 'Real_Track' or 'Sim_Track'
-    path = 'Sim_Track'
-
-    if path == 'Sim_Track':
-
-        # Load map file
-        map = Map(file_path='maps/sim_map.png', origin=[-1, -2], resolution=0.005)
-
-        # Specify waypoints
-        wp_x = [-0.75, -0.25, -0.25, 0.25, 0.25, 1.25, 1.25, 0.75, 0.75, 1.25,
-                1.25, -0.75, -0.75, -0.25]
-        wp_y = [-1.5, -1.5, -0.5, -0.5, -1.5, -1.5, -1, -1, -0.5, -0.5, 0, 0,
-                -1.5, -1.5]
-
-        # Specify path resolution
-        path_resolution = 0.05  # m / wp
-
-        # Create reference path
-        reference_path = ReferencePath(map, wp_x, wp_y, path_resolution,
-                     smoothing_distance=5, max_width=0.15,
-                                       circular=True)
-
-        # Add obstacles
-        obs1 = Obstacle(cx=0.0, cy=0.0, radius=0.05)
-        obs2 = Obstacle(cx=-0.8, cy=-0.5, radius=0.08)
-        obs3 = Obstacle(cx=-0.7, cy=-1.5, radius=0.05)
-        obs4 = Obstacle(cx=-0.3, cy=-1.0, radius=0.08)
-        obs5 = Obstacle(cx=0.3, cy=-1.0, radius=0.05)
-        obs6 = Obstacle(cx=0.75, cy=-1.5, radius=0.05)
-        obs7 = Obstacle(cx=0.7, cy=-0.9, radius=0.07)
-        obs8 = Obstacle(cx=1.2, cy=0.0, radius=0.08)
-        reference_path.map.add_obstacles([obs1, obs2, obs3, obs4, obs5, obs6, obs7,
-                                      obs8])
-
-    elif path == 'Real_Track':
-
-        # Load map file
-        map = Map(file_path='maps/real_map.png', origin=(-30.0, -24.0),
-                  resolution=0.06)
-
-        # Specify waypoints
-        wp_x = [-1.62, -6.04, -6.6, -5.36, -2.0, 5.9,
-                11.9, 7.3, 0.0, -1.62]
-        wp_y = [3.24, -1.4, -3.0, -5.36, -6.65, 3.5,
-                10.9, 14.5, 5.2, 3.24]
-
-        # Specify path resolution
-        path_resolution = 0.2  # m / wp
-
-        # Create reference path
-        reference_path = ReferencePath(map, wp_x, wp_y, path_resolution,
-                                       smoothing_distance=5, max_width=2.0,
-                                       circular=True)
-
-        # Add obstacles and bounds to map
-        cone1 = Obstacle(-5.9, -2.9, 0.2)
-        cone2 = Obstacle(-2.3, -5.9, 0.2)
-        cone3 = Obstacle(10.9, 10.7, 0.2)
-        cone4 = Obstacle(7.4, 13.5, 0.2)
-        table1 = Obstacle(-0.30, -1.75, 0.2)
-        table2 = Obstacle(1.55, 1.00, 0.2)
-        table3 = Obstacle(4.30, 3.22, 0.2)
-        obstacle_list = [cone1, cone2, cone3, cone4, table1, table2, table3]
-        map.add_obstacles(obstacle_list)
-
-        bound1 = ((-0.02, -2.72), (1.5, 1.0))
-        bound2 = ((4.43, 3.07), (1.5, 1.0))
-        bound3 = ((4.43, 3.07), (7.5, 6.93))
-        bound4 = ((7.28, 13.37), (-3.32, -0.12))
-        boundary_list = [bound1, bound2, bound3, bound4]
-        map.add_boundary(boundary_list)
-
-    else:
-        reference_path = None
-        print('Invalid path!')
-        exit(1)
-
-    ub, lb, border_cells = \
-        reference_path.update_path_constraints(0, reference_path.n_waypoints,
-                                               0.1, 0.01)
-    SpeedProfileConstraints = {'a_min': -0.1, 'a_max': 0.5,
-                               'v_min': 0, 'v_max': 1.0, 'ay_max': 4.0}
-    reference_path.compute_speed_profile(SpeedProfileConstraints)
-    # Get x and y locations of border cells for upper and lower bound
-    for wp_id in range(reference_path.n_waypoints):
-        reference_path.waypoints[wp_id].dynamic_border_cells = border_cells[wp_id]
-    reference_path.show()
-    plt.show()

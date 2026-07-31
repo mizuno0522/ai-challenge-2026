@@ -14,6 +14,15 @@ rclcpp_components_register_node(imu_corrector_node
   EXECUTABLE imu_corrector
 )
 
+if(BUILD_TESTING)
+  ament_add_ros_isolated_gtest(test_imu_corrector
+    test/test_imu_corrector_core.cpp
+  )
+  target_link_libraries(test_imu_corrector
+    imu_corrector_node
+  )
+endif()
+
 ament_auto_package(INSTALL_TO_SHARE
   launch
   config

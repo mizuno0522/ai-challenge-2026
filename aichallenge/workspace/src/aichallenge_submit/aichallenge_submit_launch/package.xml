@@ -27,10 +27,10 @@
   <exec_depend>dummy_perception_publisher</exec_depend>
   <exec_depend>mission_planner</exec_depend>
   <exec_depend>behavior_path_planner</exec_depend>
-  <exec_depend>path_to_trajectory</exec_depend>
   <exec_depend>default_ad_api</exec_depend>
   <exec_depend>ad_api_adaptors</exec_depend>
   <exec_depend>simple_pure_pursuit</exec_depend>
+  <exec_depend>bt_navigator</exec_depend>
 
   <exec_depend>tier4_planning_rviz_plugin</exec_depend>
   <exec_depend>tier4_localization_rviz_plugin</exec_depend>

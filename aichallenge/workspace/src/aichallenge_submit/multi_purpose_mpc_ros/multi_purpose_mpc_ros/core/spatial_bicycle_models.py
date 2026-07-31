@@ -1,3 +1,4 @@
+import logging
 import numpy as np
 from abc import abstractmethod
 try:
@@ -12,6 +13,8 @@ except:
 import matplotlib.pyplot as plt
 import matplotlib.patches as plt_patches
 import math
+
+from multi_purpose_mpc_ros.core.utils import wrap_to_pi
 
 # Colors
 CAR = '#F1C40F'
@@ -115,7 +118,7 @@ class SimpleSpatialState(SpatialState):
 ####################################
 
 class SpatialBicycleModel(ABC):
-    def __init__(self, reference_path, length, width, Ts):
+    def __init__(self, reference_path, length, width, Ts, safety_margin=None):
         """
         Abstract Base Class for Spatial Reformulation of Bicycle Model.
         :param reference_path: reference path object to follow
@@ -130,6 +133,8 @@ class SpatialBicycleModel(ABC):
         # Car Parameters
         self.length = length
         self.width = width
+        # None なら従来どおり width/sqrt(2)。詳細は _compute_safety_margin() のコメント。
+        self.safety_margin_override = safety_margin
         self.safety_margin = self._compute_safety_margin()
 
         # Reference Path
@@ -198,7 +203,7 @@ class SpatialBicycleModel(ABC):
             e_psi = reference_state[2] - reference_waypoint.psi
 
             # Ensure e_psi is kept within range (-pi, pi]
-            e_psi = np.mod(e_psi + math.pi, 2 * math.pi) - math.pi
+            e_psi = wrap_to_pi(e_psi)
         elif isinstance(reference_state, TemporalState):
             e_y = np.cos(reference_waypoint.psi) * \
                   (reference_state.y - reference_waypoint.y) - \
@@ -207,9 +212,9 @@ class SpatialBicycleModel(ABC):
             e_psi = reference_state.psi - reference_waypoint.psi
 
             # Ensure e_psi is kept within range (-pi, pi]
-            e_psi = np.mod(e_psi + math.pi, 2 * math.pi) - math.pi
+            e_psi = wrap_to_pi(e_psi)
         else:
-            print('Reference State type not supported!')
+            logging.getLogger(__name__).error('Reference State type not supported!')
             e_y, e_psi = None, None
             exit(1)
 
@@ -248,6 +253,21 @@ class SpatialBicycleModel(ABC):
         """
         Compute safety margin for car if modeled by its center of gravity.
         """
+
+        # 明示指定があればそれを使う（config の bicycle_model.safety_margin）。
+        # 【なぜ上書きできるようにしたか・2026-07-28】既定の width/sqrt(2) は車体の
+        # *長さ* を一切使っておらず、幾何学的な裏付けが無い。1.087m x 1.45m の車体の
+        # 重心まわりの外接円半径は sqrt((L/2)^2 + (W/2)^2) = 0.906m なのに対し、
+        # width/sqrt(2) は 1.025m で 13% 過大。この差はコリドー両端から引かれるので、
+        # 走行可能な横幅を左右合わせて 0.24m 狭めている。
+        # ay_max=16 で QP が解けなくなったときの緩和は 15/23 回が最も軽い (4/5)、
+        # つまり safety_margin の 20%(=0.21m) が足りないだけだったので、この過大分は
+        # ay_max の上限に直接効いている可能性が高い。
+        # 【注意】小さくするほど壁に寄る。bt_navigator 側の corridor_margin
+        # （racing.yaml）も必ず同じ値に追随させること。ズレると bt_navigator が
+        # MPC の受け付けない量のオフセットを指令し続ける（実測で1周に緩和579回）。
+        if self.safety_margin_override is not None:
+            return float(self.safety_margin_override)
 
         # Model ellipsoid around the car
         # safety_margin = self.width
@@ -366,7 +386,7 @@ class SpatialBicycleModel(ABC):
 #################
 
 class BicycleModel(SpatialBicycleModel):
-    def __init__(self, reference_path, length, width, Ts):
+    def __init__(self, reference_path, length, width, Ts, safety_margin=None):
         """
         Simplified Spatial Bicycle Model. Spatial Reformulation of Kinematic
         Bicycle Model. Uses Simplified Spatial State.
@@ -378,7 +398,8 @@ class BicycleModel(SpatialBicycleModel):
 
         # Initialize base class
         super(BicycleModel, self).__init__(reference_path, length=length,
-                                           width=width, Ts=Ts)
+                                           width=width, Ts=Ts,
+                                           safety_margin=safety_margin)
 
         # Initialize spatial state
         self.spatial_state = SimpleSpatialState()

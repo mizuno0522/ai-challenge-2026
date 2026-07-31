@@ -27,6 +27,16 @@
 #include <memory>
 #include <string>
 
+// Covariance/frame-transform helpers used by ImuCorrector::callbackImu; kept as free
+// functions (not in the imu_corrector namespace) so they're independently testable.
+std::array<double, 9> transformCovariance(const std::array<double, 9> & cov);
+
+geometry_msgs::msg::Vector3 transformVector3(
+  const geometry_msgs::msg::Vector3 & vec, const geometry_msgs::msg::TransformStamped & transform);
+
+geometry_msgs::msg::Quaternion transformQuaternion(
+  const geometry_msgs::msg::Quaternion & quat, const geometry_msgs::msg::TransformStamped & transform);
+
 namespace imu_corrector
 {
 class ImuCorrector : public rclcpp::Node

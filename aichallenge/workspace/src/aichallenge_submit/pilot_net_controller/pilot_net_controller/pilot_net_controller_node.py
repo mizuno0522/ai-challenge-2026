@@ -4,15 +4,13 @@ import numpy as np
 import cv2
 
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from sensor_msgs.msg import Image
-from autoware_auto_control_msgs.msg import AckermannControlCommand
 
+from numpy_nn_common.ml_controller_node_base import MLControllerNodeBase
 from pilot_net_controller_core import PilotNetCore
 
 
-class PilotNetNode(Node):
+class PilotNetNode(MLControllerNodeBase):
     """ROS 2 Node for PilotNet autonomous driving control.
 
     Subscribes to camera Image messages, processes them using PilotNetCore,
@@ -22,8 +20,7 @@ class PilotNetNode(Node):
     def __init__(self):
         super().__init__('pilot_net_node')
 
-        # --- Parameter Declaration (same pattern as TinyLidarNetNode) ---
-        self.declare_parameter('log_interval_sec', 5.0)
+        # --- Parameter Declaration ---
         self.declare_parameter('model.image_height', 256)
         self.declare_parameter('model.image_width', 384)
         self.declare_parameter('model.output_dim', 2)
@@ -34,7 +31,6 @@ class PilotNetNode(Node):
 
         self.declare_parameter('model.crop_top_ratio', 0.0)
         self.declare_parameter('model.crop_bottom_ratio', 0.0)
-        self.declare_parameter('debug', False)
 
         # --- Initialization ---
         image_height = self.get_parameter('model.image_height').value
@@ -46,9 +42,6 @@ class PilotNetNode(Node):
         color_space = self.get_parameter('model.color_space').value
         crop_top_ratio = self.get_parameter('model.crop_top_ratio').value
         crop_bottom_ratio = self.get_parameter('model.crop_bottom_ratio').value
-
-        self.debug = self.get_parameter('debug').value
-        self.log_interval = self.get_parameter('log_interval_sec').value
 
         try:
             self.core = PilotNetCore(
@@ -73,20 +66,8 @@ class PilotNetNode(Node):
             raise
 
         # --- Communication Setup ---
-        self.inference_times = []
-        self.last_log_time = self.get_clock().now()
-
-        qos = QoSProfile(
-            reliability=ReliabilityPolicy.BEST_EFFORT,
-            history=HistoryPolicy.KEEP_LAST,
-            depth=1
-        )
-
         self.sub_image = self.create_subscription(
-            Image, "/image_raw", self.image_callback, qos
-        )
-        self.pub_control = self.create_publisher(
-            AckermannControlCommand, "/control/command/control_cmd", 1
+            Image, "/image_raw", self.image_callback, self.best_effort_qos()
         )
 
         self.get_logger().info("PilotNetNode is ready.")
@@ -104,17 +85,11 @@ class PilotNetNode(Node):
         accel, steer = self.core.process(image)
 
         # 3. Publish Command
-        cmd = AckermannControlCommand()
-        cmd.stamp = self.get_clock().now().to_msg()
-        cmd.longitudinal.acceleration = float(accel)
-        cmd.lateral.steering_tire_angle = float(steer)
-        self.pub_control.publish(cmd)
+        self.publish_control_command(accel, steer)
 
         # 4. Debug Logging
         if self.debug:
-            duration_ms = (time.monotonic() - start_time) * 1000.0
-            self.inference_times.append(duration_ms)
-            self._log_performance_metrics()
+            self.record_inference_time(start_time)
 
     def _image_msg_to_numpy(self, msg: Image) -> np.ndarray:
         """Converts a ROS Image message to a NumPy array (H, W, 3) RGB uint8."""
@@ -138,25 +113,6 @@ class PilotNetNode(Node):
         except Exception as e:
             self.get_logger().error(f"Image conversion failed: {e}", throttle_duration_sec=5.0)
             return None
-
-    def _log_performance_metrics(self):
-        """Logs performance metrics at fixed intervals (same as TinyLidarNetNode)."""
-        now = self.get_clock().now()
-        elapsed_sec = (now - self.last_log_time).nanoseconds / 1e9
-
-        if elapsed_sec > self.log_interval:
-            if self.inference_times:
-                avg_time = np.mean(self.inference_times)
-                max_time = np.max(self.inference_times)
-                fps = 1000.0 / avg_time if avg_time > 0 else 0.0
-
-                self.get_logger().info(
-                    f"DEBUG: Avg Inference: {avg_time:.2f}ms ({fps:.2f}Hz) | "
-                    f"Max: {max_time:.2f}ms"
-                )
-                self.inference_times.clear()
-
-            self.last_log_time = now
 
 
 def main(args=None):

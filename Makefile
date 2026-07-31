@@ -2,7 +2,7 @@
 SHELL := /bin/bash
 
 .PHONY: autoware-build autoware-vehicle autoware-simulator autoware-request-initialpose autoware-request-control  awsim-request-start awsim-request-reset autoware-driver-zenoh autoware-driver-zenoh-rosbag \
-	simulator dev dev2 dev3 dev4 driver zenoh download rviz2 down down_all ps autoware-attach autoware-bash eval
+	simulator dev dev2 dev3 dev4 qualify overtake overtake-qualify overtake-ab driver zenoh download rviz2 down down_all ps autoware-attach autoware-bash eval
 
 # Used by docker-compose.yml for build/eval artifact ownership.
 HOST_UID ?= $(shell id -u)
@@ -83,6 +83,57 @@ dev2 dev3 dev4: simulator
 	echo "Start $$N-vehicle dev (autoware on ROS_DOMAIN_ID 1..$$N via docker compose -p)"; \
 	for p in $$(seq 1 $$N); do LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p docker compose -p $$p up -d autoware; done; \
 	echo "To Stop: make down"
+
+# 追い越し検証: 自車1台(ROS_DOMAIN_ID=1) + AWSIM内蔵のNPCゴーカート3台。
+# dev2..dev4 は同じMPCのクローンを並べるだけで全車が等速になり、前を塞がれる状況が
+# 発生しない（実測でFollowVehicleActionの作動0回）。NPCは自車より遅いので毎周確実に
+# 追いつき、追従→機会を待つ→抜く の経路を実際に踏ませられる。
+overtake: SIM_MODE := overtake
+overtake: simulator
+	@echo "Start overtake test (AWSIM + NPC karts, our vehicle on ROS_DOMAIN_ID 1)"
+	LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=1 docker compose -p 1 up -d autoware
+	@echo "To Stop: make down"
+
+# クラウド予選の再現: 3台 + collisions/handicap/wall-recovery すべて on。
+# 順位・追い越し・接触を見るときは make eval ではなくこちらを使う（eval は1台走行なので
+# 接触も追い越しも構造的に起こらない）。差分の根拠は simulator_scripts/qualify.sh 冒頭。
+CARS ?= 3
+NPCS ?= 3
+qualify: SIM_MODE := qualify $(CARS)
+qualify: simulator
+	@echo "Start qualifying-parity race ($(CARS) vehicles, collisions/handicap/wall-recovery ON)"
+	@# 【rviz を切る・2026-07-31】3台ぶんの Autoware + AWSIM を1台のPCで回すと CPU が飽和し、
+	@# mpc_controller の制御周期が 40Hz -> 13.6Hz に落ちる（実測 run 20260731-003129）。
+	@# クラウドは1台1マシンなので 39.7Hz 出ており、この状態で取ったペナルティ数は
+	@# クラウドの予測にならない。rviz2 が最も重いので no-viz で回す。
+	@# 走行後は必ず `python3 aichallenge/utils/race_report.py <log_dir>` で
+	@# 制御周期が 30Hz 以上あったことを確認してから結果を比較すること。
+	@for p in $$(seq 1 $(CARS)); do LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz docker compose -p $$p up -d autoware; done
+	$(MAKE) awsim-request-start
+	@echo "To stop: make down"
+
+# 追い越しの A/B（自車 d1 + わざと遅くした d2、ペナルティ条件はクラウドと同じ）。
+#
+# 【なぜ NPC ではだめか・2026-07-31】AWSIM の --npcs で出る NPC カートは
+# /v2x/vehicle_positions に一切載らない（実測: overtake-qualify 実行時の rosbag で
+# v2x メッセージ 0件）。bt_navigator は V2X しか見ないので NPC は完全に不可視で、
+# 追い越しロジックが1度も起動しないまま詰まるだけだった（ラップ 121s/293s/463s、
+# 追い越し tick 0回）。
+# 【なぜ qualify CARS=2 単体でもだめか】両車が同じ MPC のクローンなので等速になり、
+# 追いつく状況が生まれない（実測 run 20260731-010711 の d1 は追い越し tick 0回）。
+# そこで d2 の v_max を実行時に下げて「V2X に載っている遅い前走車」を作る。
+# v_max は mpc_controller の動的 ROS パラメータで、実効上限は min(ref_vel, v_max)。
+RIVAL_VMAX ?= 22.0
+overtake-ab: CARS := 2
+overtake-ab: SIM_MODE := qualify 2
+overtake-ab: simulator
+	@echo "Start overtake A/B (d1 = code under test, d2 = rolling roadblock at v_max=$(RIVAL_VMAX) km/h)"
+	@for p in 1 2; do LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz docker compose -p $$p up -d autoware; done
+	@echo "waiting for d2's mpc_controller to come up..."
+	@CMD="until env ROS_DOMAIN_ID=2 ros2 param set /mpc_controller v_max $(RIVAL_VMAX); do sleep 3; done" \
+	  docker compose run --rm --no-deps autoware-command
+	$(MAKE) awsim-request-start
+	@echo "To stop: make down"
 
 gate1: SIM_MODE := gate1
 gate2: SIM_MODE := gate2

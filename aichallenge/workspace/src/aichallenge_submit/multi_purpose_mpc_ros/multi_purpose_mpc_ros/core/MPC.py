@@ -1,8 +1,12 @@
+import logging
+import time
 from typing import Tuple
 import numpy as np
 import osqp
 from scipy import sparse
 import matplotlib.pyplot as plt
+
+logger = logging.getLogger(__name__)
 
 # Colors
 PREDICTION = '#BA4A00'
@@ -47,9 +51,13 @@ class MPC:
         # 追加: ステアリングレート制限関連のパラメータ
         self.max_steering_rate = max_steering_rate
         self.previous_steering = 0.0  # 前回のステア角
+        self._last_get_control_time = None  # get_control()の実測dt計算用
 
         # 追加: ay_maxによる速度制限の方式切り替え
         self.use_max_kappa_pred = use_max_kappa_pred
+        # 追加: 制御遅延の速度適応補償。0 なら従来どおり wp_id_offset の固定値を使う。
+        # 詳細は _init_problem() の "Consider control delay" のコメント参照。
+        self.steer_delay_time = 0.0
         # 既存の初期化
         self.current_prediction = None
         self.infeasibility_counter = 0
@@ -70,6 +78,41 @@ class MPC:
 
     def update_wp_id_offset(self, wp_id_offset: int):
         self.wp_id_offset = wp_id_offset
+
+    def update_steer_delay_time(self, steer_delay_time: float):
+        self.steer_delay_time = steer_delay_time
+
+    def update_N(self, N: int):
+        """ホライズン長を走行中に変更する。
+
+        _init_problem() は毎tick self.N から QP を組み直すので N 自体は差し替えられるが、
+        current_control の長さが nu*N に依存している点に注意が必要。_init_problem() は
+        current_control から kappa_pred を N 個作って kappa_pred[n] (n < N) を参照するため、
+        N を増やしたまま前回の短い current_control を使うと最初の1tickで IndexError になる。
+        解が1回通れば current_control は新しい N の長さで上書きされるので、ここで
+        リサイズしておけば足りる（増分は0埋め＝直進予測とみなす）。
+        """
+        N = int(N)
+        if N == self.N or N < 1:
+            return
+        old = np.asarray(self.current_control).ravel()
+        new = np.zeros(self.nu * N)
+        new[:min(len(old), len(new))] = old[:min(len(old), len(new))]
+        # 【代入順序】先に配列、後から N。逆にすると「N は新しいが配列は古い（短い）」
+        # という状態が一瞬でも見え、_init_problem の kappa_pred[n:] が空になって落ちる。
+        # この順序なら見えるのは「配列は新しい（長い）が N は古い」＝安全側だけ。
+        # なお _init_problem 側でも長さを N に揃えており、そちらが最終的な保証。
+        self.current_control = new
+        self.N = N
+
+        # 【経路側の制約も作り直す】path_constraints は N 個ぶんの上下限を持つ配列で、
+        # __init__ で当時の N を使って生成されている。N だけ差し替えると
+        #   ValueError: could not broadcast input array from shape (20,) into shape (30,)
+        # で _init_problem の xmin_dyn[self.nx::self.nx] = lb が落ちる（実測）。
+        # 障害物回避を使う構成では別経路で毎tick更新されるため、ここでは触らない。
+        if not self.use_obstacle_avoidance:
+            self.model.reference_path.update_simple_path_constraints(
+                N, self.model.safety_margin)
 
     def update_Q(self, Q: np.ndarray):
         self.Q = Q
@@ -110,9 +153,48 @@ class MPC:
 
         # Get curvature predictions
         kappa_pred = np.tan(np.append(np.array(self.current_control[3::self.nu]), self.current_control[-1])) / self.model.length
+        # 【長さをNに揃える・2026-07-28】kappa_pred の要素数は current_control の長さ
+        # （=前回解の nu*N）から決まる一方、下のループは「今の」N 回まわる。N を走行中に
+        # 変更できるようにしたことで両者がずれうるようになり、実際に
+        #   ValueError: zero-size array to reduction operation maximum
+        # で mpc_controller が落ちた（kappa_pred[n:] が空になる）。update_N() 側で
+        # current_control をリサイズしてはいるが、パラメータ更新と制御ループが別の
+        # タイミングで走る以上、ここで長さを保証しておくのが確実。
+        # 足りない分は最後の値で埋める（＝その先も同じ曲率が続くとみなす保守側）。
+        if len(kappa_pred) < N:
+            pad = kappa_pred[-1] if len(kappa_pred) > 0 else 0.0
+            kappa_pred = np.append(kappa_pred, np.full(N - len(kappa_pred), pad))
+        elif len(kappa_pred) > N:
+            kappa_pred = kappa_pred[:N]
 
         # Consider control delay
-        self.model.wp_id += self.wp_id_offset
+        #
+        # 【速度適応・2026-07-28】wp_id_offset は「制御遅延ぶん先の点を見る」ための補正だが、
+        # 遅延は時間で効くのに補正が固定の点数（＝距離）になっている。resolution=0.6m で
+        # wp_id_offset=2 なら常に1.2m先を見るということで、AWSIMの steerDelayTime=0.1s を
+        # 距離に直すと：
+        #    5m/s(ヘアピン) -> 0.5m 相当(offset 0.8) / 14m/s(最速区間) -> 1.4m 相当(offset 2.3)
+        # 固定値2は約12m/sの地点でだけ正しく、低速域では過剰に先を見て舵を切りすぎ、
+        # 高速域では補償が足りない。steer_delay_time > 0 のとき、現在速度から
+        #    offset = round(v * steer_delay_time / resolution)
+        # を毎tick求める。0 のとき（既定）は従来どおり固定値のままで挙動は一切変わらない。
+        if self.steer_delay_time > 0.0:
+            resolution = self.model.reference_path.resolution
+            # current_control は [v0, delta0, v1, delta1, ...] の並び（nu=2）。偶数番目が
+            # 速度なので、先頭が「今まさに出している速度指令」にあたる。TemporalState は
+            # (x, y, psi) しか持たず速度を含まないため、ここから取るのが最も素直。
+            v_now = 0.0
+            if self.current_control is not None and len(self.current_control) > 0:
+                v_now = max(0.0, float(self.current_control[0]))
+            if v_now <= 0.0:
+                # 初回tickなど指令がまだ無いときは、その地点の目標速度で代用する。
+                v_now = float(self.model.reference_path.get_waypoint(self.model.wp_id).v_ref)
+            dynamic_offset = int(round(v_now * self.steer_delay_time / max(resolution, 1e-6)))
+            # 固定値を上限にはしない（高速域では2を超えるのが正しい）が、暴走を防ぐため
+            # ホライズンの半分までに制限する。
+            self.model.wp_id += max(0, min(dynamic_offset, self.N // 2))
+        else:
+            self.model.wp_id += self.wp_id_offset
 
         # Iterate over horizon
         for n in range(N):
@@ -163,6 +245,25 @@ class MPC:
                 infeasible_index = ub < lb
                 ub[infeasible_index] = 0.0
                 lb[infeasible_index] = 0.0
+
+        # 【長さをNに揃える・2026-07-28】path_constraints は生成時の N の長さで作られた
+        # 配列であり、N を走行中に変更できるようにしたことで「今の N」とずれうる。
+        # update_N() 側で作り直してはいるが、self.N の代入と作り直しの間に制御ループが
+        # 走ると不整合が見え、実測で
+        #   ValueError: could not broadcast input array from shape (20,) into shape (30,)
+        # として mpc_controller が停止した（制御が止まるので後退も追い越しもできなくなる）。
+        # どちらの順序でも逆向きのずれが起きうるため、ここで長さを保証するのが確実。
+        # 足りない分は最後の値で埋める（その先も同じ幅が続くとみなす）。
+        def _fit_to_horizon(arr):
+            arr = np.asarray(arr, dtype=float).ravel()
+            if len(arr) == N:
+                return arr
+            if len(arr) > N:
+                return arr[:N]
+            pad = arr[-1] if len(arr) > 0 else 0.0
+            return np.append(arr, np.full(N - len(arr), pad))
+        ub = _fit_to_horizon(ub)
+        lb = _fit_to_horizon(lb)
 
         # Update dynamic state constraints
         xmin_dyn[0] = xmax_dyn[0] = self.model.spatial_state.e_y
@@ -262,7 +363,8 @@ class MPC:
 
                     if self.infeasibility_counter == 0 and np.all(use_control_signals):
                         if self.last_solved_wp_id != self.model.wp_id:
-                            print(f"Relaxed safety margin by {relaxed_safety_margin} ({5-i}/5) to solve the problem")
+                            logger.warning(
+                                f"Relaxed safety margin by {relaxed_safety_margin} ({5-i}/5) to solve the problem")
                         break
 
             # ステア角の計算と保存
@@ -271,7 +373,15 @@ class MPC:
             delta = control_signals[1]
 
             # ステアレートの制限を適用
-            max_delta_change = self.max_steering_rate * self.model.Ts
+            # model.Ts (= 1/control_rate, nominally 40Hz = 0.025s) is the *assumed* period,
+            # not the real one. get_control() was measured at 150ms average / 591ms worst
+            # case, so budgeting the steering change against a fixed 0.025s let the wheel
+            # move only 1/6 - 1/24 of the commanded rate in wall-clock terms. Use the
+            # measured interval instead.
+            now = time.time()
+            dt = (now - self._last_get_control_time) if self._last_get_control_time is not None else self.model.Ts
+            self._last_get_control_time = now
+            max_delta_change = self.max_steering_rate * dt
             delta = np.clip(
                 delta,
                 self.previous_steering - max_delta_change,
@@ -288,7 +398,7 @@ class MPC:
             max_delta = np.max(np.abs(control_signals[1:len(control_signals)//3*2:2]))
 
             if self.infeasibility_counter > (N - 1):
-                print(f'Problem solved after {self.infeasibility_counter} infeasible iterations')
+                logger.warning(f'Problem solved after {self.infeasibility_counter} infeasible iterations')
             self.infeasibility_counter = 0
             self.last_solved_wp_id = self.model.wp_id
 
@@ -304,7 +414,7 @@ class MPC:
             self.infeasibility_counter += 1
 
         if self.infeasibility_counter > (N - 1) and self.infeasibility_counter % 100 == 0:
-            print('No control signal computed!')
+            logger.warning('No control signal computed!')
 
         return u, max_delta
 

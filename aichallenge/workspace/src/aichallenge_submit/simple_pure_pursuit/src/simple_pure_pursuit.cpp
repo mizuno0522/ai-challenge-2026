@@ -51,6 +51,17 @@ AckermannControlCommand zeroAckermannControlCommand(rclcpp::Time stamp)
   return cmd;
 }
 
+double calcLookaheadDistance(
+  double lookahead_gain, double target_vel, double lookahead_min_distance)
+{
+  return lookahead_gain * target_vel + lookahead_min_distance;
+}
+
+double calcSteeringAngle(double alpha, double wheel_base, double lookahead_distance)
+{
+  return std::atan2(2.0 * wheel_base * std::sin(alpha), lookahead_distance);
+}
+
 void SimplePurePursuit::onTimer()
 {
   // check data
@@ -78,7 +89,8 @@ void SimplePurePursuit::onTimer()
 
   // calc lateral control
   //// calc lookahead distance
-  double lookahead_distance = lookahead_gain_ * target_longitudinal_vel + lookahead_min_distance_;
+  double lookahead_distance =
+    calcLookaheadDistance(lookahead_gain_, target_longitudinal_vel, lookahead_min_distance_);
   //// calc center coordinate of rear wheel
   double rear_x = odometry_->pose.pose.position.x -
                   wheel_base_ / 2.0 * std::cos(odometry_->pose.pose.orientation.z);
@@ -106,7 +118,7 @@ void SimplePurePursuit::onTimer()
   double alpha = std::atan2(lookahead_point_y - rear_y, lookahead_point_x - rear_x) -
                  tf2::getYaw(odometry_->pose.pose.orientation);
   cmd.lateral.steering_tire_angle =
-    steering_tire_angle_gain_ * std::atan2(2.0 * wheel_base_ * std::sin(alpha), lookahead_distance);
+    steering_tire_angle_gain_ * calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
 
   pub_cmd_->publish(cmd);
   cmd.lateral.steering_tire_angle /=  steering_tire_angle_gain_;
@@ -130,11 +142,3 @@ bool SimplePurePursuit::subscribeMessageAvailable()
   return true;
 }
 }  // namespace simple_pure_pursuit
-
-int main(int argc, char const * argv[])
-{
-  rclcpp::init(argc, argv);
-  rclcpp::spin(std::make_shared<simple_pure_pursuit::SimplePurePursuit>());
-  rclcpp::shutdown();
-  return 0;
-}

@@ -21,6 +21,15 @@ using geometry_msgs::msg::PointStamped;
 using geometry_msgs::msg::Twist;
 using nav_msgs::msg::Odometry;
 
+AckermannControlCommand zeroAckermannControlCommand(rclcpp::Time stamp);
+
+// Pure-pursuit lookahead distance: grows linearly with target speed.
+double calcLookaheadDistance(
+  double lookahead_gain, double target_vel, double lookahead_min_distance);
+
+// Pure-pursuit steering angle from the heading error (alpha) to the lookahead point.
+double calcSteeringAngle(double alpha, double wheel_base, double lookahead_distance);
+
 class SimplePurePursuit : public rclcpp::Node {
  public:
   explicit SimplePurePursuit();

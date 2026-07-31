@@ -5,12 +5,19 @@ id="${2:-${ROS_DOMAIN_ID:-0}}"
 out_dir="${3:+${3}/d${id}}"
 out_dir="${out_dir:-/output/$(date +%Y%m%d-%H%M%S)/d${id}}"
 
+# 【2026-07-31】dev/qualify 経路は rosbag を録っていなかったため、走行後に
+# 操舵の暴れ・速度・他車との位置関係を一切定量化できなかった（クラウド予選の
+# ログには /control/command/control_cmd と /localization/kinematic_state が入っており、
+# 手元だけ解析できないという逆転が起きていた）。RECORD_ROSBAG=true で有効化する。
+# 既定は false なので既存モードの挙動は変わらない。
+rosbag_opt="rosbag:=${RECORD_ROSBAG:-false}"
+
 case "${mode}" in
 "awsim")
-    opts=("simulation:=true" "use_sim_time:=true" "run_rviz:=true")
+    opts=("simulation:=true" "use_sim_time:=true" "run_rviz:=true" "${rosbag_opt}")
     ;;
 "awsim-no-viz")
-    opts=("simulation:=true" "use_sim_time:=true" "run_rviz:=false")
+    opts=("simulation:=true" "use_sim_time:=true" "run_rviz:=false" "${rosbag_opt}")
     ;;
 "vehicle")
     opts=("simulation:=false" "use_sim_time:=false" "run_rviz:=false")

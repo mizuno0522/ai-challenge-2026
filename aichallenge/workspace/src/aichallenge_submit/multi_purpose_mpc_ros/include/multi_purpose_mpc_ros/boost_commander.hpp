@@ -20,6 +20,10 @@ public:
     using AckermannControlCommand = autoware_auto_control_msgs::msg::AckermannControlCommand;
     using AckermannControlBoostCommand = multi_purpose_mpc_ros_msgs::msg::AckermannControlBoostCommand;
 
+    // Publish rate while boost_mode is active vs. idle (Hz)
+    static constexpr double kBoostPublishRateHz = 1700.0;
+    static constexpr double kNormalPublishRateHz = 50.0;
+
 public:
     explicit BoostCommander(rclcpp::Node::SharedPtr node);
     void run();
