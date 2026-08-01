@@ -721,6 +721,19 @@ class MPCController(Node):
             AckermannControlCommand, command_topic, 1)
           self._command_raw_pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd_raw", 1)
+          # 【実際に出ている指令を追う・2026-08-01】control_selector を挟む構成では、
+          # PP が運転している間も MPC は解き続けている。その間 MPC は「自分の指令どおりに
+          # 車が動いている」前提で内部状態（操舵レート制限の基準 previous_steering と
+          # ローパスの _last_u）を進めるため、運転が戻ってきた瞬間に履歴と実車が食い違い、
+          # 最初の指令が存在しない基準からクリップされる。
+          # 後退脱出の終了処理には既に同じ引き継ぎが書いてある（"the MPC was bypassed
+          # for the whole maneuver, so its steer-rate limiter still thinks the wheels are
+          # where they were"）。PP への切替でだけ抜けていた非対称を埋める。
+          # クロスフェード中は混ざった値が実際に出ているので、それに合わせるのが正しい。
+          if command_topic != "/control/command/control_cmd":
+              self.create_subscription(
+                  AckermannControlCommand, "/control/command/control_cmd",
+                  self._on_executed_command, 1)
           self.get_logger().info(
             f"use normal ackermann control command (topic={command_topic})")
 
@@ -847,6 +860,32 @@ class MPCController(Node):
     def _border_cells_callback(self, msg: BorderCells):
         self._reference_path.set_border_cells(
             msg.dynamic_upper_bounds, msg.dynamic_lower_bounds, msg.rows, msg.cols)
+
+    def _on_executed_command(self, msg) -> None:
+        """車両へ実際に出ている指令へ内部状態を合わせる。
+
+        自分が選ばれている間は自分の指令とほぼ一致するので実質無害。
+        選ばれていない間だけ意味を持つ。単位は publish しているものと同じ
+        （array_to_ackermann_control_command は u[1] をそのまま入れている）。
+        """
+        # 購読の設置(_setup_pub_sub)は MPC 本体の生成より先に走るので、
+        # 属性がまだ無い状態でコールバックが来うる。getattr で防御する。
+        mpc = getattr(self, "_mpc", None)
+        if mpc is None:
+            return
+        steer = float(msg.lateral.steering_tire_angle)
+        speed = float(msg.longitudinal.speed)
+        mpc.previous_steering = steer
+        last_u = getattr(self, "_last_u", None)
+        if last_u is not None:
+            last_u[0] = speed
+            last_u[1] = steer
+        # warm start の先頭も実態に合わせる。ここがずれていると、戻った最初の解が
+        # 「前回の自分の解」から出発してしまい、実車の状態と噛み合わない。
+        cc = getattr(mpc, "current_control", None)
+        if cc is not None and len(cc) >= 2:
+            cc[0] = speed
+            cc[1] = np.tan(steer) / mpc.model.length
 
     def _trajectory_callback(self, msg):
         self._trajectory = msg

@@ -15,8 +15,12 @@
     <param name="use_sim_time" value="$(var use_sim_time)"/>
     <param name="use_external_target_vel" value="false"/>
     <param name="external_target_vel" value="10.0"/>
-    <param name="lookahead_gain" value="0.5"/>
-    <param name="lookahead_min_distance" value="3.5"/>
+    <!-- 【環境変数で振れるようにする・2026-08-01】PP のパラメータは const メンバとして
+         一度だけ読まれるので ros2 param set では変わらない。掃くには起動時に渡すしかない。
+         この2つが PP の実質すべての調整軸（大きいとコーナーをショートカットして内壁へ、
+         小さいと振動して外壁へ）。壁の内側 17.4% はここから来ている。 -->
+    <param name="lookahead_gain" value="$(env PP_LOOKAHEAD_GAIN 0.5)"/>
+    <param name="lookahead_min_distance" value="$(env PP_LOOKAHEAD_MIN 3.5)"/>
     <param name="speed_proportional_gain" value="1.0"/>
     <param name="steering_tire_angle_gain" value="$(var steering_tire_angle_gain_var)"/>
 

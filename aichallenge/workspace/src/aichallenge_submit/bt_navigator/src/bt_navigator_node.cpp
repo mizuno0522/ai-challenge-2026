@@ -32,6 +32,13 @@ namespace bt_navigator
 // ランプが始まった瞬間に渡す。applied_offset は 0 のときちょうど 0 になるので、
 // 点滅の心配は無い（走行ラインの揺れではなくオフセット指令そのものを見ている）。
 constexpr double kPurePursuitHandoverOffsetM = 0.05;
+// 【ヒステリシスと最短保持・2026-08-01 実測で追加】上のしきい値だけで判定すると、
+// オフセットがこの値を上下に跨ぐたびに切り替わる。実測では**1周で28回**往復し、
+// QP緩和が 7→47回、ペナルティが 2→12件へ悪化した（同じ設定の別の本は8回で2件）。
+// 1位チームも「トリガが点滅してモードが 0.4〜2.6秒ごとに往復(27〜29回/走行)」と
+// 同じ症状を記録している。入りは敏感に、出は鈍く。
+constexpr double kPurePursuitReleaseOffsetM = 0.02;   // これを下回るまで戻さない
+constexpr double kPurePursuitMinHoldSec = 0.8;        // 一度渡したら最低これだけ保持
 
 
 // -----------------------------------------------------------------------------
@@ -1832,8 +1839,19 @@ void BtNavigatorNode::publish_applied_offset()
   // 信号の出所をここにするのは、「オフセットを出している = PP の出番」が
   // 定義そのものだから。判断を別の場所で作り直すと、今日 MPPI で踏んだ
   // 「同じ決定を2箇所が持つ」罠に戻る。
+  const double now_s = this->now().seconds();
+  const double mag = std::abs(applied);
+  if (!pp_handover_active_) {
+    if (mag >= kPurePursuitHandoverOffsetM) {
+      pp_handover_active_ = true;
+      pp_handover_since_ = now_s;
+    }
+  } else if (mag < kPurePursuitReleaseOffsetM &&
+             now_s - pp_handover_since_ >= kPurePursuitMinHoldSec) {
+    pp_handover_active_ = false;
+  }
   std_msgs::msg::Bool ot_msg;
-  ot_msg.data = std::abs(applied) >= kPurePursuitHandoverOffsetM;
+  ot_msg.data = pp_handover_active_;
   pub_overtake_active_->publish(ot_msg);
 }
 

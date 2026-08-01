@@ -115,19 +115,45 @@ void SimplePurePursuit::onTimer()
   double lookahead_distance =
     calcLookaheadDistance(lookahead_gain_, target_longitudinal_vel, lookahead_min_distance_);
   //// calc center coordinate of rear wheel
-  double rear_x = odometry_->pose.pose.position.x -
-                  wheel_base_ / 2.0 * std::cos(odometry_->pose.pose.orientation.z);
-  double rear_y = odometry_->pose.pose.position.y -
-                  wheel_base_ / 2.0 * std::sin(odometry_->pose.pose.orientation.z);
+  // 【ヨー角の取り違えを修正・2026-08-01】ここは orientation.z（クォータニオンのz成分）を
+  // そのまま角度として cos/sin に入れていた。z はヨー角ではないので幾何的な意味が無い。
+  // すぐ下の alpha は tf2::getYaw を使っており、同じ関数の中で規約が食い違っていた。
+  const double ego_yaw = tf2::getYaw(odometry_->pose.pose.orientation);
+  double rear_x = odometry_->pose.pose.position.x - wheel_base_ / 2.0 * std::cos(ego_yaw);
+  double rear_y = odometry_->pose.pose.position.y - wheel_base_ / 2.0 * std::sin(ego_yaw);
+
   //// search lookahead point
+  // 【線分上で補間する・2026-08-01】以前は「注視距離を最初に超えた waypoint」を
+  // そのまま注視点にしていた。参照線は点間隔が約1m（350点/345m）で、注視距離は
+  // 0.5*v+3.5 なので 9.6m/s では8点先、低速では3〜4点先になる。注視点が1点ずつ
+  // 飛ぶため alpha が階段状に変化し、操舵が段々になってコーナーで膨らむ。
+  // 参照線の点数を増やす手もあるが、同じ経路を MPC も読んでおり、あちらは
+  // ReferencePath が resolution=0.6 で引き直す一方 _adopt_width_from が
+  // 点数の二乗で効くので、密にすると制御周期を削る。PP の中で解くほうが安く、
+  // かつ「注視円と経路の交点」を厳密に求められる。
   auto lookahead_point_itr = std::find_if(
     trajectory_->points.begin() + closet_traj_point_idx, trajectory_->points.end(),
     [&](const TrajectoryPoint & point) {
       return std::hypot(point.pose.position.x - rear_x, point.pose.position.y - rear_y) >=
              lookahead_distance;
     });
+  if (lookahead_point_itr == trajectory_->points.end()) {
+    lookahead_point_itr = trajectory_->points.end() - 1;
+  }
   double lookahead_point_x = lookahead_point_itr->pose.position.x;
   double lookahead_point_y = lookahead_point_itr->pose.position.y;
+  if (lookahead_point_itr != trajectory_->points.begin()) {
+    // 一つ手前の点（注視距離の内側）との線分上で、注視円と交わる位置を線形に求める。
+    const auto & prev = (lookahead_point_itr - 1)->pose.position;
+    const double d_prev = std::hypot(prev.x - rear_x, prev.y - rear_y);
+    const double d_next = std::hypot(lookahead_point_x - rear_x, lookahead_point_y - rear_y);
+    const double denom = d_next - d_prev;
+    if (std::abs(denom) > 1e-6) {
+      const double t = std::clamp((lookahead_distance - d_prev) / denom, 0.0, 1.0);
+      lookahead_point_x = prev.x + t * (lookahead_point_x - prev.x);
+      lookahead_point_y = prev.y + t * (lookahead_point_y - prev.y);
+    }
+  }
 
   geometry_msgs::msg::PointStamped lookahead_point_msg;
   lookahead_point_msg.header.stamp = get_clock()->now();
@@ -138,8 +164,7 @@ void SimplePurePursuit::onTimer()
   pub_lookahead_point_->publish(lookahead_point_msg);
 
   // calc steering angle for lateral control
-  double alpha = std::atan2(lookahead_point_y - rear_y, lookahead_point_x - rear_x) -
-                 tf2::getYaw(odometry_->pose.pose.orientation);
+  double alpha = std::atan2(lookahead_point_y - rear_y, lookahead_point_x - rear_x) - ego_yaw;
   cmd.lateral.steering_tire_angle =
     steering_tire_angle_gain_ * calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
 

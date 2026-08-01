@@ -32,7 +32,7 @@ import math
 import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 from autoware_auto_control_msgs.msg import AckermannControlCommand
 from autoware_auto_planning_msgs.msg import Trajectory
 from autoware_auto_vehicle_msgs.msg import GearCommand
@@ -54,6 +54,21 @@ class StuckRecovery(Node):
         self._stuck_speed = self.declare_parameter("stuck_speed", 0.5).value
         self._stuck_cmd_speed = self.declare_parameter("stuck_cmd_speed", 1.0).value
         self._stuck_duration = self.declare_parameter("stuck_duration", 1.5).value
+        # 【一度も走り出していないうちは発動しない・2026-08-01 実測で追加】
+        # スタート地点では追従器が即座に 9.6m/s を指令する一方、車はまだ止まっている。
+        # 「動きたいのに動けない」の条件がそのまま成立するため、**スタートラインで
+        # 後退を始める**（実測。繰り返すうちに車が回って逆走になった）。
+        # bt_navigator の IsStuck にはスタート窓の保護があったが、独立ノードへ移す
+        # ときに移植し忘れていた（後退の回頭量上限に続いて2件目）。
+        # 一度この速度に達するまで武装しない＝「レースが始まって走れていた」ことを
+        # 確認してから復帰を許す。時間ではなく速度で見るのは、グリッドで詰まって
+        # 発進が遅れる場合に窓だけが先に開くのを避けるため。
+        # レースが始まったことは AWSIM の状態から直接見る。速度だけを条件にすると、
+        # グリッドで塞がれて発進できない場合に永久に武装せず、本当に必要なときに
+        # 復帰が効かない。状態が取れないときの保険として速度も併用する。
+        self._arm_speed = self.declare_parameter("arm_speed", 2.0).value
+        self._armed = False
+        self._race_started = False
 
         # --- 切り返し ---
         # 【後退は距離でしか短くできない・実測】AWSIM は後退速度を 1.39m/s で頭打ちに
@@ -120,6 +135,10 @@ class StuckRecovery(Node):
             self._on_traj, traj_qos)
         self.create_subscription(
             Bool, "/control/recovery/enable", self._on_enable, 1)
+        # AWSIM の走行状態。"Start"/"Running" 相当になるまでスタック検知そのものを
+        # 行わない。スタート地点では追従器が即座に 9.6m/s を指令する一方で車はまだ
+        # 止まっており、「動きたいのに動けない」がそのまま成立してしまうため。
+        self.create_subscription(String, "/awsim/state", self._on_awsim_state, 1)
 
         self._pub_cmd = self.create_publisher(
             AckermannControlCommand, "/control/recovery/control_cmd", 1)
@@ -164,6 +183,19 @@ class StuckRecovery(Node):
     def _on_enable(self, msg):
         self._enabled = bool(msg.data)
 
+    def _on_awsim_state(self, msg):
+        """レースが始まったか。Grounded/Ready の間は検知しない。
+
+        autostart_orchestrator は "Grounded, Ready, Start" を開始条件として待ち、
+        終了を "Finish" で判定している。ここでは「まだ走っていない」状態を列挙して
+        除外する（未知の状態名が来たら走っているものとして扱う＝復帰を止めない側）。
+        """
+        st = str(msg.data).strip()
+        if st and st not in ("Grounded", "Ready", "Initializing", "Waiting"):
+            if not self._race_started:
+                self.get_logger().info(f"レース開始を検知（/awsim/state = {st}）")
+            self._race_started = True
+
     # ------------------------------------------------------------------
     def _detect(self, now, v) -> bool:
         """「動きたいのに動けていない」が stuck_duration 続いたか。"""
@@ -202,9 +234,16 @@ class StuckRecovery(Node):
         v = float(self._odom.twist.twist.linear.x)
         self._update_heading_error(pose)
 
+        if not self._armed and (self._race_started or abs(v) >= self._arm_speed):
+            self._armed = True
+            self.get_logger().info(
+                "復帰を武装（{}）。以後スタックを監視する。".format(
+                    "レース開始" if self._race_started
+                    else f"{self._arm_speed:.1f}m/s に到達"))
+
         if not self._active:
             self._pub_active.publish(Bool(data=False))
-            if not self._enabled:
+            if not self._enabled or not self._armed:
                 return
             if self._cooldown_until is not None and now < self._cooldown_until:
                 return
