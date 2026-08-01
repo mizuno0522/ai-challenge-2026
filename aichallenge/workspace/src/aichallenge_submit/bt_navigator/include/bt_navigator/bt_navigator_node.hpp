@@ -122,6 +122,14 @@ private:
   // 【切り分け用】0以外でベース軌道を丸ごとこの量だけ横へずらして publish する。
   // レース走行では必ず0。詳細は on_timer の使用箇所のコメント。
   double debug_force_offset_ = 0.0;
+  // 【状態格子の切り分け・2026-08-01】いまの横偏差から目標へ5次多項式で繋いだ経路を
+  // publish して、MPC がそれを追うかだけを測る。詳細は bt_navigator_node.cpp の
+  // "状態格子の1本を手で作って渡す" を参照。0 で無効。
+  double debug_lattice_offset_ = 0.0;
+  double debug_lattice_length_ = 25.0;
+  bool lattice_committed_ = false;   // 候補を確定したか（毎tick引き直さない）
+  double lattice_anchor_s_ = 0.0;    // 確定時の弧長
+  double lattice_d0_ = 0.0;          // 確定時の横偏差
   // スタック脱出の後退要求。実行は mpc_controller 側（MPCは後退を表現できない）。
   // 値は後退中に保持する操舵角[rad]（符号=向き、0=直進）。メッセージが届くこと自体が
   // 要求を意味する（立っていないときは publish しない）。

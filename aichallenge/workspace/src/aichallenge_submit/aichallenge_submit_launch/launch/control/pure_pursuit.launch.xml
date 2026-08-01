@@ -7,6 +7,12 @@
   <let name="steering_tire_angle_gain_var" value="1.639" unless="$(var simulation)"/>
 
   <node pkg="simple_pure_pursuit" exec="simple_pure_pursuit" name="simple_pure_pursuit_node" output="screen">
+    <!-- 【sim時間を渡す・2026-08-01】この launch は use_sim_time を引数として宣言して
+         いるだけで、ノードへ一度も渡していなかった（mpc.launch.xml は渡している）。
+         その結果 PP だけが実時間で動き、指令のタイムスタンプが他のノードと別系統に
+         なる。実測では 100Hz で 9.6m/s を出し続けているのに車速が 0.000 のまま
+         だった（測位は 22,823件出ていて生きている＝指令が実行されていない）。 -->
+    <param name="use_sim_time" value="$(var use_sim_time)"/>
     <param name="use_external_target_vel" value="false"/>
     <param name="external_target_vel" value="10.0"/>
     <param name="lookahead_gain" value="0.5"/>
@@ -15,7 +21,15 @@
     <param name="steering_tire_angle_gain" value="$(var steering_tire_angle_gain_var)"/>
 
     <remap from="input/kinematics" to="/localization/kinematic_state"/>
-    <remap from="input/trajectory" to="/planning/scenario_planning/trajectory"/>
+    <!-- 【bt_navigator を経路から外せるようにする・2026-08-01】
+         既定の trajectory は bt_navigator の出力で、速度も書き換えられている。
+         mpc_controller は軌道の longitudinal_velocity_mps を一切見ない実装なので
+         影響を受けないが、Pure Pursuit は素直に従うため、開始時に相手が 1m 先に
+         いる overtake-ab では bt_navigator の停止指令で車が発進しない（実測: 制御
+         100Hz・指令は出ているのに壁までの距離が全サンプル 2.56m で同値＝静止）。
+         PP_TRAJECTORY=raw で bt_navigator を通す前の素の経路を追わせる。
+         ラティス方式の前提「生成された経路を素直に追う追従器か」を測るのはこちら。 -->
+    <remap from="input/trajectory" to="$(eval &quot;'/planning/scenario_planning/raw_trajectory' if '$(env PP_TRAJECTORY planned)' == 'raw' else '/planning/scenario_planning/trajectory'&quot;)"/>
     <remap from="output/control_cmd" to="/control/command/control_cmd"/>
   </node>
 </launch>

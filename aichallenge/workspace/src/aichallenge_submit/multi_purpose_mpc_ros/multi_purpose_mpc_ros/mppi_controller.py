@@ -58,6 +58,22 @@ class MppiControllerNode(Node):
         self._release_hold = self.declare_parameter("release_hold", 1.0).value
         self._min_engage_speed = self.declare_parameter("min_engage_speed", 3.0).value
         self._max_head_err = self.declare_parameter("max_head_err", 0.6).value
+        # 【engage の絞り込み・2026-08-01】詳細は _update_engage のコメント。
+        # 横シフトがこの量に達していれば「コミットした」とみなす[m]
+        self._engage_min_offset = self.declare_parameter("engage_min_offset", 0.5).value
+        # 1回の engage で MPPI に握らせる上限[s]。寄り切りは数秒で終わるので、
+        # これを超えているのは追い越しが成立していない＝返したほうがよい状態。
+        self._max_engage_sec = self.declare_parameter("max_engage_sec", 6.0).value
+        self._engage_cooldown = self.declare_parameter("engage_cooldown", 3.0).value
+        # 【至近距離での無条件 engage を切れるようにする・2026-08-01】
+        # 「NMPC は横回避を持たないから至近距離では MPPI へ」という理屈で入れたが、
+        # その場面は bt_navigator の EmergencyStop / IsCollisionImminent が既に
+        # 担当している。二重に持つと、**最も危険な瞬間にライン保持の弱いほうへ
+        # 運転を渡す**ことになる。false で切って比較できるようにする。
+        self._use_emergency_engage = self.declare_parameter(
+            "use_emergency_engage", True).value
+        self._engaged_since = None
+        self._engage_cooldown_until = None
         self._gain = self.declare_parameter("steering_tire_angle_gain_var", 1.639).value
 
         cfg = MPPIConfig(
@@ -117,6 +133,12 @@ class MppiControllerNode(Node):
         self._engaged = False
         self._release_since = None
         self._solve_ms = []
+        # 稼働率（MPPI が実際に運転している時間の割合）。絞り込みの効きを直接見る。
+        self._engaged_ticks = 0
+        self._total_ticks = 0
+        self._duty_commit = 0      # 横に出すコミット中
+        self._duty_emergency = 0   # 至近距離での無条件 engage
+        self._duty_tail = 0        # 解除待ちの余韻
 
         self.create_subscription(
             Odometry, "/localization/kinematic_state", self._on_odom, 1)
@@ -285,39 +307,66 @@ class MppiControllerNode(Node):
         v = float(self._odom.twist.twist.linear.x)
         return np.array([p.position.x, p.position.y, _yaw_from_quat(p.orientation), v])
 
-    def _update_engage(self, state, rivals, cte, head):
-        """engage をラッチ付きで更新する。点滅させないことが最優先。"""
-        if not rivals:
-            near = float("inf")
-            lead = None
-        else:
-            d = [math.hypot(rx - state[0], ry - state[1]) for rx, ry, _, _ in rivals]
-            near = min(d)
-            # 前方かつ同一レーンの車を lead とする（真横の車では仕掛けない）
-            lead = None
-            for (rx, ry, _, _), dist in zip(rivals, d):
-                dx, dy = rx - state[0], ry - state[1]
-                lon = math.cos(state[2]) * dx + math.sin(state[2]) * dy
-                lat = -math.sin(state[2]) * dx + math.cos(state[2]) * dy
-                if lon > 0.0 and abs(lat) <= self._lane_halfwidth and dist <= self._trigger_dist:
-                    lead = dist if lead is None else min(lead, dist)
+    def _update_engage(self, state, rivals, cte, head, tac_state, offset):
+        """engage を更新する。
+
+        【稼働率を絞る・2026-08-01 実測で全面的に書き直した】
+        以前は「前方 trigger_dist(14m) 以内に同一レーンの車が居る」で engage していた。
+        overtake-ab では前走車がほぼ常にその範囲に居るため、**MPPI が走行の約55%を
+        握っていた**（実測、engaged=True が 48/88 サンプル）。MPPI は横に出す能力は
+        高い（オフセット実現率 +0.37 で NMPC の +0.23 を上回る）が、ライン保持が弱く
+        壁の内側にいた時間が NMPC の10倍だった（7〜11% 対 0.01〜1.23%）。
+        clean な区間まで運転させれば当然そちらの弱点が出る。
+
+        そこで **「横に出すコミットが実際に始まっている間」だけ**渡す。寄り切りに要る
+        数秒だけなので稼働率は一桁%に落ち、弱点はほとんど露出しない。
+        至近距離だけは例外で、NMPC は横回避の手段を持たないため無条件に渡す。
+        """
+        near = float("inf")
+        if rivals:
+            near = min(math.hypot(rx - state[0], ry - state[1])
+                       for rx, ry, _, _ in rivals)
+        now = self.get_clock().now()
+        committing = (tac_state == "OVERTAKE"
+                      and abs(offset) >= self._engage_min_offset)
+        emergency = self._use_emergency_engage and near <= self._emergency_dist
+        # 稼働の内訳。どちらが稼働率を食っているかが分からないと絞りようがない。
+        if self._engaged:
+            if committing:
+                self._duty_commit += 1
+            elif emergency:
+                self._duty_emergency += 1
+            else:
+                self._duty_tail += 1     # 解除待ち（release_hold）のぶん
 
         if not self._engaged:
-            # 【走れているときだけ渡す・2026-08-01】自車が止まっている/横を向いている状態で
-            # MPPI に渡すと、復帰動作と喧嘩して深いスピンになる（1位チームも同じ失敗を
-            # 記録している）。スタンディングスタートでは前走車が必ず 14m 以内に居るため、
-            # 速度ガードが無いと開始直後から MPPI が全区間を握ってしまう。
+            # 連続で握り続けたあとは少し置く（timeout 直後の即再 engage を防ぐ）
+            if (self._engage_cooldown_until is not None
+                    and now < self._engage_cooldown_until and not emergency):
+                return
+            # 走れているときだけ渡す。止まっている/横を向いている状態で渡すと
+            # 復帰動作と喧嘩して深いスピンになる（1位チームも同じ失敗を記録している）。
             healthy = state[3] > self._min_engage_speed and abs(head) < self._max_head_err
-            if near <= self._emergency_dist or (lead is not None and healthy):
+            if emergency or (committing and healthy):
                 self._engaged = True
+                self._engaged_since = now
                 self._release_since = None
             return
 
-        # 解除条件がすべて揃ってから release_hold 秒だけ継続したら返す
-        ok = (near > self._release_clear_dist and abs(cte) < self._release_cte
-              and abs(head) < self._release_head and state[3] > self._release_speed)
-        now = self.get_clock().now()
-        if not ok:
+        # 【必ず有限時間で返す】以前の解除条件は |cte|<0.5 かつ |head|<0.25 を要求して
+        # いたため、MPPI がラインを外すと条件が永久に成立せず握りっぱなしになった。
+        # コミットが終わったら返す。加えて、どんな場合でも上限時間で打ち切る。
+        held = (now - self._engaged_since).nanoseconds / 1e9 if self._engaged_since else 0.0
+        if held >= self._max_engage_sec:
+            self._engaged = False
+            self._release_since = None
+            self._engage_cooldown_until = now + rclpy.duration.Duration(
+                seconds=self._engage_cooldown)
+            self.get_logger().warn(
+                f"[mppi] engage を上限{self._max_engage_sec:.0f}秒で打ち切り "
+                f"(cte={cte:+.2f} head={head:+.2f})")
+            return
+        if committing or emergency:
             self._release_since = None
             return
         if self._release_since is None:
@@ -349,15 +398,9 @@ class MppiControllerNode(Node):
                 f"wp_xy=({ref.x[wp]:.1f},{ref.y[wp]:.1f}) "
                 f"次wp_xy=({ref.x[(wp+1) % len(ref.x)]:.1f},{ref.y[(wp+1) % len(ref.x)]:.1f})")
 
-        self._update_engage(state, rivals, cte, head)
-        # 後退脱出中は無条件で降りる。復帰は bt_navigator + mpc_controller の担当で、
-        # MPPI が横に出そうとすると切り返しと喧嘩して楔が深くなる。
-        if self._reverse_active():
-            self._engaged = False
-            self._release_since = None
-        self._engage_pub.publish(Bool(data=self._engaged))
-
-        # 戦術層。単独走行では cap=inf / offset=0 を返すのでソロ挙動は変わらない。
+        # 【順序に意味がある】engage の判定は戦術層の結果（いま横に出すコミットを
+        # しているか）を見るので、必ず戦術層を先に回す。
+        # 戦術層は単独走行では cap=inf / offset=0 を返すのでソロ挙動は変わらない。
         now_s = self.get_clock().now().nanoseconds / 1e9
         dt = 1.0 / max(self._rate, 1.0) if self._last_tick_t is None \
             else min(0.5, max(1e-3, now_s - self._last_tick_t))
@@ -366,6 +409,16 @@ class MppiControllerNode(Node):
         v_corner = float(self._mppi.v_target_ref[wp])
         cap, offset, self._tac_diag = self._tactics.update(
             ref, state, cte, head, rivals, dt, v_corner)
+
+        self._update_engage(state, rivals, cte, head, self._tactics.state, offset)
+        # 後退脱出中は無条件で降りる。復帰は bt_navigator + mpc_controller の担当で、
+        # MPPI が横に出そうとすると切り返しと喧嘩して楔が深くなる。
+        if self._reverse_active():
+            self._engaged = False
+            self._release_since = None
+        self._engage_pub.publish(Bool(data=self._engaged))
+        self._engaged_ticks += 1 if self._engaged else 0
+        self._total_ticks += 1
 
         t0 = time.perf_counter()
         steer, accel, _ = self._mppi.solve(
@@ -376,7 +429,12 @@ class MppiControllerNode(Node):
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(
                 f"[mppi] solve 中央値{np.median(a):.2f}ms p95 {np.percentile(a,95):.2f}ms "
-                f"engaged={self._engaged} cte={cte:+.2f} head={head:+.2f} "
+                f"engaged={self._engaged} 稼働率"
+                f"{100.0 * self._engaged_ticks / max(1, self._total_ticks):.1f}%"
+                f"[追越{100.0 * self._duty_commit / max(1, self._total_ticks):.1f}"
+                f"/緊急{100.0 * self._duty_emergency / max(1, self._total_ticks):.1f}"
+                f"/余韻{100.0 * self._duty_tail / max(1, self._total_ticks):.1f}] "
+                f"cte={cte:+.2f} head={head:+.2f} "
                 f"他車{len(rivals)}台 | {self._tac_diag}")
         # 走行中に重みを差し替えられるようにする（再ビルド無しで A/B するため）
         for name in ("w_cte", "w_head", "w_speed", "w_prog", "w_obs", "sigma_steer"):

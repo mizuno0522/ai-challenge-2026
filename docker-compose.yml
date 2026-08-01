@@ -28,6 +28,10 @@ x-autoware-base: &autoware-base
     - USE_MPPI=${USE_MPPI:-false}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
+    # 追従器の切替（mpc / pure_pursuit ...）。未設定なら mpc
+    - CONTROL_METHOD=${CONTROL_METHOD:-mpc}
+    # Pure Pursuit が追う経路: planned(bt_navigator出力) / raw(素のレースライン)
+    - PP_TRAJECTORY=${PP_TRAJECTORY:-planned}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
     - ./aichallenge:/aichallenge

@@ -23,9 +23,16 @@ SimplePurePursuit::SimplePurePursuit()
   speed_proportional_gain_(declare_parameter<float>("speed_proportional_gain", 1.0)),
   use_external_target_vel_(declare_parameter<bool>("use_external_target_vel", false)),
   external_target_vel_(declare_parameter<float>("external_target_vel", 0.0)),
+  hard_speed_limit_(declare_parameter<double>("hard_speed_limit", 9.6)),
+  accel_limit_(declare_parameter<double>("accel_limit", 1.37)),
   steering_tire_angle_gain_(declare_parameter<float>("steering_tire_angle_gain", 1.0))
 {
   pub_cmd_ = create_publisher<AckermannControlCommand>("output/control_cmd", 1);
+  // 【DRIVE ギア・2026-08-01】AWSIM は gear_cmd が DRIVE に入るまで動かない。
+  // mpc_controller は出しているがこちらは出していなかったため、
+  // control_method=pure_pursuit にすると車が静止したままだった（実測）。
+  // 絶対トピック名にするのは mpc_controller と同じ規約に合わせるため。
+  pub_gear_ = create_publisher<GearCommand>("/control/command/gear_cmd", 1);
   pub_raw_cmd_ = create_publisher<AckermannControlCommand>("output/raw_control_cmd", 1);
   pub_lookahead_point_ = create_publisher<PointStamped>("/control/debug/lookahead_point", 1);
 
@@ -81,11 +88,27 @@ void SimplePurePursuit::onTimer()
   // calc longitudinal speed and acceleration
   double target_longitudinal_vel =
     use_external_target_vel_ ? external_target_vel_ : closet_traj_point.longitudinal_velocity_mps;
+  // 【35km/h ガバナーの直下に張り付ける・2026-08-01】この追従器には速度上限が無く、
+  // 参照線の速度（config は v_max=50km/h 設定）をそのまま出していた。AWSIM は
+  // 35km/h を超えると OVER ペナルティで車速を 5km/h に固定するため、スタート直後に
+  // 引っかかってノロノロ走行になる（実測、シミュレータ画面で確認）。
+  // 対戦相手の PP も同じ理由で hard_speed_limit=9.694m/s(34.9km/h) を持っている。
+  if (hard_speed_limit_ > 0.0) {
+    target_longitudinal_vel = std::min(target_longitudinal_vel, hard_speed_limit_);
+  }
   double current_longitudinal_vel = odometry_->twist.twist.linear.x;
 
   cmd.longitudinal.speed = target_longitudinal_vel;
   cmd.longitudinal.acceleration =
     speed_proportional_gain_ * (target_longitudinal_vel - current_longitudinal_vel);
+  // 【加速度も抑える・2026-08-01】比例ゲイン1.0のままだと停止状態で
+  // 1.0*(9.6-0) = 9.6m/s^2 を指令する（MPC の a_max は 1.37）。AWSIM はこれで
+  // 速度が吹き抜け、35km/h 超過の OVER ペナルティで車速を 5km/h に固定される。
+  // 実測でスタート直後に必ず引っかかった。速度の上限だけでは足りない。
+  cmd.longitudinal.acceleration = std::clamp(
+    cmd.longitudinal.acceleration,
+    static_cast<decltype(cmd.longitudinal.acceleration)>(-accel_limit_),
+    static_cast<decltype(cmd.longitudinal.acceleration)>(accel_limit_));
 
   // calc lateral control
   //// calc lookahead distance
@@ -121,6 +144,12 @@ void SimplePurePursuit::onTimer()
     steering_tire_angle_gain_ * calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
 
   pub_cmd_->publish(cmd);
+  // ギアは毎周期出す。AWSIM 側は最後に受けた値を保持するが、取りこぼしても
+  // 次の周期で復帰できるようにしておく（1回だけ出す実装は起動順に依存して脆い）。
+  GearCommand gear;
+  gear.stamp = cmd.stamp;
+  gear.command = GearCommand::DRIVE;
+  pub_gear_->publish(gear);
   cmd.lateral.steering_tire_angle /=  steering_tire_angle_gain_;
   pub_raw_cmd_->publish(cmd);
 }

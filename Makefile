@@ -129,9 +129,15 @@ overtake-ab: SIM_MODE := qualify 2
 overtake-ab: simulator
 	@echo "Start overtake A/B (d1 = code under test, d2 = rolling roadblock at v_max=$(RIVAL_VMAX) km/h)"
 	@for p in 1 2; do LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz docker compose -p $$p up -d autoware; done
-	@echo "waiting for d2's mpc_controller to come up..."
-	@CMD="until env ROS_DOMAIN_ID=2 ros2 param set /mpc_controller v_max $(RIVAL_VMAX); do sleep 3; done" \
-	  docker compose run --rm --no-deps autoware-command
+	@echo "waiting for d2's controller to come up..."
+	@# 【必ずタイムアウトさせる・2026-08-01】ここは d2 の追従器にライバル速度を設定する
+	@# 手順だが、until ループに上限が無かった。CONTROL_METHOD=pure_pursuit にすると
+	@# d2 も PP で起動して /mpc_controller が存在せず、ループが永久に回って
+	@# awsim-request-start へ到達しない。AWSIM は "Waiting for start flag" のまま
+	@# 止まり、車は1mmも動かない（autoware 側のログには何も出ないので原因が見えない）。
+	@# 設定に失敗しても走行自体は始められるようにする。
+	@CMD="for i in 1 2 3 4 5 6 7 8 9 10; do env ROS_DOMAIN_ID=2 ros2 param set /mpc_controller v_max $(RIVAL_VMAX) && break; sleep 3; done; true" \
+	  timeout 120 docker compose run --rm --no-deps autoware-command || true
 	$(MAKE) awsim-request-start
 	@echo "To stop: make down"
 

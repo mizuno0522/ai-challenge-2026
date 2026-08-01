@@ -41,7 +41,9 @@
   <log message="echo launch param use_sim_time: $(var use_sim_time) launch_vehicle_interface: $(var launch_vehicle_interface) sensor_model: $(var sensor_model)"/>
 
   <!-- Control method -->
-  <arg name="control_method" default="mpc"
+  <!-- 環境変数で切り替えられるようにする（docker compose 経由では引数が届かないため。
+       USE_MPPI と同じ理由）。未設定なら従来どおり mpc。 -->
+  <arg name="control_method" default="$(env CONTROL_METHOD mpc)"
       description="Select control: mpc, pure_pursuit, tiny_lidar_net, pilot_net, joycon, rl_train"/>
   <!-- MPPI を NMPC と並走させ、control_selector で切り替える。詳細は control/mpc.launch.xml -->
   <!-- 環境変数で切り替える。上位の launch を1つずつ通す配線を足さずに A/B できるようにする

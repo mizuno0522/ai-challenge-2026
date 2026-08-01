@@ -239,6 +239,10 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
       overtake_abort_decel_ = v;  // 同上。update_overtake_viability() が直接参照する
     } else if (p.get_name() == "debug_force_offset") {
       debug_force_offset_ = v;  // 切り分け用。走行中に振れるようメンバで持つ
+    } else if (p.get_name() == "debug_lattice_offset") {
+      debug_lattice_offset_ = v;
+    } else if (p.get_name() == "debug_lattice_length") {
+      debug_lattice_length_ = v;
     } else {
       blackboard_->set("param_" + p.get_name(), v);
     }
@@ -430,6 +434,8 @@ void BtNavigatorNode::init_behavior_tree()
   // 横へずらして publish する。「MPCはずらした軌道に追従できるのか」だけを見るための
   // デバッグ経路（レース走行では必ず0）。詳細は on_timer の使用箇所を参照。
   debug_force_offset_ = this->declare_parameter<double>("debug_force_offset", 0.0);
+  debug_lattice_offset_ = this->declare_parameter<double>("debug_lattice_offset", 0.0);
+  debug_lattice_length_ = this->declare_parameter<double>("debug_lattice_length", 25.0);
   // 【A/B用の実行時スイッチ・2026-08-01】記録したライバルのプロファイルから
   // 追い越し地点を先に決める方式を使うか。false なら従来どおり瞬間の幾何で判断する。
   // 走行中に ros2 param set で切り替えられるので、ビルドし直さずに対で比較できる。
@@ -1610,6 +1616,116 @@ void BtNavigatorNode::on_timer()
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
                          "🧪 debug_force_offset=%.2fm: ベース軌道を丸ごとずらして publish 中",
                          debug_force_offset_);
+    return;
+  }
+
+  // 【状態格子の1本を手で作って渡す・2026-08-01】Path Planner にラティスを採用する
+  // 前提として「**いまの状態から生やした経路**を MPC は追うのか」だけを切り分ける。
+  //
+  // debug_force_offset（上）との違いが本質。あちらは軌道を丸ごと平行移動するので、
+  // 車は開始時点でいきなり 1.8m ずれた線を渡される＝ステップ入力になる。実測では
+  // 50%到達に 3.56秒(26.4m) かかり、実現率は +0.06〜+0.23 だった。
+  // Frenet 状態格子は候補を「いまの (s, d, ḋ, d̈)」から生やすので、
+  //   d(0) = 現在の横偏差、d'(0) = 0、d(L) = 目標、d'(L) = d''(L) = 0
+  // を満たす5次多項式になり、**車は常に自分が居る点から始まる経路を渡される**。
+  // 今日 e_y_center_blend=0.0 が壊れた原因（現在の e_y を初期値に固定する制約と
+  // コリドー境界の衝突）は、この形なら構成上起きない。
+  //
+  // 実現率が +0.9 付近まで上がるなら、ラティス + MPC の設計全体が成立する。
+  // 上がらないなら追従器を Pure Pursuit へ替える判断ができる。
+  if (std::abs(debug_lattice_offset_) > 1e-3 && base_trajectory_ &&
+      !base_trajectory_->points.empty())
+  {
+    auto traj = *base_trajectory_;
+    auto & pts = traj.points;
+    const size_t n = pts.size();
+    const double ego_x = current_odom_->pose.pose.position.x;
+    const double ego_y = current_odom_->pose.pose.position.y;
+
+    // 弧長と、自車に最も近い点
+    std::vector<double> s(n, 0.0);
+    for (size_t i = 1; i < n; ++i) {
+      s[i] = s[i - 1] + std::hypot(
+        pts[i].pose.position.x - pts[i - 1].pose.position.x,
+        pts[i].pose.position.y - pts[i - 1].pose.position.y);
+    }
+    size_t ego_idx = 0;
+    double best = std::numeric_limits<double>::max();
+    for (size_t i = 0; i < n; ++i) {
+      const double d2 = std::hypot(pts[i].pose.position.x - ego_x,
+                                   pts[i].pose.position.y - ego_y);
+      if (d2 < best) { best = d2; ego_idx = i; }
+    }
+    // 現在の横偏差（左を正）。これが5次多項式の始点になる。
+    const double ego_lat = [&]() {
+      const size_t j = (ego_idx + 1 < n) ? ego_idx + 1 : ego_idx;
+      const size_t k = (ego_idx + 1 < n) ? ego_idx : (ego_idx > 0 ? ego_idx - 1 : ego_idx);
+      const double tx = pts[j].pose.position.x - pts[k].pose.position.x;
+      const double ty = pts[j].pose.position.y - pts[k].pose.position.y;
+      const double tl = std::hypot(tx, ty);
+      if (tl < 1e-6) { return 0.0; }
+      const double rx = ego_x - pts[ego_idx].pose.position.x;
+      const double ry = ego_y - pts[ego_idx].pose.position.y;
+      return (-ty / tl) * rx + (tx / tl) * ry;   // 左が正
+    }();
+
+    const double L = std::max(5.0, debug_lattice_length_);
+    const double d1 = debug_lattice_offset_;
+
+    // 【候補は一度確定したら世界座標で保持する・2026-08-01】
+    // 毎tick「いまの横位置」から生やし直すと、車は常に自分の経路の始点に居ることに
+    // なり、**横方向の目標が永久に後退して car は横へ動く必要が生じない**。
+    // 実測でそうなった（ego_lat が -1.5〜+2.7 と揺れるだけで目標1.80mへ寄らない）。
+    // ラティスは「候補を選んだらその経路を追い切る」ものなので、確定した弧長起点と
+    // 始点横偏差を保持し、以後は同じ world 座標の経路を出し続ける。
+    // これは設計上の要請でもある: 再計画は状況が変わったときだけ行い、
+    // 追従中の経路を毎tick引き直してはいけない。
+    if (!lattice_committed_) {
+      lattice_committed_ = true;
+      lattice_anchor_s_ = s[ego_idx];
+      lattice_d0_ = ego_lat;
+      RCLCPP_WARN(this->get_logger(),
+                  "🧪 状態格子を確定: 始点横偏差%.2fm → 目標%.2fm（長さ%.0fm）",
+                  lattice_d0_, d1, L);
+    }
+    const double d0 = lattice_d0_;
+    for (size_t i = 0; i < n; ++i) {
+      double s_rel = s[i] - lattice_anchor_s_;
+      if (s_rel < 0.0) { s_rel += s.back(); }   // 1周を閉じる
+      double d;
+      if (s_rel >= L) {
+        d = d1;                                  // 到達後は保持（実現率を測るため）
+      } else {
+        // 5次多項式: d(0)=d0, d'(0)=d''(0)=0, d(L)=d1, d'(L)=d''(L)=0
+        const double t = s_rel / L;
+        const double h = 10 * t * t * t - 15 * t * t * t * t + 6 * t * t * t * t * t;
+        d = d0 + (d1 - d0) * h;
+      }
+      const size_t j = (i + 1 < n) ? i + 1 : i;
+      const size_t k = (i + 1 < n) ? i : (i > 0 ? i - 1 : i);
+      const double dx = pts[j].pose.position.x - pts[k].pose.position.x;
+      const double dy = pts[j].pose.position.y - pts[k].pose.position.y;
+      const double len = std::hypot(dx, dy);
+      if (len < 1e-3) { continue; }
+      pts[i].pose.position.x += (-dy / len) * d;
+      pts[i].pose.position.y += (dx / len) * d;
+    }
+
+    // 確定点からどれだけ進んだか。L を超えていれば目標に載っているはず。
+    double travelled = s[ego_idx] - lattice_anchor_s_;
+    if (travelled < 0.0) { travelled += s.back(); }
+
+    pub_mpc_trajectory_->publish(traj);
+    std_msgs::msg::Bool resume_msg;
+    resume_msg.data = true;
+    pub_control_mode_request_->publish(resume_msg);
+    std_msgs::msg::Float32 off_msg;
+    off_msg.data = static_cast<float>(debug_lattice_offset_);
+    pub_applied_offset_->publish(off_msg);
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 500,
+      "🧪 状態格子: 目標%.2fm 始点%.2fm 長さ%.0fm 進行%.0fm → 実現%.2fm (比%.2f)",
+      d1, d0, L, travelled, ego_lat, (std::abs(d1) > 1e-3 ? ego_lat / d1 : 0.0));
     return;
   }
 
