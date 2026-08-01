@@ -32,6 +32,10 @@ x-autoware-base: &autoware-base
     - CONTROL_METHOD=${CONTROL_METHOD:-mpc}
     # Pure Pursuit が追う経路: planned(bt_navigator出力) / raw(素のレースライン)
     - PP_TRAJECTORY=${PP_TRAJECTORY:-planned}
+    # 復帰の独立ノード。PP 構成では必須（MPC 経由の後退が存在しないため）
+    - USE_STUCK_RECOVERY=${USE_STUCK_RECOVERY:-false}
+    # 清走=MPC / 追い越し中=PP のハイブリッド
+    - HYBRID_PP=${HYBRID_PP:-false}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
     - ./aichallenge:/aichallenge

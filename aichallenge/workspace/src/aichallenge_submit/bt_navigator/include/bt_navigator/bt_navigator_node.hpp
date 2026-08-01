@@ -111,6 +111,8 @@ private:
   // これを見て追従重み Q[e_psi] を一時的に下げる。オフセットを出しているのに車が
   // そこへ寄らないという不具合の対策で、詳細は publish_applied_offset() を参照。
   rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_applied_offset_;
+  // 追い越し中フラグ。control_selector が MPC <-> Pure Pursuit の切替に使う。
+  rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_overtake_active_;
   void publish_applied_offset();
   // 追い越しが今この瞬間に成立しうるか（Blackboard "overtake_viable"）。
   // SafetyLayer をこの1tickだけ降ろしてよいかの判断と ExecuteOvertakeAction の

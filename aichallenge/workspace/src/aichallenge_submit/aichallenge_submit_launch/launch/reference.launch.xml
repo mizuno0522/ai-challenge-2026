@@ -51,6 +51,18 @@
        未設定なら false ＝ 従来構成。 -->
   <arg name="use_mppi" default="$(env USE_MPPI false)"
       description="Run MPPI alongside NMPC and switch with control_selector"/>
+  <!-- 【復帰を独立ノードで持つ・2026-08-01】後退は従来 bt_navigator→mpc_controller の
+       連携で実現しており、MPC を使わない構成（pure_pursuit）では経路ごと消える。
+       実測で PP 構成の車は壁に当たると一切抜け出せなかった。上位チームが例外なく
+       stuck_recovery_controller_node を独立で持っているのはこのため。
+       ⚠️復帰を2箇所に持つと競合して楔が悪化する（1位が「スタック88秒ループの一因」と
+       記録）。このノードを使うときは bt_navigator 側の脱出を止めること。 -->
+  <arg name="use_stuck_recovery" default="$(env USE_STUCK_RECOVERY false)"/>
+  <!-- 【追い越しだけ PP・2026-08-01】清走は MPC（42〜43秒台・壁の内側0.01%で最強）、
+       追い越し中だけ PP（オフセット実現率 +0.95、MPC は +0.23）に渡す。
+       両者の比較優位が正反対なので、得意な仕事だけをさせる。
+       true にすると MPC と PP の両方を起動し、control_selector が切り替える。 -->
+  <arg name="hybrid_pp" default="$(env HYBRID_PP false)"/>
 
   <!-- Global parameters -->
   <group scoped="false">
@@ -221,15 +233,27 @@
     </group>
   </group>
 
+  <group if="$(eval &quot;'$(var use_stuck_recovery)' == 'true' or '$(var hybrid_pp)' == 'true'&quot;)">
+    <node pkg="multi_purpose_mpc_ros" exec="run_stuck_recovery.bash"
+          name="stuck_recovery" output="screen">
+      <param name="use_sim_time" value="$(var use_sim_time)"/>
+    </node>
+    <!-- 車両へ出す口を1つに絞る。復帰が絶対優先で割り込む先がここ。 -->
+    <node pkg="multi_purpose_mpc_ros" exec="run_control_selector.bash"
+          name="control_selector" output="screen">
+      <param name="use_sim_time" value="$(var use_sim_time)"/>
+    </node>
+  </group>
+
   <!-- Control -->
-  <group if="$(eval &quot;'$(var control_method)' == 'pure_pursuit'&quot;)">
+  <group if="$(eval &quot;'$(var control_method)' == 'pure_pursuit' or '$(var hybrid_pp)' == 'true'&quot;)">
     <include file="$(find-pkg-share aichallenge_submit_launch)/launch/control/pure_pursuit.launch.xml">
       <arg name="simulation" value="$(var simulation)"/>
       <arg name="use_sim_time" value="$(var use_sim_time)"/>
     </include>
   </group>
 
-  <group if="$(eval &quot;'$(var control_method)' == 'mpc'&quot;)">
+  <group if="$(eval &quot;'$(var control_method)' == 'mpc' or '$(var hybrid_pp)' == 'true'&quot;)">
     <include file="$(find-pkg-share aichallenge_submit_launch)/launch/control/mpc.launch.xml">
       <arg name="use_sim_time" value="$(var use_sim_time)"/>
       <arg name="track" value="$(var track)"/>

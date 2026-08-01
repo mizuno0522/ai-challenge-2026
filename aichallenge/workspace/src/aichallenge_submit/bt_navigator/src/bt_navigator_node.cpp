@@ -25,6 +25,15 @@ using namespace std::chrono_literals;
 namespace bt_navigator
 {
 
+// 横オフセットがこの量に達したら Pure Pursuit へ運転を渡す[m]。
+// 【0.5 -> 0.05・2026-08-01 実測で修正】0.5 にすると「オフセットが 0.5m まで育つ間」は
+// MPC が運転することになる。しかし横に出す動作そのものが PP の出番なので、これでは
+// 一番効いてほしい区間を MPC に任せることになり、実現率が -0.12 に留まった。
+// ランプが始まった瞬間に渡す。applied_offset は 0 のときちょうど 0 になるので、
+// 点滅の心配は無い（走行ラインの揺れではなくオフセット指令そのものを見ている）。
+constexpr double kPurePursuitHandoverOffsetM = 0.05;
+
+
 // -----------------------------------------------------------------------------
 // コンストラクタ
 // -----------------------------------------------------------------------------
@@ -295,6 +304,9 @@ void BtNavigatorNode::init_ros_interfaces()
   // 残り続けると停止中や脱出中にブーストが撃たれうる。
   pub_boost_permitted_ = this->create_publisher<std_msgs::msg::Bool>(
     "/bt_navigator/boost_permitted", rclcpp::QoS(1));
+  // 追い越し中フラグ。control_selector がこれを見て MPC <-> PP を切り替える。
+  pub_overtake_active_ = this->create_publisher<std_msgs::msg::Bool>(
+    "/control/overtake_active", 1);
   pub_applied_offset_ = this->create_publisher<std_msgs::msg::Float32>(
     "/bt_navigator/applied_offset", rclcpp::QoS(1));
 
@@ -1811,6 +1823,18 @@ void BtNavigatorNode::publish_applied_offset()
   std_msgs::msg::Float32 msg;
   msg.data = static_cast<float>(applied);
   pub_applied_offset_->publish(msg);
+
+  // 【追い越し中だけ Pure Pursuit へ渡す・2026-08-01】
+  // 清走は MPC が最も強い（クリーンラップ 42〜43秒台、壁の内側 0.01%）。一方
+  // 横オフセットの実現率は MPC が +0.23 に対し PP は +0.95 で、実クリアランス
+  // 1.45m を確保できた割合は 8% -> 56% になる（同一の経路を追わせた実測）。
+  // 比較優位が正反対なので、横に出している間だけ PP に運転させる。
+  // 信号の出所をここにするのは、「オフセットを出している = PP の出番」が
+  // 定義そのものだから。判断を別の場所で作り直すと、今日 MPPI で踏んだ
+  // 「同じ決定を2箇所が持つ」罠に戻る。
+  std_msgs::msg::Bool ot_msg;
+  ot_msg.data = std::abs(applied) >= kPurePursuitHandoverOffsetM;
+  pub_overtake_active_->publish(ot_msg);
 }
 
 // -----------------------------------------------------------------------------

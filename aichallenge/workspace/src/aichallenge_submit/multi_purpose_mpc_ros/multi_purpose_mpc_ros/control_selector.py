@@ -17,6 +17,7 @@ engage 信号は MPPI 側が `/control/overtake_active` に出す。MPPI が選�
 import rclpy
 from rclpy.node import Node
 from autoware_auto_control_msgs.msg import AckermannControlCommand
+from autoware_auto_vehicle_msgs.msg import GearCommand
 from std_msgs.msg import Bool, Float32MultiArray
 
 
@@ -53,6 +54,22 @@ class ControlSelector(Node):
         self.create_subscription(
             Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
 
+        # 【復帰は絶対優先・2026-08-01】stuck_recovery ノードが active を立てている間は
+        # その指令だけを素通しする。クロスフェードで混ぜると後退指令が薄まって楔から
+        # 抜けられない。ギアもこのノードのものを転送する（後退にはギアが要る）。
+        self._recovery_cmd = None
+        self._recovery_gear = None
+        self._recovery_active = False
+        self.create_subscription(
+            AckermannControlCommand, "/control/recovery/control_cmd",
+            self._on_recovery_cmd, 1)
+        self.create_subscription(
+            GearCommand, "/control/recovery/gear_cmd", self._on_recovery_gear, 1)
+        self.create_subscription(
+            Bool, "/control/recovery/active", self._on_recovery_active, 1)
+        self._pub_gear = self.create_publisher(
+            GearCommand, "/control/command/gear_cmd", 1)
+
         self._pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd", 1)
         self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
@@ -74,6 +91,18 @@ class ControlSelector(Node):
             self.get_logger().warn(
                 f"control mode -> {'MPPI (overtake)' if self._use_mppi else 'NMPC (clean)'} "
                 f"({self._crossfade_sec}s クロスフェード)")
+
+    def _on_recovery_cmd(self, msg):
+        self._recovery_cmd = msg
+
+    def _on_recovery_gear(self, msg):
+        self._recovery_gear = msg
+
+    def _on_recovery_active(self, msg):
+        if bool(msg.data) != self._recovery_active:
+            self._recovery_active = bool(msg.data)
+            self.get_logger().warn(
+                f"control mode -> {'RECOVERY (最優先)' if self._recovery_active else '通常'}")
 
     def _on_reverse(self, msg):
         self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
@@ -103,6 +132,14 @@ class ControlSelector(Node):
 
         a, b = self._cmd_nmpc, self._cmd_mppi
         fresh_a, fresh_b = self._fresh(self._t_nmpc), self._fresh(self._t_mppi)
+
+        # 復帰中は他の一切を無視してこのノードの指令を出す
+        if self._recovery_active and self._recovery_cmd is not None:
+            self._pub.publish(self._recovery_cmd)
+            if self._recovery_gear is not None:
+                self._pub_gear.publish(self._recovery_gear)
+            self._blend = 0.0
+            return
 
         # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）
         if self._reverse_active() and fresh_a:

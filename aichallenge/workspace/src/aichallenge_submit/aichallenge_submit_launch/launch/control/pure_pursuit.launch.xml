@@ -30,6 +30,13 @@
          PP_TRAJECTORY=raw で bt_navigator を通す前の素の経路を追わせる。
          ラティス方式の前提「生成された経路を素直に追う追従器か」を測るのはこちら。 -->
     <remap from="input/trajectory" to="$(eval &quot;'/planning/scenario_planning/raw_trajectory' if '$(env PP_TRAJECTORY planned)' == 'raw' else '/planning/scenario_planning/trajectory'&quot;)"/>
-    <remap from="output/control_cmd" to="/control/command/control_cmd"/>
+    <!-- 【セレクタ経由にできるようにする・2026-08-01】復帰(stuck_recovery)を使う構成では、
+         車両へ出すのは control_selector 1つに絞る必要がある。PP が直接
+         /control/command/control_cmd へ出すと、復帰中に後退指令と前進指令が
+         同じトピックで competing になって楔から抜けられない。
+         セレクタの一次入力スロット(control_cmd_nmpc)へ流す。 -->
+    <!-- 追い越し併用構成(HYBRID_PP=true)では、PP はセレクタの二次スロットへ出す。
+         清走は MPC が一次スロットへ出し、セレクタが追い越し中だけ PP へフェードする。 -->
+    <remap from="output/control_cmd" to="$(eval &quot;'/control/command/control_cmd_mppi' if '$(env HYBRID_PP false)' == 'true' else ('/control/command/control_cmd_nmpc' if '$(env USE_STUCK_RECOVERY false)' == 'true' else '/control/command/control_cmd')&quot;)"/>
   </node>
 </launch>

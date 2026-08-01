@@ -36,6 +36,8 @@ install(PROGRAMS
   scripts/run_boost_supervisor.bash
   scripts/run_mppi_controller.bash
   scripts/run_control_selector.bash
+  scripts/run_stuck_recovery.bash
+  scripts/stuck_recovery
   scripts/mppi_controller
   scripts/control_selector
   scripts/path_constraints_provider.bash

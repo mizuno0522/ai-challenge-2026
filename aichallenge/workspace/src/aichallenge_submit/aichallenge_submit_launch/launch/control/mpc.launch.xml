@@ -19,8 +19,9 @@
        素のレースラインのままでよく、この問題自体が存在しない。 -->
   <arg name="use_mppi" default="false"/>
   <arg name="vehicle_id" default=""/>
+  <!-- HYBRID_PP でも同じ理由でセレクタ経由にする（出口を1つに絞る） -->
   <arg name="nmpc_command_topic"
-       default="$(eval &quot;'/control/command/control_cmd_nmpc' if '$(var use_mppi)' == 'true' else '/control/command/control_cmd'&quot;)"/>
+       default="$(eval &quot;'/control/command/control_cmd_nmpc' if ('$(var use_mppi)' == 'true' or '$(env HYBRID_PP false)' == 'true') else '/control/command/control_cmd'&quot;)"/>
 
   <node pkg="multi_purpose_mpc_ros" exec="run_mpc_controller.bash"
         name="mpc_controller" output="screen"
