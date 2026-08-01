@@ -678,11 +678,31 @@ BT::NodeStatus FollowVehicleAction::tick()
   double offset_rate = 1.0;
   double maneuver_length = 25.0;
   getInput("target_gap", target_gap);
+
   getInput("min_gap", min_gap);
   getInput("gap_gain", gap_gain);
   getInput("max_follow_speed", max_follow_speed_kmh);
   getInput("offset_rate", offset_rate);
   getInput("maneuver_length", maneuver_length);
+
+  // 【スタート窓では車間を開けにいかない・2026-08-01 本番実測で追加】
+  // グリッドは全車が 1-4m で並ぶので、target_gap(9m) を保とうとすると
+  // 発進直後に指令速度がゼロになる。実測(run 20260801-000646):
+  //   9.7s 車間追従: gap=4.00m (target=9.00m) ego=3.26m/s -> v_cmd=0.00m/s
+  // ブーストがスタート窓の免除で 8.5s に発火した直後にこれが入り、加速を自分で
+  // 打ち消していた（0->8m/s に 151.8秒）。封鎖判定と TTC はスタート窓で緩めたのに、
+  // 止める経路が3つあるうちの *この1つを塞ぎ忘れていた*。
+  // 窓の間は詰まっているのが当然なので、開けにいかず現在の車間を目標にする
+  // （＝相手より遅くはならない）。実際に触れる距離は min_gap が別途守る。
+  {
+    bool in_start = false;
+    config().blackboard->get("in_start_window", in_start);
+    if (in_start) {
+      double gap_now = target_gap;
+      config().blackboard->get("front_vehicle_gap", gap_now);
+      target_gap = std::max(min_gap, std::min(target_gap, gap_now));
+    }
+  }
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
 
   double gap = std::numeric_limits<double>::max();

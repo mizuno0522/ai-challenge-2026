@@ -24,6 +24,8 @@ x-autoware-base: &autoware-base
     - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-1}
     - LOG_DIR=${LOG_DIR:-}
     - RECORD_ROSBAG=${RECORD_ROSBAG:-}
+    # MPPI ハイブリッドの A/B 用。未設定なら従来構成（reference.launch.xml の use_mppi）
+    - USE_MPPI=${USE_MPPI:-false}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
     - ./aichallenge:/aichallenge

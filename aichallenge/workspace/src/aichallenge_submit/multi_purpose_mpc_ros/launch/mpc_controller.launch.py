@@ -17,6 +17,11 @@ def launch_setup(context, *args, **kwargs):
     use_obstacle_avoidance = LaunchConfiguration("use_obstacle_avoidance")
     use_boost_acceleration = LaunchConfiguration("use_boost_acceleration")
     use_stats = LaunchConfiguration("use_stats")
+    # 【MPPI ハイブリッド・2026-08-01】true にすると MPPI と control_selector を足し、
+    # NMPC の出力先を専用トピックへ逃がす。false（既定）なら NMPC が従来どおり
+    # /control/command/control_cmd を直接 publish するので挙動は一切変わらない。
+    use_mppi = LaunchConfiguration("use_mppi")
+    mppi_on = IfCondition(use_mppi)
 
     config_path = (
         Path(get_package_share_directory("multi_purpose_mpc_ros"))
@@ -50,7 +55,33 @@ def launch_setup(context, *args, **kwargs):
             {"use_boost_acceleration": use_boost_acceleration},
             {"use_obstacle_avoidance": use_obstacle_avoidance},
             {"use_stats": use_stats},
+            # OpaqueFunction の中なので実値が取れる。条件付きのトピック名は
+            # 置換式でやるより、ここで解決してしまうほうが読みやすい。
+            {"command_topic": "/control/command/control_cmd_nmpc"
+                if use_mppi.perform(context).lower() in ("true", "1")
+                else "/control/command/control_cmd"},
         ],
+    )
+
+    mppi_controller = Node(
+        package="multi_purpose_mpc_ros",
+        executable="run_mppi_controller.bash",
+        name="mppi_controller",
+        output="both",
+        emulate_tty=True,
+        sigterm_timeout="10",
+        arguments=["--ros-args", "--log-level", "info"],
+        condition=mppi_on,
+    )
+
+    control_selector = Node(
+        package="multi_purpose_mpc_ros",
+        executable="run_control_selector.bash",
+        name="control_selector",
+        output="both",
+        emulate_tty=True,
+        arguments=["--ros-args", "--log-level", "info"],
+        condition=mppi_on,
     )
 
     boost_commander = Node(
@@ -89,7 +120,8 @@ def launch_setup(context, *args, **kwargs):
 
     return [
         SetParameter('use_sim_time', use_sim_time),
-        mpc_controller, boost_commander, path_constraints_provider]
+        mpc_controller, boost_commander, path_constraints_provider,
+        mppi_controller, control_selector]
 
 
 def generate_launch_description():
@@ -110,6 +142,11 @@ def generate_launch_description():
             "use_stats",
             "false",
             "Use the execution statistics",
+        ),
+        (
+            "use_mppi",
+            "false",
+            "Run MPPI alongside NMPC and switch between them with control_selector",
         ),
     ]
 

@@ -158,6 +158,25 @@ BT::NodeStatus IsCollisionImminent::tick()
     getInput("overtake_time_to_collision", ttc_threshold);
   }
 
+  // 【スタート窓では車間そのもので判断する・2026-08-01 クラウド実測で追加】
+  // スタンディングスタートでは全車が同時に加速するため、車間が数mで closing が
+  // 正になるのは正常な状態。しかも自車の加速が良いほど closing が大きくなるので、
+  // TTC 判定は「前に出ようとするほど強く止める」向きに働く。実測
+  // (run 20260731-211814) では車間3.94m・closing 1.23m/s で切迫と判定され、
+  // 指令速度が 9.60 -> 1.56m/s に落とされていた。これがスタートのたびに繰り返され、
+  // 60秒で d2 に46m離された（最終差36m）。
+  // 窓の間は、実際に触れる距離まで詰まったときだけ止める。
+  {
+    bool in_start = false;
+    config().blackboard->get("in_start_window", in_start);
+    if (in_start) {
+      constexpr double kStartContactGapM = 2.5;   // 車体長ぶん。これ以下は本当に危ない
+      if (gap > kStartContactGapM) {
+        return BT::NodeStatus::FAILURE;
+      }
+    }
+  }
+
   const double ttc = gap / closing_speed;
   if (ttc < ttc_threshold) {
     if (latch) {

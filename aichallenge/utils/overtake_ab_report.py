@@ -188,6 +188,15 @@ def main(run_dir):
     offs = np.array([abs(float(m)) for m in
                      re.findall(r"Overtaking\. offset [-\d.]+/([-\d.]+)m", log)])
 
+    # 【オフセット実現率・2026-08-01】MPC が横オフセットを実際に走ったかを直接測る。
+    # 指令(コリドー丸め後の applied)に対し車が参照線からどれだけ横に出たか。
+    # e_y_center_blend=1.0（旧挙動）では xr[e_y] が壁の中点＝指令 L が代数的に相殺され、
+    # 実測でこの比は 0.06・相関 -0.26 だった（run 20260729-233833）。0.0 に直すと
+    # 1.0 に近づくはずで、これが P0 の合否そのもの。|指令| > 0.5m の tick だけ見る。
+    pairs = [(float(a), float(b)) for a, b in re.findall(
+        r"Overtaking\. offset ([-\d.]+)/[-\d.]+m \(ego_lat_from_base=([-\d.]+)m", log)]
+    ratio = np.array([b / a for a, b in pairs if abs(a) > 0.5])
+
     ok_rate = hz >= MIN_HEALTHY_HZ
     if official is not None:
         n_pen = official["penalty_count"]
@@ -215,8 +224,22 @@ def main(run_dir):
               f"(中央値{np.median(clear):.2f}m, 最大{clear.max():.2f}m)")
         print(f"     コリドー丸め後の目標オフセット 中央値{np.median(offs):.2f}m "
               f"最大{offs.max():.2f}m")
+    if len(ratio):
+        med = float(np.median(ratio))
+        print(f"{'[OK]' if med >= 0.5 else '[NG]'} オフセット実現率 中央値{med:+.2f} "
+              f"(n={len(ratio)}, 旧挙動の実測は +0.06)")
     else:
         print("     追い越しの実行 tick は 0")
+    # 【QP緩和は構造的な無理のサイン・2026-08-01】bt_navigator が横へずらした軌道を
+    # MPC が安全マージンを削らないと追従できない状態。上位チームのログ(autoware(10))は
+    # 0回、私たちは26回(うち13回が段階4/5、緩和量最大0.72m)だった。オフセットを
+    # 大きくする変更はこれを増やす方向なので、必ず一緒に見ること。
+    n_relax = len(re.findall(r"Relaxed safety margin", log))
+    deep = len(re.findall(r"Relaxed safety margin by [\d.]+ \(4/5\)", log))
+    if n_relax:
+        print(f"{'[NG]' if deep else '    '} QP安全マージン緩和 {n_relax} 回"
+              f"（段階4/5が {deep} 回）")
+
     if wall is not None and len(wall):
         touch = 100 * np.mean(wall < VEHICLE_RADIUS_M)
         print(f"{'[OK]' if touch < 0.5 else '[NG]'} 壁までの距離 "

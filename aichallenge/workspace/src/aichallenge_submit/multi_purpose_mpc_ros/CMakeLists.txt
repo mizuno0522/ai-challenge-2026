@@ -34,6 +34,10 @@ install(PROGRAMS
   scripts/run_reference_path_visualizer.bash
   scripts/run_reference_velocity_configulator.bash
   scripts/run_boost_supervisor.bash
+  scripts/run_mppi_controller.bash
+  scripts/run_control_selector.bash
+  scripts/mppi_controller
+  scripts/control_selector
   scripts/path_constraints_provider.bash
   scripts/mpc_controller
   scripts/mpc_simulation

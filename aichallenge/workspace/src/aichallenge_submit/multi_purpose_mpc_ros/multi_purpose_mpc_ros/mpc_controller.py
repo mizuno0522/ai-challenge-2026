@@ -301,6 +301,10 @@ class MPCController(Node):
             # 0.0 = 無効（従来どおり wp_id_offset の固定値）。AWSIMの vehicle.yaml は
             # steerDelayTime: 0.1 を公称しているので、そのあたりから試す。
             self.declare_parameter("steer_delay_time", 0.0)
+            # 横偏差の追従目標。0.0=参照線 / 1.0=走路中心（旧挙動）。
+            # 詳細は core/MPC.py の _init_problem() 内 xr[e_y] のコメント。
+            self.declare_parameter(
+                "e_y_center_blend", float(getattr(mpc_cfg, "e_y_center_blend", 1.0)))
             # 操舵まわりも走行中に振れるようにする（2026-07-28 追加）。どちらも
             # MPC 側は毎tick読み直す（_init_problem が input_constraints を、
             # get_control が max_steering_rate を都度参照する）ので即座に反映される。
@@ -472,6 +476,10 @@ class MPCController(Node):
                     self._mpc.update_steer_delay_time(param.value)
                     self.get_logger().warn(f"steer_delay_time was updated to '{param.value}'")
 
+                elif param.name == "e_y_center_blend" and param.type_ == Parameter.Type.DOUBLE:
+                    self._mpc.update_e_y_center_blend(param.value)
+                    self.get_logger().warn(f"e_y_center_blend was updated to '{param.value}'")
+
                 elif param.name == "wp_id_offset" and param.type_ == Parameter.Type.INTEGER:
                     mpc_cfg.wp_id_offset = param.value
                     self._mpc.update_wp_id_offset(param.value)
@@ -572,6 +580,10 @@ class MPCController(Node):
                 self.USE_OBSTACLE_AVOIDANCE,
                 self._cfg.reference_path.use_path_constraints_topic,
                 mpc_cfg.use_max_kappa_pred)
+
+            # 横偏差の追従目標（0.0=参照線 / 1.0=走路中心）。config に無ければ従来どおり。
+            mpc.update_e_y_center_blend(
+                float(getattr(cfg_mpc, "e_y_center_blend", 1.0)))
 
             return mpc_cfg, mpc
 
@@ -699,11 +711,18 @@ class MPCController(Node):
           self._command_pub = self.create_publisher(
             AckermannControlBoostCommand, "/boost_commander/command", 1)
         else:
+          # 【出力先を差し替え可能にする・2026-08-01】control_selector を挟んで
+          # NMPC と MPPI を切り替える構成では、MPC は候補の指令を専用トピックへ出し、
+          # 最終的な /control/command/control_cmd はセレクタだけが publish する。
+          # 既定は従来どおりなので、セレクタを起動しない構成では挙動が一切変わらない。
+          command_topic = self.declare_parameter(
+              "command_topic", "/control/command/control_cmd").value
           self._command_pub = self.create_publisher(
-            AckermannControlCommand, "/control/command/control_cmd", 1)
+            AckermannControlCommand, command_topic, 1)
           self._command_raw_pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd_raw", 1)
-          self.get_logger().info("use normal ackermann control command")
+          self.get_logger().info(
+            f"use normal ackermann control command (topic={command_topic})")
 
         # Direction is selected by the gear, not by the sign of the speed command:
         # measured against AWSIM, REVERSE(20) + positive speed/acceleration drives the

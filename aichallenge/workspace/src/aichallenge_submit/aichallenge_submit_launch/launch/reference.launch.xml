@@ -43,6 +43,12 @@
   <!-- Control method -->
   <arg name="control_method" default="mpc"
       description="Select control: mpc, pure_pursuit, tiny_lidar_net, pilot_net, joycon, rl_train"/>
+  <!-- MPPI を NMPC と並走させ、control_selector で切り替える。詳細は control/mpc.launch.xml -->
+  <!-- 環境変数で切り替える。上位の launch を1つずつ通す配線を足さずに A/B できるようにする
+       （make overtake-ab は docker compose 経由で起動するため、引数より環境変数のほうが届く）。
+       未設定なら false ＝ 従来構成。 -->
+  <arg name="use_mppi" default="$(env USE_MPPI false)"
+      description="Run MPPI alongside NMPC and switch with control_selector"/>
 
   <!-- Global parameters -->
   <group scoped="false">
@@ -228,6 +234,8 @@
       <!-- Avoidance is bt_navigator's lateral offset. MPC's own grid-map search adds
            solve latency and can stall the vehicle, so keep it explicitly off. -->
       <arg name="use_obstacle_avoidance" value="false"/>
+      <arg name="use_mppi" value="$(var use_mppi)"/>
+      <arg name="vehicle_id" value="$(var vehicle_id)"/>
     </include>
   </group>
 

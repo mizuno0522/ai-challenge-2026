@@ -58,6 +58,9 @@ class MPC:
         # 追加: 制御遅延の速度適応補償。0 なら従来どおり wp_id_offset の固定値を使う。
         # 詳細は _init_problem() の "Consider control delay" のコメント参照。
         self.steer_delay_time = 0.0
+        # 追加: 横偏差 e_y の追従目標をどこに置くか。詳細は _init_problem() の
+        # "Update dynamic state constraints" のコメント参照。1.0 で従来どおり。
+        self.e_y_center_blend = 1.0
         # 既存の初期化
         self.current_prediction = None
         self.infeasibility_counter = 0
@@ -81,6 +84,9 @@ class MPC:
 
     def update_steer_delay_time(self, steer_delay_time: float):
         self.steer_delay_time = steer_delay_time
+
+    def update_e_y_center_blend(self, e_y_center_blend: float):
+        self.e_y_center_blend = float(np.clip(e_y_center_blend, 0.0, 1.0))
 
     def update_N(self, N: int):
         """ホライズン長を走行中に変更する。
@@ -269,7 +275,31 @@ class MPC:
         xmin_dyn[0] = xmax_dyn[0] = self.model.spatial_state.e_y
         xmin_dyn[self.nx::self.nx] = lb
         xmax_dyn[self.nx::self.nx] = ub
-        xr[self.nx::self.nx] = (lb + ub) / 2
+
+        # 【横偏差の追従目標・2026-08-01】ここは長らく `(lb + ub) / 2` ＝ 占有格子から測った
+        # 左右の壁の中点だった。参照経路が走路の中央にある前提の設計で、レースラインでも
+        # 追い越しでずらした経路でも成り立たない。
+        #
+        # 特に致命的なのは追い越し。bt_navigator が経路を L だけ横へずらすと
+        # ReferencePath._adopt_width_from が余地を ub = ub_src - L, lb = lb_src - L と
+        # 正しく付け替えるので、目標を元の参照線の座標系に戻すと
+        #     L + (ub + lb)/2 = L + (ub_src + lb_src)/2 - L = (ub_src + lb_src)/2
+        # となり **L が代数的に完全に相殺される**。何メートルずらしても横方向の目標は
+        # 1mm も動かない。実測(run 20260729-233833)の「軌道の比率1.00 に対し車の比率0.06、
+        # 相関 -0.26」はこれが原因で、逆相関はずらすほど経路基準の目標 e_y が -L 側へ
+        # 動くため。オフセットが実現するのは ub<lb でコリドーが 0 に潰れたときだけ、
+        # つまり最も危険な場面に限られていた。
+        #
+        # レースライン追従にも効く。目標が壁の中点である限り、車は最適化した
+        # traj_mincurv_opt2 を横方向には一度も追っていない（曲率と v_ref 経由でしか
+        # 効いていない）。
+        #
+        # 0.0 = 参照線（＝publish された経路）を追う / 1.0 = 従来どおり走路中心。
+        # コリドー [lb, ub] へのクリップは残すので、参照線が壁に safety_margin より
+        # 近い区間では自動的に安全側へ寄る。1.0 で旧挙動に完全一致する
+        # （lb <= mid <= ub なのでクリップは無効化される）。
+        xr[self.nx::self.nx] = np.clip(
+            self.e_y_center_blend * (lb + ub) / 2.0, lb, ub)
 
         # Get equality matrix
         Ax = sparse.kron(sparse.eye(N + 1), -sparse.eye(self.nx)) + sparse.csc_matrix(A)

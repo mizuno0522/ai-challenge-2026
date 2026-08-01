@@ -498,6 +498,9 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("blocking_vehicle_closing_speed", 0.0);
   // 前方封鎖（密集した複数台）検知フラグ。詳細は update_front_vehicle / IsPathBlocked 参照
   blackboard_->set("path_blocked", false);
+  // スタート窓（詳細はヘッダの start_distance_m_ のコメント）。odometry が来る前でも
+  // 参照されうるので、ここで true にしておく。
+  blackboard_->set("in_start_window", true);
   blackboard_->set("ego_speed", 0.0);
   blackboard_->set("ego_speed_signed", 0.0);
   blackboard_->set("ego_lateral_from_base", 0.0);
@@ -591,6 +594,29 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
   const double vx = msg->twist.twist.linear.x;
   const double vy = msg->twist.twist.linear.y;
   blackboard_->set("ego_speed", std::hypot(vx, vy));
+
+  // 【スタート窓の管理・2026-08-01】動き出してからの走行距離を積み、既定 60m を
+  //  超えたら通常判定へ戻す。時間ではなく距離で見るのは、詰まって進めない場合に
+  //  窓だけが先に閉じるのを避けるため。詳細はヘッダの start_distance_m_ のコメント。
+  {
+    constexpr double kStartWindowM = 60.0;
+    const double x = msg->pose.pose.position.x;
+    const double y = msg->pose.pose.position.y;
+    if (!start_window_done_) {
+      if (has_last_xy_) {
+        const double d = std::hypot(x - last_x_, y - last_y_);
+        if (d < 5.0) { start_distance_m_ += d; }   // 位置飛びは無視
+      }
+      if (start_distance_m_ > kStartWindowM) {
+        start_window_done_ = true;
+        RCLCPP_INFO(this->get_logger(),
+                    "🏁 スタート窓を終了（%.0fm 走行）。以後は通常の封鎖/TTC判定に戻る。",
+                    start_distance_m_);
+      }
+    }
+    last_x_ = x; last_y_ = y; has_last_xy_ = true;
+    blackboard_->set("in_start_window", !start_window_done_);
+  }
   // 【符号付きの前後方向速度】IsStuck の解除判定専用。ego_speed は hypot で絶対値に
   // なっているため、後退中も「速く動いている」と評価されてしまう。実測ではこれが原因で、
   // 後退が 0.6m/s（stuck_release_speed_threshold）を超えた瞬間にスタック判定が解除され、
@@ -868,7 +894,18 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       best_blocking_closing = closing_speed;
     }
 
-    forward_s_list.push_back(gap);
+    // 【封鎖判定は自分の進路上の車だけで行う・2026-08-01 クラウド実測で修正】
+    // ここは弧長距離 gap だけを集めており、*横位置を一切見ていなかった*。そのため
+    //   ・隣の列を走っている車（横3.4m）
+    //   ・後方の車（gap = max(0, s_rel) で 0m に丸められる）
+    // まで「前方の密集」に数えられ、実際には空いているのに封鎖と判定していた。
+    // 実測(run 20260731-211814、P2スタート)では d2 が横 -3.42m の隣列、d3 が同じ列の
+    // 4.0m 前で、弧長差 3.0m のため「2台が密集」と誤判定。レース開始から15秒間
+    // 封鎖が立ち続け、緊急停止で加速できず 60秒で 46m 離された（最終差36m）。
+    // 自分の進路に重なっていない車は、そもそも進路を塞いでいない。
+    if (s_rel > 0.0 && std::abs(ego_lateral - lateral) <= lateral_clear_margin) {
+      forward_s_list.push_back(gap);
+    }
   }
 
   // 前方封鎖の判定：前方の車を軌道沿いの距離順に並べ、隣接する2台の間隔が
@@ -883,6 +920,22 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     if (forward_s_list[i] - forward_s_list[i - 1] <= blockade_cluster_gap) {
       path_blocked = true;
       break;
+    }
+  }
+  // 【スタート窓では密集を封鎖と見なさない・2026-08-01】グリッドは3台が4.5m以内に
+  // 並ぶので、この判定は必ず成立してしまう。実測(run 20260731-211814)ではレース開始
+  // から15秒間ずっと「前方封鎖」が立ち続け、緊急停止で加速できなかった。
+  // 並んでいるだけの隊列は「抜けない封鎖」ではない。至近距離の衝突回避は
+  // IsCollisionImminent が別途担う。
+  if (path_blocked) {
+    bool in_start = false;
+    blackboard_->get("in_start_window", in_start);
+    if (in_start) {
+      path_blocked = false;
+      static rclcpp::Clock start_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), start_clock, 2000,
+                           "🏁 スタート窓のため封鎖判定を無効化（走行%.0fm）",
+                           start_distance_m_);
     }
   }
   blackboard_->set("path_blocked", path_blocked);
@@ -1431,12 +1484,58 @@ void BtNavigatorNode::update_overtake_viability()
       ? std::clamp(closing / ego_speed, 0.0, 1.0) : 1.0;
     const double need_room = l_eff * closing_ratio + need_sep;
 
-    // (4) 断念しても止まり切れるか。bt_navigator は MPC の減速度を知らないので
+    // (4) 断念しても追突せずに済むか。bt_navigator は MPC の減速度を知らないので
     //     専用パラメータで持つ（MPC の a_min より必ず保守的に）。
-    const double stop_dist = (overtake_abort_decel_ > 0.1)
-      ? ego_speed * ego_speed / (2.0 * overtake_abort_decel_) : 0.0;
+    //
+    // 【自車速度ではなく接近速度で見る・2026-08-01 実測で修正】
+    // 以前は ego_speed^2/(2a) ＝「静止物の手前で止まり切る距離」を要求していた。
+    // しかし前走車は止まっていない。追突を避けるのに要るのは相対速度を消す距離で、
+    // closing^2/(2a) が正しい。実測(run 20260731-211814, 自車のレースログ)では
+    //     自車8m/s   -> 要求 16.0m
+    //     自車9.6m/s -> 要求 23.0m
+    // だったのに対し、車間追従の目標は 9.0m。**追従に入った瞬間に着手条件を
+    // 満たせなくなる**という構造で、前方ライバルの捕捉268回に対し着手はわずか12回
+    // (4.5%)、そのうち抜き切れたのは更に一部だった。
+    // 8m/s の自車が 6m/s の相手を追うなら、必要なのは 16m ではなく 1m。
+    // 安全側の下限として車体長ぶん(kAbortMinGapM)は必ず要求する。
+    //
+    // 【止まる必要があるのは相手が動いているときだけ・2026-08-01】
+    // 相手がほぼ停止しているなら、これは「速度差を作って抜く」追い越しではなく
+    // 静止障害物の回避であり、断念したときの逃げ道は *止まること* ではなく
+    // *避けて通ること*。避けられるかは上の (2) 分離 >= need_sep と
+    // (3) gap >= need_room（マニューバ長ぶんの縦距離）で既に検証済みなので、
+    // ここで停止距離まで要求するのは二重で、しかも最も詰まりやすいケースを塞ぐ。
+    // 実測(クラウド run 20260730-213455)のライバル平均速度は 15.2 / 7.8 km/h で、
+    // 遅い方はしばしばほぼ停止している。停止車に対して 8m/s で 18.5m の車間を
+    // 要求すると、車間追従の目標 9.0m まで詰めた時点で永久に着手できない。
+    // 停止車には車体長ぶんの下限だけを課す（避ける余地の検証は上の2条件が担う）。
+    constexpr double kAbortMinGapM = 2.5;
+    double rival_speed_est = std::max(0.0, ego_speed - closing);
+    double stopped_rival_speed = bb_double(blackboard_, "param_stopped_rival_speed", 1.5);
+    double stop_dist = kAbortMinGapM;
+    if (rival_speed_est > stopped_rival_speed && overtake_abort_decel_ > 0.1) {
+      // 動いている相手：相対速度を消せる距離があればよい（止まり切る距離ではない）。
+      const double closing_for_abort = std::max(0.0, closing);
+      stop_dist += closing_for_abort * closing_for_abort / (2.0 * overtake_abort_decel_);
+    }
 
     viable = (sep >= need_sep) && (gap >= need_room) && (gap >= stop_dist);
+
+    // 【なぜ着手しないのかを記録する・2026-08-01】実測(run 20260731-211814)では
+    // 前方ライバルの捕捉268回に対し着手はわずか12回(4.5%)だった。3条件のどれが
+    // 効いているのかが分からないままパラメータを触ると、原因の切り分けができない
+    // （2026-07-31 に同種の推測で10方式を入れて全て撤回した）。どの条件で落ちたかを
+    // そのまま出す。頻度が高いので2秒に1回に間引く。
+    if (!viable) {
+      static rclcpp::Clock why_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), why_clock, 2000,
+                           "🔎 着手見送り: %s%s%s (gap=%.1fm, sep=%.2fm/%.2fm, "
+                           "need_room=%.1fm, stop=%.1fm, ego=%.1f, closing=%.1f)",
+                           (sep < need_sep) ? "[分離不足]" : "",
+                           (gap < need_room) ? "[寄り切り距離不足]" : "",
+                           (gap < stop_dist) ? "[断念余地不足]" : "",
+                           gap, sep, need_sep, need_room, stop_dist, ego_speed, closing);
+    }
 
     if (viable) {
       static rclcpp::Clock viable_clock(RCL_STEADY_TIME);
@@ -1621,9 +1720,19 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
   blackboard_->get("front_vehicle_valid", front_valid);
   blackboard_->get("front_vehicle_gap", front_gap);
 
+  // 【スタート窓では前方クリアランスを要求しない・2026-08-01】
+  // boost_clearance_m_(15m) は「加速しても前に詰まらないか」を見る条件だが、
+  // グリッドは車間3.7mなので絶対に成立しない。結果、最も価値のあるスタンディング
+  // スタートでブーストが使えず、実測(run 20260731-211814)では1個目が1周目の109秒
+  // 地点、3個中1個は最後まで未使用のまま終わった。
+  // 最後尾から出るなら加速して前に出るのが正解で、詰まる危険は
+  // IsCollisionImminent（窓の間は車間2.5mで発火）が別途見る。
+  bool in_start = false;
+  blackboard_->get("in_start_window", in_start);
+
   std_msgs::msg::Bool msg;
   msg.data = !emergency_stop_active && !stuck_active &&
-             (!front_valid || front_gap > boost_clearance_m_);
+             (in_start || !front_valid || front_gap > boost_clearance_m_);
   pub_boost_permitted_->publish(msg);
 }
 
