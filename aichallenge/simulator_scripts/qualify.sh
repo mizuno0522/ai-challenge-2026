@@ -51,7 +51,7 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
     --vehicles "${vehicles}" \
     --npcs 0 \
     --boosts 2 \
-    --laps 6 \
+    --laps "${LAPS:-6}" \
     --timeout 600 \
     --steer-source ackermann \
     --sound off \

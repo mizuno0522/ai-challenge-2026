@@ -210,7 +210,8 @@ class MPPI:
             X[:, n] = x; Y[:, n] = y; PSI[:, n] = psi; V[:, n] = v
         return X, Y, PSI, V
 
-    def _cost(self, X, Y, PSI, V, u, obstacles) -> np.ndarray:
+    def _cost(self, X, Y, PSI, V, u, obstacles,
+              lateral_offset: float = 0.0, speed_cap: float = float("inf")) -> np.ndarray:
         cfg, ref = self.cfg, self.ref
         K, N = X.shape
 
@@ -225,11 +226,20 @@ class MPPI:
         cte = np.cos(rpsi) * dy - np.sin(rpsi) * dx
         head = _wrap_to_pi(PSI - rpsi)
 
+        # 【横シフトはコストのバイアスとして入れる・2026-08-01】
+        # bt_navigator 方式は「参照経路そのものを横にずらして MPC に追わせる」もので、
+        # 実測のオフセット実現率は +0.23＝指令の23%しか横に出なかった。QP の実行可能性や
+        # コリドー中央目標との相殺で、経路をずらしても目標が動かないことがあるため。
+        # ここでは経路は素のままにして、**追従したい横位置を cte - offset で動かす**。
+        # サンプルの選抜はコストの大小だけで決まるので、指令が構造的に消える経路が無い。
+        # 走路の外へ出る要求は下の w_bound / w_wall が同じ土俵で押し返す。
         cost = np.zeros(K)
-        cost += cfg.w_cte * np.sum(cte ** 2, axis=1)
+        cost += cfg.w_cte * np.sum((cte - lateral_offset) ** 2, axis=1)
         cost += cfg.w_head * np.sum(head ** 2, axis=1)
 
-        v_tgt = self.v_target_ref[wp].reshape(K, N)
+        # 車間追従(ACC)の速度上限。前走車に合わせて落とすのはここだけで行い、
+        # 単独走行では speed_cap=inf なのでソロ挙動と完全に一致する。
+        v_tgt = np.minimum(self.v_target_ref[wp].reshape(K, N), speed_cap)
         cost += cfg.w_speed * np.sum((V - v_tgt) ** 2, axis=1)
 
         # 進捗報酬。終端の弧長を減算する。周回の折り返しをまたぐと巨大な負値になるので、
@@ -278,22 +288,26 @@ class MPPI:
         cost += cfg.w_steer * np.sum(u[:, :, 0] ** 2, axis=1)
 
         # 終端の整列。位置は合っているが横を向いている解を許さない。
-        cost += cfg.w_terminal * (cfg.w_cte * cte[:, -1] ** 2 + cfg.w_head * head[:, -1] ** 2)
+        cost += cfg.w_terminal * (cfg.w_cte * (cte[:, -1] - lateral_offset) ** 2
+                                  + cfg.w_head * head[:, -1] ** 2)
         return cost
 
     # ------------------------------------------------------------------
-    def solve(self, state, obstacles=None) -> Tuple[float, float, np.ndarray]:
+    def solve(self, state, obstacles=None, lateral_offset: float = 0.0,
+              speed_cap: float = float("inf")) -> Tuple[float, float, np.ndarray]:
         """1周期ぶん解く。
 
         :param state: [x, y, psi, v]
         :param obstacles: [(x, y, vx, vy), ...] 他車。None で単独走行。
+        :param lateral_offset: 追従したい横位置[m]（参照線の左が正）。追い越しの横シフト。
+        :param speed_cap: 車間追従(ACC)の速度上限[m/s]。inf で無制限＝ソロ挙動。
         :return: (steer[rad], accel[m/s^2], 予測軌跡[N,2])
         """
         cfg = self.cfg
         state = np.asarray(state, dtype=float)
         u = self._sample()
         X, Y, PSI, V = self._rollout(state, u)
-        cost = self._cost(X, Y, PSI, V, u, obstacles)
+        cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap)
 
         # 重み付き平均。最小コストを引いてから exp するのは数値安定のため。
         w = np.exp(-(cost - cost.min()) / cfg.temperature)

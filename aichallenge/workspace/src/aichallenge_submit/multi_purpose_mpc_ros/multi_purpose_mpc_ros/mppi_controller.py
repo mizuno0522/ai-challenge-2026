@@ -26,13 +26,14 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float32MultiArray
 from autoware_auto_control_msgs.msg import AckermannControlCommand
 from autoware_auto_planning_msgs.msg import Trajectory
 from v2x_msgs.msg import V2XVehiclePositionArray
 
 from multi_purpose_mpc_ros.core.mppi import (
     MPPI, MPPIConfig, ReferenceArrays, _NearestWaypointGrid)
+from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig
 
 
 def _yaw_from_quat(q) -> float:
@@ -68,7 +69,7 @@ class MppiControllerNode(Node):
             a_max=self.declare_parameter("a_max", 1.5).value,
             # コスト重みは走行中に振れるようにする。MPPI の調整はここが主戦場で、
             # 再ビルドを挟むと1本8分かかるため ros2 param で回せることが効く。
-            w_cte=self.declare_parameter("w_cte", 40.0).value,
+            w_cte=self.declare_parameter("w_cte", 150.0).value,
             w_head=self.declare_parameter("w_head", 20.0).value,
             w_speed=self.declare_parameter("w_speed", 6.0).value,
             w_prog=self.declare_parameter("w_prog", 1.0).value,
@@ -78,6 +79,35 @@ class MppiControllerNode(Node):
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る
         self._ref_built_from = None
+        # 戦術層（ACC + 追い越し）。bt_navigator から移してきたもので、横シフトは
+        # 経路をずらすのではなく MPPI のコストのバイアスとして渡す。
+        self._tactics = RaceTactics(TacticsConfig(
+            trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
+            pass_clearance=self.declare_parameter("pass_clearance", 1.7).value,
+            max_offset=self.declare_parameter("max_offset", 2.5).value,
+            stalk_offset=self.declare_parameter("stalk_offset", 0.8).value,
+            kappa_hard_max=self.declare_parameter("kappa_hard_max", 0.13).value,
+        ))
+        self._tac_diag = ""
+        self._last_tick_t = None
+
+        # 走路幅の実測に使う占有格子。読めなければ定数へフォールバックする
+        # （地図が無いだけで制御が止まるほうが害が大きい）。
+        self._max_width = self.declare_parameter("max_width", 6.0).value
+        map_yaml = self.declare_parameter(
+            "map_yaml_path", "env/final_ver3/occupancy_grid_map.yaml").value
+        self._map = None
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            from multi_purpose_mpc_ros.core.map import Map
+            import os
+            p = os.path.join(
+                get_package_share_directory("multi_purpose_mpc_ros"), map_yaml)
+            self._map = Map(p)
+            self.get_logger().info(f"占有格子を読み込み: {p}")
+        except Exception as e:                                  # noqa: BLE001
+            self.get_logger().warn(
+                f"占有格子を読めなかったので走路幅は定数で代用する: {e}")
 
         self._ego_vehicle_id = self.declare_parameter("ego_vehicle_id", "").value
         self._odom = None
@@ -97,10 +127,24 @@ class MppiControllerNode(Node):
             history=QoSHistoryPolicy.KEEP_LAST,
             depth=1,
         )
-        self.create_subscription(
-            Trajectory, "/planning/scenario_planning/trajectory", self._on_traj, traj_qos)
+        # 【素の軌道を購読する・2026-08-01】
+        # `trajectory` は bt_navigator の出力で、**すでに横オフセットが乗っている**。
+        # それを参照線だと思って MPPI がさらに lateral_offset を足すと、狙いが
+        # 二重に積まれる（実測で bt_navigator -1.8m + MPPI -2.5m = -4.3m になりうる）。
+        # 走路幅も「ずれた線からの幅」になり基準が狂う。bt_navigator を通す前の
+        # raw_trajectory を見れば、戦術層は MPPI 側の一箇所だけになる。
+        traj_topic = self.declare_parameter(
+            "trajectory_topic", "/planning/scenario_planning/raw_trajectory").value
+        self.create_subscription(Trajectory, traj_topic, self._on_traj, traj_qos)
+        self.get_logger().info(f"参照軌道の購読先: {traj_topic}")
         self.create_subscription(
             V2XVehiclePositionArray, "/v2x/vehicle_positions", self._on_v2x, 1)
+        # 後退脱出中は MPPI を降ろす。後退は mpc_controller が bt_navigator の要求で
+        # 代行しており、MPPI が横に出そうとすると復帰動作と喧嘩する（1位チームも
+        # 「内蔵の前進ピボットが外部の後退と競合して楔を悪化させた」と記録している）。
+        self._reverse_until = None
+        self.create_subscription(
+            Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
 
         self._cmd_pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd_mppi", 1)
@@ -114,6 +158,15 @@ class MppiControllerNode(Node):
     # ------------------------------------------------------------------
     def _on_odom(self, msg):
         self._odom = msg
+
+    def _on_reverse(self, msg):
+        # 要求は後退中だけ流れてくる。少し余韻を持たせて、要求の隙間で MPPI が
+        # 一瞬だけ復帰して舵を持っていくのを防ぐ。
+        self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
+
+    def _reverse_active(self) -> bool:
+        return (self._reverse_until is not None
+                and self.get_clock().now() < self._reverse_until)
 
     def _on_v2x(self, msg):
         """V2X は位置しか持たないので、ID ごとに差分して速度を作る。
@@ -175,11 +228,14 @@ class MppiControllerNode(Node):
         dpsi = np.diff(psi, append=psi[0])
         dpsi = (dpsi + np.pi) % (2 * np.pi) - np.pi
         kappa = dpsi / np.maximum(ds, 1e-3)
-        # 走路幅はここでは持てない（占有格子は NMPC 側）。当面は一定値を置き、
-        # 壁は w_bound / w_wall のコストで見る。実測幅を使うなら
-        # path_constraints トピックから取り込むこと。
-        ub = np.full_like(x, 2.2)
-        lb = np.full_like(x, -2.2)
+        # 【走路幅は占有格子から実測する・2026-08-01】
+        # 当初は定数 2.2m を置いていたが、それだと側方の余裕が常に
+        # 2.2 - clearance(0.85) = 1.35m と一定になり、追い越しの幅チェックが
+        # 「毎回 1.35m しか無い」と答えて機能しなかった（実測ログの
+        # `見送り[幅不足 1.35/2.50]` が全件同じ値だった）。境界コスト w_bound も
+        # 左右対称の嘘の幅で効いてしまう。参照線は走路中央ではないので、
+        # 実測すると左右で大きく違う。
+        ub, lb = self._measure_track_width(x, y, psi)
         t0 = time.perf_counter()
         ref = ReferenceArrays(x, y, psi, kappa, s, ub, lb,
                               _NearestWaypointGrid(x, y, 0.25))
@@ -189,6 +245,41 @@ class MppiControllerNode(Node):
             f"MPPI 参照経路を再構築: {n} 点 ({1e3*(time.perf_counter()-t0):.0f}ms)")
 
     # ------------------------------------------------------------------
+    def _measure_track_width(self, x, y, psi):
+        """占有格子から、参照線の左右の空き距離を実測する。
+
+        参照線は走路の中央ではないので左右で大きく違う。定数で置くと
+        「側方の余裕が常に同じ」になり、追い越しの幅チェックも境界コストも嘘になる。
+
+        法線方向へ一定刻みで進み、最初に占有セルへ当たるまでの距離を取る。
+        ReferencePath._compute_width と同じことをしているが、全 waypoint を
+        numpy で一括処理する（1点ずつのレイマーチは実測 247ms かかる）。
+        """
+        if self._map is None:
+            return np.full_like(x, 2.2), np.full_like(x, -2.2)
+        m = self._map
+        step = m.resolution
+        n_steps = int(self._max_width / step) + 1
+        d = (np.arange(1, n_steps + 1) * step)[None, :]        # [1, S]
+        out = []
+        for sign in (+1.0, -1.0):                              # +1 = 左, -1 = 右
+            ang = psi[:, None] + sign * (np.pi / 2.0)
+            px = x[:, None] + d * np.cos(ang)
+            py = y[:, None] + d * np.sin(ang)
+            ix = np.clip(((px - m.origin[0]) / m.resolution + 0.5).astype(int),
+                         0, m.width - 1)
+            iy = np.clip(((m.height - 1) - (py - m.origin[1]) / m.resolution + 0.5
+                          ).astype(int), 0, m.height - 1)
+            occupied = (m.data[iy, ix] == 0)                   # 1=free, 0=occupied
+            # 最初に占有へ当たった位置。当たらなければ max_width。
+            first = np.where(occupied.any(axis=1), occupied.argmax(axis=1), n_steps - 1)
+            out.append(d[0][first])
+        ub, lb = out[0], -out[1]
+        self.get_logger().info(
+            f"走路幅を実測: 左 中央値{np.median(ub):.2f}m 最小{ub.min():.2f}m / "
+            f"右 中央値{np.median(-lb):.2f}m 最小{(-lb).min():.2f}m")
+        return ub, lb
+
     def _ego_state(self):
         p = self._odom.pose.pose
         v = float(self._odom.twist.twist.linear.x)
@@ -259,17 +350,34 @@ class MppiControllerNode(Node):
                 f"次wp_xy=({ref.x[(wp+1) % len(ref.x)]:.1f},{ref.y[(wp+1) % len(ref.x)]:.1f})")
 
         self._update_engage(state, rivals, cte, head)
+        # 後退脱出中は無条件で降りる。復帰は bt_navigator + mpc_controller の担当で、
+        # MPPI が横に出そうとすると切り返しと喧嘩して楔が深くなる。
+        if self._reverse_active():
+            self._engaged = False
+            self._release_since = None
         self._engage_pub.publish(Bool(data=self._engaged))
 
+        # 戦術層。単独走行では cap=inf / offset=0 を返すのでソロ挙動は変わらない。
+        now_s = self.get_clock().now().nanoseconds / 1e9
+        dt = 1.0 / max(self._rate, 1.0) if self._last_tick_t is None \
+            else min(0.5, max(1e-3, now_s - self._last_tick_t))
+        self._last_tick_t = now_s
+        # 「抜いて稼げる速度差」を測るための、その地点のコーナー限界速度
+        v_corner = float(self._mppi.v_target_ref[wp])
+        cap, offset, self._tac_diag = self._tactics.update(
+            ref, state, cte, head, rivals, dt, v_corner)
+
         t0 = time.perf_counter()
-        steer, accel, _ = self._mppi.solve(state, rivals if rivals else None)
+        steer, accel, _ = self._mppi.solve(
+            state, rivals if rivals else None,
+            lateral_offset=offset, speed_cap=cap)
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         if len(self._solve_ms) >= 200:
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(
                 f"[mppi] solve 中央値{np.median(a):.2f}ms p95 {np.percentile(a,95):.2f}ms "
                 f"engaged={self._engaged} cte={cte:+.2f} head={head:+.2f} "
-                f"他車{len(rivals)}台 w_cte={self._cfg.w_cte:.0f}")
+                f"他車{len(rivals)}台 | {self._tac_diag}")
         # 走行中に重みを差し替えられるようにする（再ビルド無しで A/B するため）
         for name in ("w_cte", "w_head", "w_speed", "w_prog", "w_obs", "sigma_steer"):
             v = self.get_parameter(name).value

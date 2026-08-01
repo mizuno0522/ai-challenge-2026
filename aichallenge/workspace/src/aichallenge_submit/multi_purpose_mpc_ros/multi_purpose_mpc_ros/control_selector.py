@@ -17,7 +17,7 @@ engage 信号は MPPI 側が `/control/overtake_active` に出す。MPPI が選�
 import rclpy
 from rclpy.node import Node
 from autoware_auto_control_msgs.msg import AckermannControlCommand
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, Float32MultiArray
 
 
 class ControlSelector(Node):
@@ -45,6 +45,13 @@ class ControlSelector(Node):
             self._on_mppi, 1)
         self.create_subscription(
             Bool, "/control/overtake_active", self._on_engage, 1)
+        # 【後退脱出は最優先・2026-08-01】後退は bt_navigator の要求を受けて
+        # mpc_controller が NMPC 側の出力として代行する。これをクロスフェードで
+        # MPPI と混ぜると後退指令が薄まり、楔から抜けられなくなる。要求が来ている
+        # 間はフェードを飛ばして NMPC を素通しする。
+        self._reverse_until = None
+        self.create_subscription(
+            Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
 
         self._pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd", 1)
@@ -68,6 +75,13 @@ class ControlSelector(Node):
                 f"control mode -> {'MPPI (overtake)' if self._use_mppi else 'NMPC (clean)'} "
                 f"({self._crossfade_sec}s クロスフェード)")
 
+    def _on_reverse(self, msg):
+        self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
+
+    def _reverse_active(self) -> bool:
+        return (self._reverse_until is not None
+                and self.get_clock().now() < self._reverse_until)
+
     def _fresh(self, t) -> bool:
         if t is None:
             return False
@@ -89,6 +103,12 @@ class ControlSelector(Node):
 
         a, b = self._cmd_nmpc, self._cmd_mppi
         fresh_a, fresh_b = self._fresh(self._t_nmpc), self._fresh(self._t_mppi)
+
+        # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）
+        if self._reverse_active() and fresh_a:
+            self._blend = 0.0
+            self._pub.publish(a)
+            return
 
         # 片側しか生きていなければ、そちらをそのまま流す。混ぜると古い値が段差になる。
         if fresh_a and not fresh_b:

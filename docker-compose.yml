@@ -26,6 +26,8 @@ x-autoware-base: &autoware-base
     - RECORD_ROSBAG=${RECORD_ROSBAG:-}
     # MPPI ハイブリッドの A/B 用。未設定なら従来構成（reference.launch.xml の use_mppi）
     - USE_MPPI=${USE_MPPI:-false}
+    # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
+    - LAPS=${LAPS:-6}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
     - ./aichallenge:/aichallenge
