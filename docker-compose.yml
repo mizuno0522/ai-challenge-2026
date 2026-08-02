@@ -59,6 +59,11 @@ x-autoware-base: &autoware-base
     # collision_guard: 前方車距離に比例した速度上限。0で無効（既定）
     - CG_GAIN=${CG_GAIN:-0.0}
     - CG_MIN=${CG_MIN:-1.0}
+    # MPC のコリドー違反スラック。0で無効（既定）
+    - MPC_SLACK_W=${MPC_SLACK_W:-0.0}
+    - MPC_SLACK_ERR_GAIN=${MPC_SLACK_ERR_GAIN:-2.0}
+    - MPC_SLACK_EXTRA=${MPC_SLACK_EXTRA:-0.6}
+    - MPC_SLACK_MAX=${MPC_SLACK_MAX:-0.6}
     # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
     - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
