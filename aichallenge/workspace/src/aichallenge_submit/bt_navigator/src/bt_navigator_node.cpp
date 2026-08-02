@@ -52,6 +52,10 @@ BtNavigatorNode::BtNavigatorNode(const rclcpp::NodeOptions & options)
   // 自車ID（V2X配列から自分自身を除外するために使用。空なら距離ベースのフォールバックで除外）
   ego_vehicle_id_ = this->declare_parameter<std::string>("ego_vehicle_id", "");
   load_corridor(this->declare_parameter<std::string>("corridor_csv", ""));
+  // 前方車までの距離に比例した速度上限。0 で無効（既定）。
+  collision_guard_gain_ = this->declare_parameter<double>("collision_guard_gain", 0.0);
+  collision_guard_min_speed_ =
+    this->declare_parameter<double>("collision_guard_min_speed", 1.0);
   load_occupancy_grid(this->declare_parameter<std::string>("occupancy_grid_yaml", ""));
 
   // ROS 2 の通信インタフェース（Sub/Pub）の初期化
@@ -1722,6 +1726,40 @@ void BtNavigatorNode::update_overtake_viability()
 // -----------------------------------------------------------------------------
 // タイマー駆動によるツリーの Tick 処理
 // -----------------------------------------------------------------------------
+// 【前方の車までの距離に比例して速度に上限をかける・2026-08-03】
+// 勝っているチーム（autoware(19).log）の collision_guard_node と同じ考え方。
+// 彼らは追い越しもスタック復帰も持たず、これ1つで6周441.79秒・ペナルティ0で
+// 完走している（実測: 上限 ≒ 距離 × 0.865、325回発火）。
+//
+// こちらは減速の仕組みが層ごとにばらばらに存在する（緊急停止の段階減速、
+// 車間追従の v_cmd、追い越しの v_safe、脱出の speed_cap）。それぞれが別の
+// 条件で効くので、どれかが抜けると詰まるか当たるかのどちらかになる。
+// 実際 2026-08-02 は「止める仕組みを足すたびに車が動かなくなる」を3回繰り返した。
+// ここは**最終段で一律にかける1本の上限**で、層の抜けを塞ぐのが役目。
+//
+// ⚠️ 既定は無効。連勝中の提出構成を変えないため、環境変数で明示的に有効化する。
+void BtNavigatorNode::apply_collision_guard(
+  autoware_auto_planning_msgs::msg::Trajectory & traj)
+{
+  if (collision_guard_gain_ <= 0.0 || traj.points.empty()) { return; }
+  double gap = std::numeric_limits<double>::max();
+  bool valid = false;
+  blackboard_->get("front_vehicle_valid", valid);
+  blackboard_->get("front_vehicle_gap", gap);
+  if (!valid || !std::isfinite(gap)) { return; }
+  // 上限 = 距離 × ゲイン。距離が縮むほど滑らかに絞る（段差を作らない）。
+  const double cap = std::max(collision_guard_min_speed_, collision_guard_gain_ * gap);
+  const float cap_f = static_cast<float>(cap);
+  bool touched = false;
+  for (auto & p : traj.points) {
+    if (p.longitudinal_velocity_mps > cap_f) { p.longitudinal_velocity_mps = cap_f; touched = true; }
+  }
+  if (touched) {
+    RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 1000,
+                         "🛡️ 速度上限 %.2fm/s（前方 %.2fm）", cap, gap);
+  }
+}
+
 void BtNavigatorNode::on_timer()
 {
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）
@@ -1907,14 +1945,16 @@ void BtNavigatorNode::on_timer()
     autoware_auto_planning_msgs::msg::Trajectory output_traj;
 
     // アクションノード（ExecuteOvertakeAction等）が加工して出力した軌道をBlackboardから回収
-    if (blackboard_->get("output_trajectory", output_traj)) {
-      pub_mpc_trajectory_->publish(output_traj);
-    } else {
-      pub_mpc_trajectory_->publish(*base_trajectory_);
+    if (!blackboard_->get("output_trajectory", output_traj)) {
+      output_traj = *base_trajectory_;
     }
+    apply_collision_guard(output_traj);
+    pub_mpc_trajectory_->publish(output_traj);
   } else if (status == BT::NodeStatus::FAILURE) {
     RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "Behavior Tree evaluation failed!");
-    pub_mpc_trajectory_->publish(*base_trajectory_);
+    autoware_auto_planning_msgs::msg::Trajectory fallback = *base_trajectory_;
+    apply_collision_guard(fallback);
+    pub_mpc_trajectory_->publish(fallback);
   }
 
   // 【mpc_controllerへの実効速度指令】mpc_controllerはtrajectoryの速度フィールドを

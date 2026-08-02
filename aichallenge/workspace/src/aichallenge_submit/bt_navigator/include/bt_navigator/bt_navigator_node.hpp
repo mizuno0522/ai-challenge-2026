@@ -253,6 +253,10 @@ private:
   // 「この先に続く直線の長さ」と「その直線に入ってからの距離」を publish する。
   double straight_kappa_threshold_ = 0.05;
   void load_corridor(const std::string & path);
+  // 前方車までの距離に比例して軌道の速度に上限をかける（最終段の一律の絞り）。
+  void apply_collision_guard(autoware_auto_planning_msgs::msg::Trajectory & traj);
+  double collision_guard_gain_ = 0.0;      // 0 で無効
+  double collision_guard_min_speed_ = 1.0;
   /// occupancy_grid_map.yaml (+ 同名の .pgm) を読む。失敗しても走行は継続する。
   void load_occupancy_grid(const std::string & yaml_path);
   /// 自車位置から左右へレイを飛ばし、壁までの距離[m]を返す（見つからなければ limit）。

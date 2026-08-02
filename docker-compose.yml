@@ -56,6 +56,9 @@ x-autoware-base: &autoware-base
     - PP_STEER_RATE=${PP_STEER_RATE:-0.7}
     # ゴースト相手: クラウド実走から抽出した対戦相手の走行ラインを追わせる
     - GHOST_RACELINE=${GHOST_RACELINE:-}
+    # collision_guard: 前方車距離に比例した速度上限。0で無効（既定）
+    - CG_GAIN=${CG_GAIN:-0.0}
+    - CG_MIN=${CG_MIN:-1.0}
     # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
     - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
