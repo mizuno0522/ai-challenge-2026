@@ -114,6 +114,9 @@ private:
   // 追い越し中フラグ。control_selector が MPC <-> Pure Pursuit の切替に使う。
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_overtake_active_;
   bool pp_handover_active_ = false;   // 切替のヒステリシス（点滅防止）
+  // Pure Pursuit へ渡さない区間[m]。実測で復帰の36/37がこの1点に集中していた。
+  double pp_no_handover_start_ = 285.0;
+  double pp_no_handover_end_ = 320.0;
   double pp_handover_since_ = 0.0;
   void publish_applied_offset();
   // 追い越しが今この瞬間に成立しうるか（Blackboard "overtake_viable"）。

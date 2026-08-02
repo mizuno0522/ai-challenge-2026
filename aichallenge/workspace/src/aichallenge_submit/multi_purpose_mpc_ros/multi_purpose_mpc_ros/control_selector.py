@@ -144,13 +144,24 @@ class ControlSelector(Node):
         a, b = self._cmd_nmpc, self._cmd_mppi
         fresh_a, fresh_b = self._fresh(self._t_nmpc), self._fresh(self._t_mppi)
 
-        # 復帰中は他の一切を無視してこのノードの指令を出す
+        # 【ギアの発行者はこのノードだけ・2026-08-02 実測で修正】
+        # /control/command/gear_cmd を mpc_controller・simple_pure_pursuit・
+        # このノードの3つが publish しており、DRIVE を出す2つに上書きされて
+        # **後退ギアが入らなかった**。実測では復帰中の速度が最小 -0.20m/s
+        # （AWSIM の後退上限は -1.39m/s）、負の時間 0〜7% で、ほぼ止まったまま
+        # 12秒の上限を待っていた。「同じ決定を複数箇所が持つ」罠のギア版。
+        # セレクタを使う構成では上流2つのギア発行を止めてある（suppress_gear）。
         if self._recovery_active and self._recovery_cmd is not None:
             self._pub.publish(self._recovery_cmd)
             if self._recovery_gear is not None:
                 self._pub_gear.publish(self._recovery_gear)
             self._blend = 0.0
             return
+        # 通常時は DRIVE を出し続ける（上流が出さなくなったぶんをここが担う）
+        gear = GearCommand()
+        gear.stamp = now.to_msg()
+        gear.command = GearCommand.DRIVE
+        self._pub_gear.publish(gear)
 
         # 復帰直後の落ち着き待ち。ここで渡すと乱れた姿勢のまま追従器が変わる。
         if (self._settle_until is not None and now < self._settle_until and fresh_a):

@@ -69,6 +69,8 @@ class SimplePurePursuit : public rclcpp::Node {
   // 指令速度の上限[m/s]。35km/h(9.72m/s) を超えると AWSIM が OVER ペナルティで
   // 車速を 5km/h に固定するため、その直下に張り付ける。0以下で無効。
   const double hard_speed_limit_;
+  // セレクタ構成ではギアを出さない（発行者を1つに絞るため）
+  const bool suppress_gear_;
   // 指令加速度の上限[m/s^2]。MPC の a_max(1.37=AWSIM の physics.maxAcceleration)
   // に合わせる。抑えないと停止状態で 9.6m/s^2 を指令して速度が吹き抜ける。
   const double accel_limit_;

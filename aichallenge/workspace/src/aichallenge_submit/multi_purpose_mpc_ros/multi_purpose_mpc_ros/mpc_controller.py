@@ -717,6 +717,8 @@ class MPCController(Node):
           # 既定は従来どおりなので、セレクタを起動しない構成では挙動が一切変わらない。
           command_topic = self.declare_parameter(
               "command_topic", "/control/command/control_cmd").value
+          # 出力先がセレクタ側なら、ギアもセレクタに任せる
+          self._suppress_gear = (command_topic != "/control/command/control_cmd")
           self._command_pub = self.create_publisher(
             AckermannControlCommand, command_topic, 1)
           self._command_raw_pub = self.create_publisher(
@@ -980,6 +982,10 @@ class MPCController(Node):
         self._reverse_steer = float(msg.data[1])
 
     def _publish_gear(self, command: int) -> None:
+        # セレクタを挟む構成では発行者をセレクタ1つに絞る。3つが出していると
+        # DRIVE が REVERSE を上書きして後退できない（2026-08-02 実測）。
+        if getattr(self, "_suppress_gear", False):
+            return
         gear = GearCommand()
         gear.stamp = self.get_clock().now().to_msg()
         gear.command = command

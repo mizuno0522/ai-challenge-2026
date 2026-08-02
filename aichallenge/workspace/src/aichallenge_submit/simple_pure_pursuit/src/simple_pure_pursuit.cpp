@@ -24,6 +24,7 @@ SimplePurePursuit::SimplePurePursuit()
   use_external_target_vel_(declare_parameter<bool>("use_external_target_vel", false)),
   external_target_vel_(declare_parameter<float>("external_target_vel", 0.0)),
   hard_speed_limit_(declare_parameter<double>("hard_speed_limit", 9.6)),
+  suppress_gear_(declare_parameter<bool>("suppress_gear", false)),
   accel_limit_(declare_parameter<double>("accel_limit", 1.37)),
   steering_tire_angle_gain_(declare_parameter<float>("steering_tire_angle_gain", 1.0))
 {
@@ -169,6 +170,11 @@ void SimplePurePursuit::onTimer()
     steering_tire_angle_gain_ * calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
 
   pub_cmd_->publish(cmd);
+  // 【セレクタ構成では出さない・2026-08-02 実測で修正】
+  // /control/command/gear_cmd を mpc_controller・このノード・control_selector の
+  // 3つが publish しており、DRIVE を出す2つが復帰の REVERSE を上書きして
+  // 後退できなかった。発行者は1つに絞る。
+  if (suppress_gear_) { return; }
   // ギアは毎周期出す。AWSIM 側は最後に受けた値を保持するが、取りこぼしても
   // 次の周期で復帰できるようにしておく（1回だけ出す実装は起動順に依存して脆い）。
   GearCommand gear;

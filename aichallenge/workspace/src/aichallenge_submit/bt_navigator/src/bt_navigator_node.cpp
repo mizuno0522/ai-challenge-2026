@@ -464,6 +464,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 逆の結論を出した実績がある。同一ビルドで交互に測り直すために用意する。
   // corridor_hold は元から実行時パラメータなので、そちらは別途 15.0 に戻して測る。
   legacy_before_0801_ = this->declare_parameter<bool>("legacy_before_0801", false);
+  // Pure Pursuit へ渡さない区間[m]（参照線上の弧長）。end <= start で無効。
+  pp_no_handover_start_ = this->declare_parameter<double>("pp_no_handover_start", 285.0);
+  pp_no_handover_end_ = this->declare_parameter<double>("pp_no_handover_end", 320.0);
   debug_lattice_offset_ = this->declare_parameter<double>("debug_lattice_offset", 0.0);
   debug_lattice_length_ = this->declare_parameter<double>("debug_lattice_length", 25.0);
   // 【A/B用の実行時スイッチ・2026-08-01】記録したライバルのプロファイルから
@@ -1007,6 +1010,8 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   // else: デバウンス中。前回検知した blocking_vehicle_* を書き換えずに残す。
 
   blackboard_->set("ego_lateral_from_base", ego_lateral);
+  // 追い越しを禁止する区間の判定に使う（publish_applied_offset 参照）
+  blackboard_->set("ego_arc_s", s_ego);
 
   // 【進行方向のズレ・2026-07-29】ベース軌道の接線に対する自車ヨーの符号付き差
   // [-pi, pi]。正なら「左へ向き直すべき」。
@@ -1860,7 +1865,26 @@ void BtNavigatorNode::publish_applied_offset()
   // 定義そのものだから。判断を別の場所で作り直すと、今日 MPPI で踏んだ
   // 「同じ決定を2箇所が持つ」罠に戻る。
   const double now_s = this->now().seconds();
-  const double mag = std::abs(applied);
+  double mag = std::abs(applied);
+
+  // 【この区間では Pure Pursuit に渡さない・2026-08-02 実測で追加】
+  // ハイブリッドの復帰 37回のうち **36回が s=304〜305m の1点**で起きていた。
+  // 車は参照線の左 +5.75m（許される左の空きは 4.57m）まで飛び出して左壁に刺さる。
+  // 直前の s=291m は「左 1.83m / 右 -4.99m」で左が狭く、s=304m で
+  // 「左 4.57m / 右 -1.81m」と**左右の狭い側が反転する**。左が急に開くので
+  // PP の注視点が一気に左へ飛び、そのまま飛び出す。
+  // MPC はコリドー中央 (lb+ub)/2 を追うので、非対称が反転しても中点は連続に動き、
+  // ここで破綻しない（今日12本以上すべて6周完走）。PP はコリドーを見ないので防げない。
+  // そもそも左右が反転する狭いS字は追い越しに向かない場所なので、MPC に任せる。
+  // ⚠️参照線を変えたら弧長も変わる。ラインを差し替えるときは必ず測り直すこと。
+  if (pp_no_handover_end_ > pp_no_handover_start_) {
+    double ego_s = 0.0;
+    blackboard_->get("ego_arc_s", ego_s);
+    if (ego_s >= pp_no_handover_start_ && ego_s <= pp_no_handover_end_) {
+      mag = 0.0;                       // 渡さない（既に渡していれば戻す）
+      pp_handover_since_ = 0.0;        // 最短保持を無効化して即座に戻せるようにする
+    }
+  }
   if (!pp_handover_active_) {
     if (mag >= kPurePursuitHandoverOffsetM) {
       pp_handover_active_ = true;
