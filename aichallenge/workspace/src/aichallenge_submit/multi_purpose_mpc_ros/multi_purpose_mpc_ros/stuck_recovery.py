@@ -86,9 +86,21 @@ class StuckRecovery(Node):
         # 前進フェーズでこれだけ進めていれば「抜けた」とみなす。時間だけで後退へ戻すと、
         # 停止から加速中の車を毎回引き戻して延々と切り返しを繰り返す（実測で22サイクル）。
         self._forward_progress = self.declare_parameter("forward_progress", 0.5).value
-        self._max_phases = self.declare_parameter("max_phases", 8).value
+        # 3回で抜けないなら切り返しで解決する状況ではない。上限まで粘ると60秒溶ける。
+        self._max_phases = self.declare_parameter("max_phases", 3).value
         self._cooldown = self.declare_parameter("cooldown", 2.0).value
-        self._escape_speed = self.declare_parameter("escape_speed", 2.0).value
+        # 【どんな場合でも必ず終わる】相の上限だけだと、相が切り替わり続ける限り
+        # 終わらない。全体の上限を別に置く。0 で無効。
+        self._total_timeout = self.declare_parameter("total_timeout", 12.0).value
+        # 【指令値より必ず下に置く・2026-08-02 単体試験で発見】
+        # ここは前進フェーズの指令 forward_speed(2.0) と**同じ値**だった。車は指令速度へ
+        # 漸近するだけなので `v >= 2.0` は原理的に成立せず、**復帰が終わらない**。
+        # 実機で1回の復帰に30〜65秒かかっていたのはこれで、たまたま外乱で閾値を超えた
+        # ときだけ「脱出できた」と出ていた。ハイブリッドが600秒で0.91〜2.70周しか
+        # 走れなかった主因（停止48〜67%）。
+        # 単体試験(scripts/recovery_isolated.py): 2.0 -> 5シナリオ全滅(最長90秒打ち切り)、
+        #                                        1.5 -> 5/5成功・最長5.4秒。
+        self._escape_speed = self.declare_parameter("escape_speed", 1.2).value
 
         # --- 操舵 ---
         # 【向きを最優先で戻す・実測】横ずれだけで舵を決めると、車が逆を向いた状態から
@@ -118,6 +130,7 @@ class StuckRecovery(Node):
         self._phases = 0
         self._slow_since = None
         self._cooldown_until = None
+        self._started_at = None
 
         self.create_subscription(
             Odometry, "/localization/kinematic_state", self._on_odom, 1)
@@ -211,6 +224,7 @@ class StuckRecovery(Node):
 
     def _start(self, now, pose):
         self._active = True
+        self._started_at = now
         self._phase_reverse = True
         self._phases = 0
         self._phase_started = now
@@ -258,6 +272,11 @@ class StuckRecovery(Node):
         # 抜けたか。前進中に十分な速度が出ていれば本当に抜けている。
         if not self._phase_reverse and abs(v) >= self._escape_speed:
             self._finish(now, "脱出できた")
+            self._pub_active.publish(Bool(data=False))
+            return
+        total = (now - self._started_at).nanoseconds / 1e9 if self._started_at else 0.0
+        if self._total_timeout > 0.0 and total >= self._total_timeout:
+            self._finish(now, f"総時間上限{self._total_timeout:.0f}秒")
             self._pub_active.publish(Bool(data=False))
             return
         if self._phases >= self._max_phases:

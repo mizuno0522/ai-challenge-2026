@@ -60,6 +60,9 @@ class ControlSelector(Node):
         self._recovery_cmd = None
         self._recovery_gear = None
         self._recovery_active = False
+        # 復帰から戻ったあと、この時間は NMPC に固定する
+        self._settle_sec = self.declare_parameter("settle_after_recovery_sec", 2.0).value
+        self._settle_until = None
         self.create_subscription(
             AckermannControlCommand, "/control/recovery/control_cmd",
             self._on_recovery_cmd, 1)
@@ -101,6 +104,14 @@ class ControlSelector(Node):
     def _on_recovery_active(self, msg):
         if bool(msg.data) != self._recovery_active:
             self._recovery_active = bool(msg.data)
+            if not self._recovery_active:
+                # 【復帰直後は切替を禁止する・2026-08-02 実測で追加】
+                # 実機の時系列を見ると、復帰が終わった直後に NMPC <-> MPPI が
+                # 1〜2秒間隔で往復していた（164.5s/164.6s、167.0s/167.1s、
+                # 177.7s/177.8s ...）。復帰から戻った車は姿勢も速度も乱れており、
+                # そこで追従器を渡すと安定しない。落ち着くまで NMPC に固定する。
+                self._settle_until = self.get_clock().now() + rclpy.duration.Duration(
+                    seconds=self._settle_sec)
             self.get_logger().warn(
                 f"control mode -> {'RECOVERY (最優先)' if self._recovery_active else '通常'}")
 
@@ -139,6 +150,12 @@ class ControlSelector(Node):
             if self._recovery_gear is not None:
                 self._pub_gear.publish(self._recovery_gear)
             self._blend = 0.0
+            return
+
+        # 復帰直後の落ち着き待ち。ここで渡すと乱れた姿勢のまま追従器が変わる。
+        if (self._settle_until is not None and now < self._settle_until and fresh_a):
+            self._blend = 0.0
+            self._pub.publish(a)
             return
 
         # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）
