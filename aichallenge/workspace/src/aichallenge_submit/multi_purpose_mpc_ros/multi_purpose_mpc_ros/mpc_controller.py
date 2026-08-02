@@ -935,7 +935,10 @@ class MPCController(Node):
                 blend=float(getattr(cfg_mpc, "e_y_center_blend", 1.0)),
                 q=list(cfg_mpc.Q),
                 safety_margin=float(self._mpc.model.safety_margin),
-                v2x_radius=float(self._v2x_vehicle_radius),
+                # V2X 未設定の構成では属性自体が無い。ここで例外を出すと
+                # モード全体が入らない（実測: 切替0回で、原因は try/except に
+                # 隠れていた）。無ければ触らない。
+                v2x_radius=getattr(self, "_v2x_vehicle_radius", None),
                 v_max=float(self._mpc.input_constraints['umax'][0]),
             )
         n = self._normal_mode_values
@@ -951,15 +954,16 @@ class MPCController(Node):
         self._mpc.model.safety_margin = \
             n["safety_margin"] * float(self.get_parameter("overtake_safety_margin_scale").value)
         # ② 追い越し対象の仮想サイズを絞る
-        self._v2x_vehicle_radius = \
-            n["v2x_radius"] * float(self.get_parameter("overtake_v2x_radius_scale").value)
+        if n["v2x_radius"] is not None:
+            self._v2x_vehicle_radius = \
+                n["v2x_radius"] * float(self.get_parameter("overtake_v2x_radius_scale").value)
         # ③ 速度上限
         self._mpc.update_v_max(
             n["v_max"] * float(self.get_parameter("overtake_v_max_scale").value))
         self.get_logger().warn(
             f"🏎️ 追い越しモードへ: blend={self._mpc.e_y_center_blend:.2f} "
             f"Q[e_y]={q[0]:.1f} margin={self._mpc.model.safety_margin:.3f} "
-            f"v2x_r={self._v2x_vehicle_radius:.3f} v_max={self._mpc.input_constraints['umax'][0]:.2f}")
+            f"v2x_r={getattr(self, '_v2x_vehicle_radius', float('nan')):.3f} v_max={self._mpc.input_constraints['umax'][0]:.2f}")
 
     def _leave_overtake_mode(self) -> None:
         n = self._normal_mode_values
@@ -971,7 +975,8 @@ class MPCController(Node):
         mpc_cfg.Q = sparse.diags(list(n["q"]))
         self._mpc.update_Q(mpc_cfg.Q)
         self._mpc.model.safety_margin = n["safety_margin"]
-        self._v2x_vehicle_radius = n["v2x_radius"]
+        if n["v2x_radius"] is not None:
+            self._v2x_vehicle_radius = n["v2x_radius"]
         self._mpc.update_v_max(n["v_max"])
         self.get_logger().warn("🏁 追い越しモードを解除（平常時の制約とコストへ復帰）")
 
