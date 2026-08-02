@@ -254,12 +254,20 @@ Trajectory build_return_trajectory(
   return out;
 }
 
+// 各点のコリドーで回避量を成形する。詳細は shape_offset_by_corridor を参照。
+struct CorridorShaping {
+  std::shared_ptr<std::vector<CorridorPoint>> pts;   // 参照線と1:1
+  double margin = 0.8;      // 壁からの余裕[m]
+  double max_slope = 0.25;  // 横方向の傾き上限[m/m]。曲率＝追従可能性を担保する
+};
+
 Trajectory build_offset_trajectory(
   const Trajectory & base, double ego_x, double ego_y,
   double plateau, double maneuver_length,
   double anchor_x, double anchor_y,
   bool has_closest_idx_hint = false, size_t closest_idx_hint = 0,
-  size_t * out_closest_idx = nullptr)
+  size_t * out_closest_idx = nullptr,
+  const CorridorShaping * shaping = nullptr)
 {
   Trajectory out = base;
   if (out.points.empty() || maneuver_length <= 1e-3) return out;
@@ -270,6 +278,7 @@ Trajectory build_offset_trajectory(
   if (out_closest_idx != nullptr) { *out_closest_idx = closest_idx; }
 
   std::vector<double> s(out.points.size(), 0.0);
+  std::vector<double> offs(out.points.size(), 0.0);
   for (size_t i = 1; i < out.points.size(); ++i) {
     const double dx = out.points[i].pose.position.x - out.points[i - 1].pose.position.x;
     const double dy = out.points[i].pose.position.y - out.points[i - 1].pose.position.y;
@@ -326,22 +335,58 @@ Trajectory build_offset_trajectory(
       offset = plateau * (1.0 - std::cos(0.5 * M_PI * ns));  // 単調（切り戻しなし）のイーズインカーブ
     }
 
-    // 進行方向に対する左側法線 (-dy, dx)
+    offs[i] = offset;
+  }
+
+  // 【各点のコリドーで成形する・2026-08-02 追加】
+  // 従来はスカラー1個のオフセットをそのまま焼き込んでいた。着手地点で許された量に
+  // 律速されるので、**先でコリドーが広がっても使い切れない**。実測ではこれで分離が
+  // 1.32m に留まり、必要な 1.45m（=車両幅=2台が触れる距離、下げられない）に
+  // 13cm 届かない見送りが繰り返された。各点で出せるところまで出す。
+  //
+  // そのままだとオフセットが点ごとに跳ねて曲率が発散するので、弧長に対する傾きを
+  // max_slope で制限する（前向き・後ろ向きの2パス）。これが「回避ラインの連続性」
+  // にあたる。傾き 0.25 は 8m/s で横速度 2m/s、maneuver 20m で 5m 寄れる量。
+  if (shaping && shaping->pts && shaping->pts->size() == out.points.size()) {
+    const auto & cp = *shaping->pts;
+    for (size_t i = 0; i < out.points.size(); ++i) {
+      if (std::abs(offs[i]) < 1e-6) { continue; }
+      const double hi = std::max(0.0, cp[i].ub - shaping->margin);
+      const double lo = std::min(0.0, cp[i].lb + shaping->margin);
+      // 出したい向きへ、その点で許される限界まで出す（従来は着手時の値で頭打ち）。
+      offs[i] = (offs[i] > 0.0) ? std::min(std::max(offs[i], 0.0), hi)
+                                : std::max(std::min(offs[i], 0.0), lo);
+    }
+    // 傾きの制限。ds は上で積んだ弧長。
+    for (size_t i = 1; i < offs.size(); ++i) {
+      const double ds = std::max(1e-3, s[i] - s[i - 1]);
+      const double lim = shaping->max_slope * ds;
+      offs[i] = std::clamp(offs[i], offs[i - 1] - lim, offs[i - 1] + lim);
+    }
+    for (size_t i = offs.size() - 1; i > 0; --i) {
+      const double ds = std::max(1e-3, s[i] - s[i - 1]);
+      const double lim = shaping->max_slope * ds;
+      offs[i - 1] = std::clamp(offs[i - 1], offs[i] - lim, offs[i] + lim);
+    }
+  }
+
+  // 法線は **元の** 幾何から求める（ずらした後の点から求めると自己参照になる）。
+  for (size_t i = 0; i < out.points.size(); ++i) {
+    if (std::abs(offs[i]) < 1e-9) { continue; }
     double nx = 0.0, ny = 0.0;
-    if (i + 1 < out.points.size()) {
-      const double dx = out.points[i + 1].pose.position.x - out.points[i].pose.position.x;
-      const double dy = out.points[i + 1].pose.position.y - out.points[i].pose.position.y;
+    if (i + 1 < base.points.size()) {
+      const double dx = base.points[i + 1].pose.position.x - base.points[i].pose.position.x;
+      const double dy = base.points[i + 1].pose.position.y - base.points[i].pose.position.y;
       const double len = std::hypot(dx, dy);
       if (len > 1e-3) { nx = -dy / len; ny = dx / len; }
     } else if (i > 0) {
-      const double dx = out.points[i].pose.position.x - out.points[i - 1].pose.position.x;
-      const double dy = out.points[i].pose.position.y - out.points[i - 1].pose.position.y;
+      const double dx = base.points[i].pose.position.x - base.points[i - 1].pose.position.x;
+      const double dy = base.points[i].pose.position.y - base.points[i - 1].pose.position.y;
       const double len = std::hypot(dx, dy);
       if (len > 1e-3) { nx = -dy / len; ny = dx / len; }
     }
-
-    out.points[i].pose.position.x += nx * offset;
-    out.points[i].pose.position.y += ny * offset;
+    out.points[i].pose.position.x += nx * offs[i];
+    out.points[i].pose.position.y += ny * offs[i];
   }
   return out;
 }
@@ -1556,12 +1601,18 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   config().blackboard->set("applied_offset", applied);
 
   size_t new_closest_idx = 0;
+  // 【各点のコリドーで成形する・2026-08-02】着手地点で許された量に律速されず、
+  // 先で広がっていればそこまで出す。傾き上限で連続性（＝追従可能性）を担保する。
+  CorridorShaping shaping;
+  config().blackboard->get("corridor_points", shaping.pts);
+  shaping.margin = corridor_margin;
   Trajectory out = build_offset_trajectory(
     *base_traj_ptr,
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
     applied, maneuver_length_eff,
     anchor_x_, anchor_y_,
-    has_closest_idx_hint_, closest_idx_hint_, &new_closest_idx);
+    has_closest_idx_hint_, closest_idx_hint_, &new_closest_idx,
+    shaping.pts ? &shaping : nullptr);
   closest_idx_hint_ = new_closest_idx;
   has_closest_idx_hint_ = true;
 

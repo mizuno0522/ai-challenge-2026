@@ -546,6 +546,13 @@ void BtNavigatorNode::init_behavior_tree()
   // コリドー未ロード時は制限なし扱い（従来動作）にフォールバックする。
   blackboard_->set("corridor_ub", 99.0);
   blackboard_->set("corridor_lb", -99.0);
+  // 【各点のコリドーを配る・2026-08-02】従来はスカラー1個（自車位置での ub/lb）
+  // しか渡していなかったため、回避経路は「着手地点で許された量」を最後まで
+  // 一定で使い、**先で広がっても使い切れなかった**。実測ではこの制約で
+  // 分離が 1.32m に留まり、必要な 1.45m に 13cm 届かない見送りが繰り返された。
+  // corridor.csv は参照線と同じ350点で1:1に対応するので、そのまま配れる。
+  blackboard_->set("corridor_points",
+                   std::make_shared<std::vector<CorridorPoint>>(corridor_));
   blackboard_->set("tick_seq", tick_seq_);
   // IsStuck が毎tick更新する（MainTreeのゲートとして必ず評価されるため）。
   blackboard_->set("stuck_active", false);

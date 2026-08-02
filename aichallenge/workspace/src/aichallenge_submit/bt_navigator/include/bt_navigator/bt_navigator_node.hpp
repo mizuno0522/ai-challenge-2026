@@ -2,6 +2,7 @@
 #define BT_NAVIGATOR__BT_NAVIGATOR_NODE_HPP_
 
 #include <cstdint>
+#include "bt_navigator/bt_nodes/action_nodes.hpp"   // CorridorPoint
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -177,7 +178,6 @@ private:
   // 回避オフセットがコース幅を無視して壁へ寄る問題があった。壁は動かないので、
   // 占有格子から実測した参照線まわりの上下限を静的CSVとして起動時に読み込み、
   // 「その地点で許される最大オフセット」を出せるようにする。
-  struct CorridorPoint { double x, y, ub, lb; };
   std::vector<CorridorPoint> corridor_;
 
   // 【自車位置から実際に測る空き・2026-08-01】corridor_ は「参照線から壁まで」の幅で、

@@ -8,6 +8,11 @@
 namespace bt_navigator
 {
 
+// 参照線の各点における左右の空き[m]（ub>0 が左、lb<0 が右）。corridor.csv 由来で
+// 参照線と同じ点数・同じ順序。回避経路の生成で各点ごとに使い切るために要る。
+struct CorridorPoint { double x, y, ub, lb; };
+
+
 /**
  * @brief 緊急時に安全にカートを減速・停止させる軌道を出力するアクション
  * XML表記: <EmergencyStopAction/>
