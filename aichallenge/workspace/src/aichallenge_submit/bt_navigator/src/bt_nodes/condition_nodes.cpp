@@ -15,6 +15,8 @@ constexpr double kBlockedLateralM = 1.6;
 // 引き継ぎ時間(20s)を超えて **強化が一度も発動しなくなった**。詰まりの損失は
 // 1回 40〜200秒なので、検知は速いほうがよい。5.0 に下げる。
 constexpr double kBlockedPatienceSec = 5.0;
+// 前方車を理由に脱出を打ち切ったあと、再発動を抑える時間[s]。
+constexpr double kEscapeSuppressSec = 10.0;
 
 
 namespace
@@ -241,6 +243,16 @@ BT::NodeStatus IsStuck::tick()
     }
   }
 
+  // 前方車を理由に打ち切った直後は、しばらく再発動しない。
+  // これが無いと「発動 → 即打ち切り → 数秒後にまた発動」を繰り返す。
+  if (suppress_remaining_ > 0.0) {
+    if (is_new_tree_tick) { suppress_remaining_ -= dt; }
+    if (suppress_remaining_ > 0.0) {
+      config().blackboard->set("stuck_active", false);
+      return BT::NodeStatus::FAILURE;
+    }
+  }
+
   double stuck_speed_threshold = 0.3;
   double stuck_duration = 2.0;
   double release_speed_threshold = 1.0;
@@ -290,6 +302,38 @@ BT::NodeStatus IsStuck::tick()
     //   「脱出後に戻れない」のではなく「脱出中に戻せない」が正しい問題設定。
     //   解除を遅らせると速度上限10km/hの脱出動作に長く縛られるぶん悪化する。
     //   直すなら解除条件ではなく EscapeStuckAction の前進フェーズの操舵則。
+    // 【前方に車が居るだけなら脱出を打ち切る・2026-08-03 本番実測で追加】
+    // 解除条件は「前進速度が出たか」だけを見ていた。混戦では前に車が居るので
+    // 前進速度が出ず、**この条件を構造的に満たせない**。脱出が終わらないまま
+    // 切り返しを繰り返し、そのたびに周囲との関係が変わってまた詰まる。
+    // 実測(autoware(22).log): 後退715回、1周目に239.8秒を空費して3周で敗北。
+    // 勝ったレース(21)は後退19回。同じバイナリで、混戦かどうかだけが違う。
+    //
+    // 前に車が居るなら、そこを掘っても進めない。脱出ではなく待つのが正しい。
+    // ⚠️ 前方車が居るまま本当に壁へ刺さる場合もあるので、抑止は有限時間で切れる
+    // （下の suppress_remaining_）。抑止が切れれば通常どおり脱出できる。
+    {
+      bool fv_valid = false;
+      double fv_gap = std::numeric_limits<double>::max();
+      double fv_lat = 0.0;
+      config().blackboard->get("front_vehicle_valid", fv_valid);
+      config().blackboard->get("front_vehicle_gap", fv_gap);
+      config().blackboard->get("front_vehicle_lateral", fv_lat);
+      if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+          std::abs(fv_lat) <= kBlockedLateralM)
+      {
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                    "🛑 前方 %.2fm に車が居るので脱出を打ち切る（掘っても進めない）。"
+                    "%.0f秒は再発動しない", fv_gap, kEscapeSuppressSec);
+        engaged_ = false;
+        low_speed_elapsed_ = 0.0;
+        wrong_way_elapsed_ = 0.0;
+        blocked_elapsed_ = 0.0;
+        suppress_remaining_ = kEscapeSuppressSec;
+        config().blackboard->set("stuck_active", false);
+        return BT::NodeStatus::FAILURE;
+      }
+    }
     if (ego_speed_signed > release_speed_threshold && heading_err < 0.8) {
       engaged_ = false;
       low_speed_elapsed_ = 0.0;

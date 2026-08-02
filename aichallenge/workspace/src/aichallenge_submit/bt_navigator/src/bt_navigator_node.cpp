@@ -54,10 +54,6 @@ BtNavigatorNode::BtNavigatorNode(const rclcpp::NodeOptions & options)
   load_corridor(this->declare_parameter<std::string>("corridor_csv", ""));
   // 前方車までの距離に比例した速度上限。0 で無効（既定）。
   collision_guard_gain_ = this->declare_parameter<double>("collision_guard_gain", 0.0);
-  // MPC のコリドー違反スラックの重み。0 で無効（既定＝publish しない）。
-  slack_base_weight_ = this->declare_parameter<double>("slack_base_weight", 0.0);
-  slack_unpred_gain_ = this->declare_parameter<double>("slack_unpred_gain", 2.0);
-  slack_room_gain_ = this->declare_parameter<double>("slack_room_gain", 0.3);
   collision_guard_min_speed_ =
     this->declare_parameter<double>("collision_guard_min_speed", 1.0);
   load_occupancy_grid(this->declare_parameter<std::string>("occupancy_grid_yaml", ""));
@@ -326,8 +322,6 @@ void BtNavigatorNode::init_ros_interfaces()
   // 追い越し中フラグ。control_selector がこれを見て MPC <-> PP を切り替える。
   pub_overtake_active_ = this->create_publisher<std_msgs::msg::Bool>(
     "/control/overtake_active", 1);
-  pub_slack_weight_ = this->create_publisher<std_msgs::msg::Float32>(
-    "/planning/slack_weight", 1);
   pub_applied_offset_ = this->create_publisher<std_msgs::msg::Float32>(
     "/bt_navigator/applied_offset", rclcpp::QoS(1));
 
@@ -1443,12 +1437,6 @@ namespace
 constexpr double kMinManeuverLength = 5.0;
 // これ以下の接近速度は「近づいていない」とみなす[m/s]。
 constexpr double kNotClosingSpeed = 0.2;
-// 相手の読めなさを測る窓（接近速度の履歴の本数）。
-constexpr size_t kClosingHistN = 20;
-// この先どれだけ見てコース幅を判断するか[m]（corridor は 1m 間隔）。
-constexpr size_t kRoomLookaheadM = 40;
-// この幅を超えたぶんだけ「広い」とみなす[m]。
-constexpr double kRoomBaselineM = 5.0;
 // 【抜けない時間に応じた要求分離の緩和】
 // これ以下の速度で前走車の後ろに張り付いている時間を数える[m/s]。
 constexpr double kSlackSpeedThreshold = 3.0;
@@ -1772,69 +1760,6 @@ void BtNavigatorNode::apply_collision_guard(
   }
 }
 
-// 【コリドー違反の代償を決めて配る・2026-08-03】
-// MPC のスラック（コリドー制約を「絶対禁止」から「高い代償」に変える仕組み）の
-// 重みを、ここで決めて publish する。
-//
-// なぜ MPC 側で決めないか: 私たちの構成では MPC の V2X 障害物回避が有効でなく、
-// 相手の情報は bt_navigator にしか無い（実測で MPC 側の V2X コールバックが
-// 一度も走らないことを確認）。コリドー各点のデータもここにある。
-//
-// 式:  代償 = 基準 × (1 + a×相手の読めなさ) ÷ (1 + b×この先のコース幅)
-//
-//   ・相手が読めない（接近速度が安定しない）ほど高く   → 離れて走る
-//   ・この先のコース幅が広いほど安く                   → 近づいてよい
-//
-// 後者は「次のコーナーの先が広ければ、多少読めない相手でも今のうちに接近して
-// おく価値がある（そこで抜けるから）」という判断。逆に先が狭ければ近づいても
-// 抜きどころが無いので離れていたほうがよい。
-void BtNavigatorNode::publish_slack_weight(double ego_s, double closing)
-{
-  if (slack_base_weight_ <= 0.0) { return; }
-
-  // 相手の読めなさ: 接近速度のばらつき（移動標準偏差）で測る。
-  // 位置しか来ない V2X で「予測が当たっているか」を測る最も安い代理指標。
-  closing_hist_.push_back(closing);
-  if (closing_hist_.size() > kClosingHistN) { closing_hist_.pop_front(); }
-  double unpredictability = 0.0;
-  if (closing_hist_.size() >= 4) {
-    double m = 0.0;
-    for (double c : closing_hist_) { m += c; }
-    m /= static_cast<double>(closing_hist_.size());
-    double var = 0.0;
-    for (double c : closing_hist_) { var += (c - m) * (c - m); }
-    unpredictability = std::sqrt(var / static_cast<double>(closing_hist_.size()));
-  }
-
-  // この先のコース幅: 走行方向へ kRoomLookaheadM ぶんの (ub - lb) の中央値。
-  // 一点の広さで判断すると、たまたま広い場所に釣られる。
-  double room = 0.0;
-  if (!corridor_.empty()) {
-    const size_t n = corridor_.size();
-    const size_t i0 = static_cast<size_t>(
-      std::clamp(ego_s, 0.0, static_cast<double>(n - 1)));
-    std::vector<double> w;
-    for (size_t k = 0; k < kRoomLookaheadM && k < n; ++k) {
-      const auto & cp = corridor_[(i0 + k) % n];
-      w.push_back(cp.ub - cp.lb);
-    }
-    if (!w.empty()) {
-      std::nth_element(w.begin(), w.begin() + w.size() / 2, w.end());
-      room = w[w.size() / 2];
-    }
-  }
-
-  const double weight = slack_base_weight_
-    * (1.0 + slack_unpred_gain_ * unpredictability)
-    / (1.0 + slack_room_gain_ * std::max(0.0, room - kRoomBaselineM));
-  std_msgs::msg::Float32 msg;
-  msg.data = static_cast<float>(weight);
-  pub_slack_weight_->publish(msg);
-  RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                       "🎲 違反の代償 %.1f（読めなさ %.2fm/s, この先の幅 %.1fm）",
-                       weight, unpredictability, room);
-}
-
 void BtNavigatorNode::on_timer()
 {
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）
@@ -2010,13 +1935,6 @@ void BtNavigatorNode::on_timer()
   // 測れるようにする。追い越しの打ち切り（kMaxOvertakeSec）に使う。
   // ⚠️2026-08-02: P1 の差し戻しでこの行ごと消え、タイマーが常に0を読むため
   // 打ち切りが一度も発火しなかった。機能とその土台は同じコミットで扱うこと。
-  {
-    double ego_s_now = 0.0, closing_now = 0.0;
-    blackboard_->get("ego_arc_s", ego_s_now);
-    blackboard_->get("front_vehicle_closing_speed", closing_now);
-    publish_slack_weight(ego_s_now, closing_now);
-  }
-
   blackboard_->set("now_sec", this->now().seconds());
 
   // Behavior Tree を1ステップ実行

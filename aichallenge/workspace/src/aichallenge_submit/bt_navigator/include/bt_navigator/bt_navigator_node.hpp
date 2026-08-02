@@ -2,7 +2,6 @@
 #define BT_NAVIGATOR__BT_NAVIGATOR_NODE_HPP_
 
 #include <cstdint>
-#include <deque>
 #include "bt_navigator/bt_nodes/action_nodes.hpp"   // CorridorPoint
 #include <memory>
 #include <string>
@@ -257,13 +256,6 @@ private:
   // 前方車までの距離に比例して軌道の速度に上限をかける（最終段の一律の絞り）。
   void apply_collision_guard(autoware_auto_planning_msgs::msg::Trajectory & traj);
   double collision_guard_gain_ = 0.0;      // 0 で無効
-  // MPC のスラックの重みを決めて配る（相手の読めなさ ÷ この先のコース幅）。
-  void publish_slack_weight(double ego_s, double closing);
-  rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr pub_slack_weight_;
-  std::deque<double> closing_hist_;
-  double slack_base_weight_ = 0.0;
-  double slack_unpred_gain_ = 2.0;
-  double slack_room_gain_ = 0.3;
   double collision_guard_min_speed_ = 1.0;
   /// occupancy_grid_map.yaml (+ 同名の .pgm) を読む。失敗しても走行は継続する。
   void load_occupancy_grid(const std::string & yaml_path);

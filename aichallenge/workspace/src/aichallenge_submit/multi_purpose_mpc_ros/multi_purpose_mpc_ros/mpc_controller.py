@@ -195,12 +195,6 @@ class MPCController(Node):
         # （_create_ackerman_control_command 参照）。
         self._initialize()
         self._last_finite_cmd = (0.0, 0.0)
-        # 相手の予測誤差[m]（指数移動平均）と、その前回予測。
-        # コリドー違反の代償を「相手の読めなさ」に連動させるために使う。
-        self._rival_pred_err = 0.0
-        self._last_pred = None
-        # 予測の的中を測る先読み時間[s]。V2X の配信周期に合わせる。
-        self._pred_check_dt = 0.2
         # 追い越しモードの状態と、復帰用に退避した平常時の値
         self._overtake_active = False
         self._normal_mode_values = None
@@ -336,13 +330,6 @@ class MPCController(Node):
             self.declare_parameter("overtake_v2x_radius_scale", 0.8)
             # 追い越し中の速度上限の倍率（1.0 で据え置き）
             self.declare_parameter("overtake_v_max_scale", 1.0)
-            # 【スラック・2026-08-03】コリドー違反の基準代償。0 で無効（既定）。
-            # 実際の重みは相手の予測誤差に比例して増える（_v2x_callback 参照）。
-            self.declare_parameter("slack_weight", 0.0)
-            # 予測誤差1mあたり代償を何倍にするか。
-            self.declare_parameter("slack_err_gain", 2.0)
-            self.declare_parameter("slack_hard_extra", 0.6)
-            self.declare_parameter("slack_max", 0.6)
             # 操舵まわりも走行中に振れるようにする（2026-07-28 追加）。どちらも
             # MPC 側は毎tick読み直す（_init_problem が input_constraints を、
             # get_control が max_steering_rate を都度参照する）ので即座に反映される。
@@ -620,12 +607,6 @@ class MPCController(Node):
                 mpc_cfg.use_max_kappa_pred)
 
             # 横偏差の追従目標（0.0=参照線 / 1.0=走路中心）。config に無ければ従来どおり。
-            mpc.update_slack_weight(
-                float(self.get_parameter("slack_weight").value),
-                float(self.get_parameter("slack_hard_extra").value),
-                float(self.get_parameter("slack_max").value))
-            self._slack_base_weight = float(self.get_parameter("slack_weight").value)
-            self._slack_err_gain = float(self.get_parameter("slack_err_gain").value)
             mpc.update_e_y_center_blend(
                 float(getattr(cfg_mpc, "e_y_center_blend", 1.0)))
 
@@ -1009,54 +990,7 @@ class MPCController(Node):
             msg.upper_bounds, msg.lower_bounds, msg.rows, msg.cols)
 
     def _v2x_callback(self, msg: V2XVehiclePositionArray) -> None:
-        # 【相手の読めなさを測る・2026-08-03】
-        # レースは計算どおりにならない。相手が動く以上、コリドー違反の代償を
-        # 固定値にするのは誤り。相手の性格（速い/遅い、攻撃的/慎重）を推定する道も
-        # あるが、**相手はこちらの動きに反応する**ので分類は当てにならない。
-        # 代わりに「**MPC が障害物として使っている予測が、実際どれだけ外れたか**」を
-        # 測る。相手が誰であれ何をしていても、そのまま「いま近づいてよいか」になる。
-        # こちらに反応して動く相手ほど誤差が大きく出て、自動的に慎重になる。
-        #
-        # ⚠️ V2X には位置しか入っていない（position/covariance/header/vehicle_id）。
-        # 自前で等速予測を書くと「その場に留まる」予測になり、誤差＝相手の速度に
-        # なってしまう（実測で確認）。必ずトラッカーの predict_all を使うこと。
-        now_s = self.get_clock().now().nanoseconds * 1e-9
-        try:
-            actual = {}
-            for v in (getattr(msg, "vehicles", None) or []):
-                vid = getattr(v, "vehicle_id", getattr(v, "id", None))
-                p_ = getattr(v, "position", v)
-                actual[vid] = (float(p_.x), float(p_.y))
-            if self._last_pred is not None:
-                pt, pred = self._last_pred
-                if abs(now_s - pt) < 0.5:
-                    errs = [math.hypot(actual[k][0] - pred[k][0], actual[k][1] - pred[k][1])
-                            for k in actual if k in pred]
-                    if errs:
-                        e = sum(errs) / len(errs)
-                        self._rival_pred_err = (0.8 * self._rival_pred_err + 0.2 * e
-                                                if self._rival_pred_err > 0 else e)
-        except Exception as ex:
-            self.get_logger().warn(f"相手の予測誤差の更新に失敗: {ex}", once=True)
-
         self._v2x_tracker.update(msg)
-
-        # 次回の比較用に、**いま使っている予測器**で dt 先を予測して残す。
-        try:
-            dt = self._pred_check_dt
-            nxt = {vid: pts[0]
-                   for vid, pts in self._v2x_tracker.predict_all([dt]).items() if pts}
-            self._last_pred = (now_s + dt, nxt)
-            if self._slack_base_weight > 0.0:
-                # 予測が外れるほどコリドー違反の代償を高くする＝離れて走る。
-                w = self._slack_base_weight * (1.0 + self._slack_err_gain * self._rival_pred_err)
-                self._mpc.update_slack_weight(w)
-                self.get_logger().info(
-                    f"🎲 相手の予測誤差 {self._rival_pred_err:.2f}m -> 違反の代償 {w:.1f}",
-                    throttle_duration_sec=2.0)
-        except Exception as ex:
-            self.get_logger().warn(f"予測の保存に失敗: {ex}", once=True)
-
         predictions = self._v2x_tracker.predict_all(self._v2x_t_samples)
         self._dynamic_obstacles = predictions_to_obstacles(
             predictions, self._v2x_vehicle_radius)

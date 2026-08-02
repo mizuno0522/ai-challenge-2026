@@ -47,9 +47,9 @@
        （2026-08-02 実測）。空なら既定を使う、を明示的に書く。
        $(var ...) は eval の中に入れてよい（$(env ...) を入れると構文エラーになる）。 -->
   <!-- ⚠️ $(env NAME) を既定値なしで書くと、変数が存在しない環境で
-       「environment variable 'GHOST_RACELINE' does not exist」の例外になり
-       **launch 全体が起動しない**。ローカルは docker-compose が必ず（空で）
-       セットするので気づけないが、クラウドは compose を通さないので落ちる。
+       「environment variable does not exist」の例外になり **launch 全体が起動しない**。
+       ローカルは docker-compose が必ず（空で）セットするので気づけないが、
+       クラウドは compose を通さないので落ちる。
        実測(2026-08-03 02:04 のレース): 車が1周も走らず敗北。必ず既定値を付ける。 -->
   <let name="ghost_raceline_env" value="$(env GHOST_RACELINE '')"/>
   <arg name="base_raceline_file"

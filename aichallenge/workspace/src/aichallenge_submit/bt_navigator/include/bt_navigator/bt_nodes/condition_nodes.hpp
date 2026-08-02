@@ -135,6 +135,8 @@ private:
   double low_speed_elapsed_ = 0.0;
   // 前方車に詰まって停止している時間[s]。これが続けば本当に刺さっているとみなす。
   double blocked_elapsed_ = 0.0;
+  // 前方車を理由に打ち切ったあと、再発動を抑える残り時間[s]。
+  double suppress_remaining_ = 0.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、

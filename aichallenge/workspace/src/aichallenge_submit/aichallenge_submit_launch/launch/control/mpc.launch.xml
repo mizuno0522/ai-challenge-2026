@@ -47,12 +47,6 @@
     <param name="overtake_q_e_y_scale" value="$(env MPC_OT_Q_SCALE 2.0)"/>
     <param name="overtake_v2x_radius_scale" value="$(env MPC_OT_V2X_SCALE 0.8)"/>
     <param name="overtake_v_max_scale" value="$(env MPC_OT_VMAX_SCALE 1.0)"/>
-    <!-- 【スラック・2026-08-03】コリドー違反を「絶対禁止」から「高い代償」に変える。
-         0 で無効（既定）。実際の重みは相手の予測誤差に比例して走行中に増える。 -->
-    <param name="slack_weight" value="$(env MPC_SLACK_W 0.0)"/>
-    <param name="slack_err_gain" value="$(env MPC_SLACK_ERR_GAIN 2.0)"/>
-    <param name="slack_hard_extra" value="$(env MPC_SLACK_EXTRA 0.6)"/>
-    <param name="slack_max" value="$(env MPC_SLACK_MAX 0.6)"/>
   </node>
 
   <group if="$(var use_mppi)">
