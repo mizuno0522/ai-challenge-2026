@@ -67,6 +67,9 @@ constexpr double kReturnPathLatThreshold = 1.0;
 constexpr double kReturnPathLenPerM = 6.0;
 constexpr double kReturnPathMinLen = 6.0;
 constexpr double kReturnPathMaxLen = 20.0;
+// 回避経路を各点で成形するときの壁マージン[m]。
+// 車体半幅 0.725m + 追従誤差ぶん。corridor_margin(0.8) では足りない。
+constexpr double kShapingWallMarginM = 1.15;
 // 脱出の型の数。同じ操作の繰り返しでは抜けられないので、失敗のたびに型を変える。
 constexpr int kEscapePatternCount = 5;
 
@@ -351,8 +354,14 @@ Trajectory build_offset_trajectory(
     const auto & cp = *shaping->pts;
     for (size_t i = 0; i < out.points.size(); ++i) {
       if (std::abs(offs[i]) < 1e-6) { continue; }
-      const double hi = std::max(0.0, cp[i].ub - shaping->margin);
-      const double lo = std::min(0.0, cp[i].lb + shaping->margin);
+      // 【壁マージンは成形専用の値を使う・2026-08-02 実測で修正】
+      // corridor_margin(0.8m) は「着手時に一点で丸める」ための値で、
+      // **全点で限界まで寄せる**この用途には小さすぎた。車体半幅 0.725m を
+      // 引くと余裕が 7.5cm しか残らず、追従誤差で壁に当たる（実測で多発）。
+      // 半幅 + 追従誤差ぶんを確保する。
+      const double wall_margin = std::max(shaping->margin, kShapingWallMarginM);
+      const double hi = std::max(0.0, cp[i].ub - wall_margin);
+      const double lo = std::min(0.0, cp[i].lb + wall_margin);
       // 出したい向きへ、その点で許される限界まで出す（従来は着手時の値で頭打ち）。
       offs[i] = (offs[i] > 0.0) ? std::min(std::max(offs[i], 0.0), hi)
                                 : std::max(std::min(offs[i], 0.0), lo);
