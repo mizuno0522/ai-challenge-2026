@@ -135,6 +135,9 @@ private:
   // 2026-08-01 の変更（スタート窓/封鎖の横位置/着手条件）を一括で無効化する。
   // 交互A/Bで測り直すため。詳細は cpp の宣言箇所のコメント。
   bool legacy_before_0801_ = false;
+  // 低速のまま前走車を抜けずにいる開始時刻[s]。0 は「張り付いていない」。
+  // 続くほど要求分離を緩める（update_overtake_viability 参照）。
+  double slack_since_s_ = 0.0;
   double debug_lattice_offset_ = 0.0;
   double debug_lattice_length_ = 25.0;
   bool lattice_committed_ = false;   // 候補を確定したか（毎tick引き直さない）

@@ -62,13 +62,38 @@ def offset_path(x, y, psi, d):
     return x - np.sin(psi) * d, y + np.cos(psi) * d
 
 
-def pure_pursuit(px, py, pv, gain, min_dist, state):
+def pure_pursuit(px, py, pv, gain, min_dist, state, pk=None, cfg=None):
     """C++ 版と同じ計算。戻り値は (操舵指令[rad], 目標速度)。"""
+    cfg = cfg or {}
     x, y, yaw, v = state
     # 最寄り点
     i = int(np.argmin((px - x) ** 2 + (py - y) ** 2))
     target_v = min(pv[i], HARD_SPEED)
+
+    # 先読み区間の最大曲率（C++ は3点から出す。ここは経路の kappa 列を使う）
+    n_all = len(px)
+    horizon = int(min(12, max(3, 2.0 + 0.8 * target_v)))
+    kappa_ahead = 0.0
+    if pk is not None:
+        seg = pk[[(i + k) % n_all for k in range(horizon)]]
+        kappa_ahead = seg[np.argmax(np.abs(seg))]
+
+    # 横加速度で速度を抑える
+    ay_max = cfg.get("lateral_accel_limit", 0.0)
+    if ay_max > 0.0 and abs(kappa_ahead) > 1e-4:
+        target_v = min(target_v, math.sqrt(ay_max / abs(kappa_ahead)))
+
     ld = gain * target_v + min_dist
+    # 曲率で縮め、上下限で挟む
+    cg = cfg.get("lookahead_curvature_gain", 0.0)
+    if cg > 0.0:
+        ld /= (1.0 + cg * abs(kappa_ahead) * ld)
+    ld = max(ld, min_dist)
+    if cfg.get("lookahead_max_distance", 0.0) > 0.0:
+        ld = min(ld, cfg["lookahead_max_distance"])
+    # 低速時はコース復帰を優先
+    if abs(v) < cfg.get("low_speed_threshold", 0.0):
+        ld = min_dist
     # 後輪中心（ヨー角で計算する。z成分を角度として使っていたのは実装バグで修正済み）
     rx = x - WHEEL_BASE / 2.0 * math.cos(yaw)
     ry = y - WHEEL_BASE / 2.0 * math.sin(yaw)
@@ -88,11 +113,21 @@ def pure_pursuit(px, py, pv, gain, min_dist, state):
         lx = px[jp] + t * (px[j] - px[jp])
         ly = py[jp] + t * (py[j] - py[jp])
     alpha = math.atan2(ly - ry, lx - rx) - yaw
-    steer = GAIN * math.atan2(2.0 * WHEEL_BASE * math.sin(alpha), ld)
-    return steer, target_v
+    steer = math.atan2(2.0 * WHEEL_BASE * math.sin(alpha), ld)
+
+    # Stanley の横偏差項。左にずれていれば右へ切る。低速ほど強い。
+    k_e = cfg.get("cte_gain", 0.0)
+    if k_e > 0.0:
+        j = i
+        pyaw = math.atan2(py[(j + 1) % n_all] - py[j], px[(j + 1) % n_all] - px[j])
+        cte = math.cos(pyaw) * (y - py[j]) - math.sin(pyaw) * (x - px[j])
+        steer -= math.atan2(k_e * cte, cfg.get("cte_soft", 1.0) + abs(v))
+
+    steer = max(-0.559, min(0.559, steer))          # delta_max 32deg
+    return GAIN * steer, target_v
 
 
-def run(gain=0.3, min_dist=2.5, offset=0.0, steps=2500, dt=1 / 100.0, seed=0):
+def run(gain=0.3, min_dist=2.5, offset=0.0, steps=2500, dt=1 / 100.0, seed=0, **cfg):
     """offset[m] だけ横にずらした経路を追わせ、追従品質を測る。"""
     x, y, psi, kappa, v_ref = load()
     d = np.full_like(x, offset)
@@ -112,26 +147,32 @@ def run(gain=0.3, min_dist=2.5, offset=0.0, steps=2500, dt=1 / 100.0, seed=0):
             noisy = np.array([st[0] + rng.normal(0, POSE_NOISE_M),
                               st[1] + rng.normal(0, POSE_NOISE_M),
                               st[2] + rng.normal(0, YAW_NOISE_RAD), st[3]])
-            steer, tv = pure_pursuit(px, py, v_ref, gain, min_dist, noisy)
+            steer, tv = pure_pursuit(px, py, v_ref, gain, min_dist, noisy, kappa, cfg)
         else:
             i = int(np.argmin((px - st[0]) ** 2 + (py - st[1]) ** 2))
             tv = min(v_ref[i], HARD_SPEED)
-        steer = max(-0.559, min(0.559, steer))          # delta_max 32deg
-        pipe.append(steer); cmd = pipe.pop(0)
+            if cfg.get("lateral_accel_limit", 0.0) > 0.0 and abs(kappa[i]) > 1e-4:
+                tv = min(tv, math.sqrt(cfg["lateral_accel_limit"] / abs(kappa[i])))
+        # 【指令と実舵を混ぜないこと・2026-08-02 バグ修正】
+        # 以前ここで `steer = applied` と指令変数を実舵で上書きしていた。制御周期
+        # (40Hz)の合間の tick では steer を再計算しないため、保持すべき「指令」の
+        # 代わりに遅れた「実舵」が指令パイプへ再注入され、指令が周期ごとに減衰した。
+        # その結果**全設定が発散**し（cte 5〜30m）、この試験は無効だった。
+        steer_cmd = max(-0.559, min(0.559, steer))      # delta_max 32deg
+        pipe.append(steer_cmd); cmd = pipe.pop(0)
         # 車両側の操舵レート制限
         dmax = STEER_RATE_MAX * dt
         applied += max(-dmax, min(dmax, cmd - applied))
-        steer = applied
         a = max(-ACCEL_LIMIT, min(ACCEL_LIMIT, 1.0 * (tv - st[3])))
         vv = max(0.0, st[3] + a * dt)
-        yaw = st[2] + vv * math.tan(steer / GAIN) / WHEEL_BASE * dt
+        yaw = st[2] + vv * math.tan(applied / GAIN) / WHEEL_BASE * dt
         st = np.array([st[0] + vv * math.cos(yaw) * dt,
                        st[1] + vv * math.sin(yaw) * dt, yaw, vv])
         # 追った経路からの横偏差
         i = int(np.argmin((px - st[0]) ** 2 + (py - st[1]) ** 2))
         dx, dy = st[0] - px[i], st[1] - py[i]
         ctes.append(math.cos(psi[i]) * dy - math.sin(psi[i]) * dx)
-        steers.append(steer); vs.append(vv)
+        steers.append(applied); vs.append(vv)
     c = np.abs(np.array(ctes)); s = np.array(steers)
     return dict(cte_p50=float(np.median(c)), cte_p95=float(np.percentile(c, 95)),
                 cte_max=float(c.max()), jitter=float(np.sqrt(np.mean(np.diff(s) ** 2))),
@@ -157,6 +198,19 @@ def main():
         for v in vals:
             show(f"{name}={v}", run(**{name: v}, offset=args.offset))
     else:
+        V2 = dict(lookahead_max_distance=6.0, lookahead_curvature_gain=1.0,
+                  cte_gain=1.0, cte_soft=1.0, low_speed_threshold=2.0,
+                  lateral_accel_limit=18.0)
+        for off in (0.0, 1.8):
+            print(f"=== オフセット {off}m ===")
+            show("現行 0.5/3.5", run(gain=0.5, min_dist=3.5, offset=off))
+            show("v2 (全部)", run(gain=0.5, min_dist=3.5, offset=off, **V2))
+            for drop in ("cte_gain", "lookahead_curvature_gain", "lateral_accel_limit",
+                         "lookahead_max_distance"):
+                c = dict(V2); c[drop] = 0.0
+                show(f"v2 −{drop}", run(gain=0.5, min_dist=3.5, offset=off, **c))
+            print()
+        return
         print("=== 素の参照線を追う ===")
         for g, m in [(0.3, 2.5), (0.5, 3.5), (0.8, 5.0), (0.2, 2.0)]:
             show(f"gain={g} min={m}", run(gain=g, min_dist=m))

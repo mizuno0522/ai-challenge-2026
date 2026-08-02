@@ -191,7 +191,13 @@ class MPCController(Node):
         self._cfg = self._load_config()
         self._odom: Optional[Odometry] = None
         self._enable_control = True
+        # 直近の有限な制御指令。NaN が届いたときはこれを維持する
+        # （_create_ackerman_control_command 参照）。
         self._initialize()
+        self._last_finite_cmd = (0.0, 0.0)
+        # 追い越しモードの状態と、復帰用に退避した平常時の値
+        self._overtake_active = False
+        self._normal_mode_values = None
         self._setup_parameters_callback()
         self._setup_pub_sub()
 
@@ -305,6 +311,25 @@ class MPCController(Node):
             # 詳細は core/MPC.py の _init_problem() 内 xr[e_y] のコメント。
             self.declare_parameter(
                 "e_y_center_blend", float(getattr(mpc_cfg, "e_y_center_blend", 1.0)))
+            # 【追い越しモード・2026-08-02】
+            # MPC は横方向の追従目標がコリドー(壁)の中点なので、追い越しで経路を横へ
+            # ずらしても目標が動かず、**車線中央へ戻ろうとして詰まる**（MPC.py:272。
+            # 指令オフセットが代数的に相殺されることを実測済み: 軌道の比率1.00に対し
+            # 車の比率0.06）。
+            # ⚠️ これを **常時** 0.0 にする版は実測で失敗している（壁ペナルティ 4→19件）。
+            # 清走は現状で6周完走・ペナルティ2〜11件と機能しているので触らず、
+            # **追い越し中だけ**切り替える。既定は無効（ship する構成を変えない）。
+            self.declare_parameter("overtake_mode", False)
+            # 追い越し中の横方向の追従目標。0.0 = publish された追い越し軌道に素直に従う
+            self.declare_parameter("overtake_e_y_blend", 0.0)
+            # 追い越し中は壁までの安全余裕を絞る（lateral boundary を広げるのと等価）
+            self.declare_parameter("overtake_safety_margin_scale", 0.7)
+            # 追い越し中は横偏差の追従コストを強める（目標軌道追従コストを強める）
+            self.declare_parameter("overtake_q_e_y_scale", 2.0)
+            # 追い越し対象の仮想サイズ（V2X 由来の障害物半径）を絞る
+            self.declare_parameter("overtake_v2x_radius_scale", 0.8)
+            # 追い越し中の速度上限の倍率（1.0 で据え置き）
+            self.declare_parameter("overtake_v_max_scale", 1.0)
             # 操舵まわりも走行中に振れるようにする（2026-07-28 追加）。どちらも
             # MPC 側は毎tick読み直す（_init_problem が input_constraints を、
             # get_control が max_steering_rate を都度参照する）ので即座に反映される。
@@ -780,6 +805,10 @@ class MPCController(Node):
         self._applied_offset_sub = self.create_subscription(
             Float32, "/bt_navigator/applied_offset", self._applied_offset_callback, 1)
 
+        # 【追い越しモード・2026-08-02】bt_navigator が追い越し中だけ true を出す。
+        self._overtake_active_sub = self.create_subscription(
+            Bool, "/control/overtake_active", self._on_overtake_active, 1)
+
         if self.use_sim_time:
             self._awsim_status_sub = self.create_subscription(
                 Float32MultiArray, "/awsim/status", self._awsim_status_callback, 1)
@@ -801,9 +830,53 @@ class MPCController(Node):
                 self._v2x_callback,
                 1)
 
+    # 【発散の検出専用・閾値は桁で取る】
+    # ⚠️2026-08-02: ここを「物理的に妥当な範囲」(舵角1.0rad)にしたところ、
+    # ハイブリッド構成が出す steer=1.03〜1.46rad まで前回値に置き換えてしまい、
+    # **車が一度も動かなくなった**（0周・置換18924回＝ほぼ全tick）。
+    # そもそも落ちていた値は 3.4e38 超であり、桁で弾けば足りる。
+    # 「範囲外だが発散ではない指令」を握り潰すのは、この関数の仕事ではない
+    # （舵角の物理上限は車両側とMPCの制約が担う）。
+    MAX_SANE_STEER = 1.0e6    # rad
+    MAX_SANE_SPEED = 1.0e6    # m/s
+    MAX_SANE_ACCEL = 1.0e6    # m/s^2
+
     def _create_ackerman_control_command(self, stamp, u, acc, bug_acc_enabled):
         v_cmd = u[0]
         steer_cmd = u[1]
+
+        # 【NaN を車へ出さない・2026-08-02 実測で追加】
+        # OSQP は primal infeasible のとき例外を投げず dec.x を NaN で埋めて返す。
+        # その NaN がここまで届くと ROS のメッセージ検証が
+        #   AssertionError: The 'steering_tire_angle' field must be a float
+        # を投げ、_control のリトライ上限(50)を 1.4秒で使い切って
+        # **mpc_controller ごと FATAL 終了**していた。実測では2台構成の全ハイブリッド
+        # ランで発生し、生存したランが6周完走・ペナルティ2〜11件だったのに対し、
+        # 死んだランは 0〜3周・5〜48件だった（同一ハーネス）。
+        # 発生源(MPC.get_control)側にもガードを入れたが経路が複数あるため、
+        # **車へ出す直前**でも塞ぐ。ここは最後の砦なので黙って落とさず必ず記録する。
+        # ⚠️【isfinite だけでは足りない・2026-08-02 訂正】
+        # 発火していたアサーションは
+        #   assert not (v < -3.4e38 or v > 3.4e38) or math.isinf(v)
+        # で、**NaN も inf も通過する**（NaN との比較は両方 False）。落ちるのは
+        # 「有限だが桁外れに大きい値」だけ。OSQP は解が発散すると NaN ではなく
+        # 巨大な有限値を返すため、`np.all(非ゼロ)` の判定も通って緩和ループにも
+        # 入らない（実測の「緩和0回」と整合）。**大きさで弾く**必要がある。
+        # 物理的な上限: 舵角は delta_max=32deg=0.559rad、gain を掛けても 1.0 未満。
+        # 速度は v_max(50km/h=13.9m/s) を大きく超える指令は意味を持たない。
+        bad = (not (math.isfinite(v_cmd) and math.isfinite(steer_cmd))
+               or abs(steer_cmd) > self.MAX_SANE_STEER
+               or abs(v_cmd) > self.MAX_SANE_SPEED)
+        if bad:
+            self.get_logger().error(
+                f"制御指令が異常 (v={v_cmd}, steer={steer_cmd}); "
+                f"前回の正常値 {self._last_finite_cmd} を維持します")
+            v_cmd, steer_cmd = self._last_finite_cmd
+        else:
+            self._last_finite_cmd = (float(v_cmd), float(steer_cmd))
+        if not math.isfinite(acc) or abs(acc) > self.MAX_SANE_ACCEL:
+            acc = 0.0
+        u = [v_cmd, steer_cmd]
 
         ackerman_cmd = array_to_ackermann_control_command(stamp.to_msg(), [v_cmd, steer_cmd], acc)
 
@@ -830,6 +903,77 @@ class MPCController(Node):
 
     def _odom_callback(self, msg: Odometry) -> None:
         self._odom = msg
+
+    def _on_overtake_active(self, msg) -> None:
+        """bt_navigator の追い越し中フラグで MPC の制約とコストを切り替える。
+
+        追い越しと清走は要求が正反対である。清走はレースラインに乗り続けること、
+        追い越しは**渡された回避軌道に素直に従うこと**。同じ制約とコストで両方を
+        こなそうとした結果が「横へずらしても車線中央へ戻ろうとして詰まる」だった。
+        """
+        want = bool(msg.data)
+        if want == self._overtake_active:
+            return
+        if not self.get_parameter("overtake_mode").value:
+            self._overtake_active = want
+            return
+        self._overtake_active = want
+        try:
+            if want:
+                self._enter_overtake_mode()
+            else:
+                self._leave_overtake_mode()
+        except Exception as e:   # モード切替で制御を止めない
+            self.get_logger().error(f"追い越しモードの切替に失敗: {e}")
+
+    def _enter_overtake_mode(self) -> None:
+        cfg_mpc = self._cfg.mpc          # type: ignore
+        mpc_cfg = self._mpc_cfg
+        # 戻すための退避（1回だけ）
+        if self._normal_mode_values is None:
+            self._normal_mode_values = dict(
+                blend=float(getattr(cfg_mpc, "e_y_center_blend", 1.0)),
+                q=list(cfg_mpc.Q),
+                safety_margin=float(self._mpc.model.safety_margin),
+                v2x_radius=float(self._v2x_vehicle_radius),
+                v_max=float(self._mpc.input_constraints['umax'][0]),
+            )
+        n = self._normal_mode_values
+        # ④⑤ 車線中央維持をやめ、渡された追い越し軌道を横方向の目標にする
+        self._mpc.update_e_y_center_blend(
+            float(self.get_parameter("overtake_e_y_blend").value))
+        # ④ 目標軌道への追従コストを強める（Q の e_y 成分）
+        q = list(n["q"])
+        q[0] *= float(self.get_parameter("overtake_q_e_y_scale").value)
+        mpc_cfg.Q = sparse.diags(q)
+        self._mpc.update_Q(mpc_cfg.Q)
+        # ①② 壁までの安全余裕を絞る＝lateral boundary を広げる
+        self._mpc.model.safety_margin = \
+            n["safety_margin"] * float(self.get_parameter("overtake_safety_margin_scale").value)
+        # ② 追い越し対象の仮想サイズを絞る
+        self._v2x_vehicle_radius = \
+            n["v2x_radius"] * float(self.get_parameter("overtake_v2x_radius_scale").value)
+        # ③ 速度上限
+        self._mpc.update_v_max(
+            n["v_max"] * float(self.get_parameter("overtake_v_max_scale").value))
+        self.get_logger().warn(
+            f"🏎️ 追い越しモードへ: blend={self._mpc.e_y_center_blend:.2f} "
+            f"Q[e_y]={q[0]:.1f} margin={self._mpc.model.safety_margin:.3f} "
+            f"v2x_r={self._v2x_vehicle_radius:.3f} v_max={self._mpc.input_constraints['umax'][0]:.2f}")
+
+    def _leave_overtake_mode(self) -> None:
+        n = self._normal_mode_values
+        if n is None:
+            return
+        cfg_mpc = self._cfg.mpc          # type: ignore
+        mpc_cfg = self._mpc_cfg
+        self._mpc.update_e_y_center_blend(n["blend"])
+        mpc_cfg.Q = sparse.diags(list(n["q"]))
+        self._mpc.update_Q(mpc_cfg.Q)
+        self._mpc.model.safety_margin = n["safety_margin"]
+        self._v2x_vehicle_radius = n["v2x_radius"]
+        self._mpc.update_v_max(n["v_max"])
+        self.get_logger().warn("🏁 追い越しモードを解除（平常時の制約とコストへ復帰）")
 
     def _control_mode_request_callback(self, msg):
         if msg.data and not self._enable_control:

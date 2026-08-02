@@ -25,6 +25,18 @@
          小さいと振動して外壁へ）。壁の内側 17.4% はここから来ている。 -->
     <param name="lookahead_gain" value="$(env PP_LOOKAHEAD_GAIN 0.5)"/>
     <param name="lookahead_min_distance" value="$(env PP_LOOKAHEAD_MIN 3.5)"/>
+    <!-- 【PP v2・2026-08-02】単体試験のハーネスのバグ（指令と実舵を混ぜていた）を
+         直したところ、現行設定は cte 最大 1.73m で壁に触れる閾値 0.88m を超えていた。
+         下記4種で 0.33m まで下がる。すべて 0 を渡せば従来の挙動に戻るので A/B できる。
+         const メンバなので ros2 param set では変わらない。起動時に渡すしかない。 -->
+    <param name="lookahead_max_distance" value="$(env PP_LOOKAHEAD_MAX 6.0)"/>
+    <param name="lookahead_curvature_gain" value="$(env PP_LOOKAHEAD_CURV_GAIN 1.0)"/>
+    <param name="cte_gain" value="$(env PP_CTE_GAIN 1.0)"/>
+    <param name="cte_soft" value="$(env PP_CTE_SOFT 1.0)"/>
+    <param name="low_speed_threshold" value="$(env PP_LOW_SPEED 2.0)"/>
+    <param name="lateral_accel_limit" value="$(env PP_LATERAL_ACCEL_LIMIT 18.0)"/>
+    <param name="max_steering_angle" value="$(env PP_MAX_STEER 0.559)"/>
+    <param name="steering_rate_limit" value="$(env PP_STEER_RATE 0.7)"/>
     <param name="speed_proportional_gain" value="1.0"/>
     <param name="steering_tire_angle_gain" value="$(var steering_tire_angle_gain_var)"/>
 

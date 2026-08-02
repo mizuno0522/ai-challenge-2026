@@ -6,6 +6,17 @@
 namespace bt_navigator
 {
 
+// 【前方車に詰まっているだけの停止をスタックと区別するための閾値】
+// 前方 kBlockedAheadM 以内・横 kBlockedLateralM 以内に車が居る間はスタックとしない。
+// ただし kBlockedPatienceSec を超えたら（本当に刺さっている可能性があるので）通常判定へ。
+constexpr double kBlockedAheadM = 6.0;
+constexpr double kBlockedLateralM = 1.6;
+// ⚠️2026-08-02: ここを 8→12 に上げたら、エピソードの間隔が脱出エスカレーションの
+// 引き継ぎ時間(20s)を超えて **強化が一度も発動しなくなった**。詰まりの損失は
+// 1回 40〜200秒なので、検知は速いほうがよい。5.0 に下げる。
+constexpr double kBlockedPatienceSec = 5.0;
+
+
 namespace
 {
 // Blackboard から double を取得（無ければ既定値）。action_nodes.cpp の同名ヘルパーと
@@ -291,6 +302,38 @@ BT::NodeStatus IsStuck::tick()
                            ego_speed_signed, release_speed_threshold);
     }
   } else if (ego_speed < stuck_speed_threshold) {
+    // 【前方車に詰まっているだけなら後退しない・2026-08-02 実測で追加】
+    // スタック検知は「壁に楔のように刺さった」ことを見たいが、速度だけでは
+    // 「前の車が止まっているので自分も止まっている」と区別できない。
+    // 実測: スタート隊列(全車1-4m間隔)で車間追従が v_cmd=0 を出し、1.5秒後に
+    // ここが発火して**発進直後に後退**していた。
+    // ⚠️ 同じガードを独立ノード(stuck_recovery.py)には入れていたのに、
+    // 提出構成で動いているこちらへ移植し忘れていた。**同じ決定が2箇所にある**。
+    // ただし前方車が居るまま本当に刺さる場合もあるので、無限には待たない
+    // （kBlockedPatienceSec を超えたら通常どおり検知する）。
+    bool fv_valid = false;
+    double fv_gap = std::numeric_limits<double>::max();
+    double fv_lat = 0.0;
+    config().blackboard->get("front_vehicle_valid", fv_valid);
+    config().blackboard->get("front_vehicle_gap", fv_gap);
+    config().blackboard->get("front_vehicle_lateral", fv_lat);
+    const bool blocked_by_rival =
+      fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+      std::abs(fv_lat) <= kBlockedLateralM;
+    if (blocked_by_rival && is_new_tree_tick) {
+      blocked_elapsed_ += dt;
+    } else if (!blocked_by_rival) {
+      blocked_elapsed_ = 0.0;
+    }
+    if (blocked_by_rival && blocked_elapsed_ < kBlockedPatienceSec) {
+      static rclcpp::Clock blocked_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), blocked_clock, 2000,
+                           "🚧 前方 %.2fm に車が居るため停止中（スタックとは判定しない, %.1fs）",
+                           fv_gap, blocked_elapsed_);
+      low_speed_elapsed_ = 0.0;
+      config().blackboard->set("stuck_active", false);
+      return BT::NodeStatus::FAILURE;
+    }
     if (is_new_tree_tick) {
       low_speed_elapsed_ += dt;
     }
@@ -310,6 +353,7 @@ BT::NodeStatus IsStuck::tick()
     }
   } else {
     low_speed_elapsed_ = 0.0;
+    blocked_elapsed_ = 0.0;
   }
 
   // このノードは MainTree のゲートとして毎tick評価されるので、ここが「スタックしているか」の

@@ -85,6 +85,21 @@ class MPC:
     def update_steer_delay_time(self, steer_delay_time: float):
         self.steer_delay_time = steer_delay_time
 
+    @staticmethod
+    def _solution_is_sane(control_signals) -> bool:
+        """解が使える大きさかを見る。
+
+        OSQP は primal infeasible / unbounded のとき例外を投げず、NaN あるいは
+        **巨大な有限値**を返す。後者は isfinite も「全要素が非ゼロ」も通ってしまい、
+        そのまま publish されて mpc_controller ごと落ちていた（2026-08-02 実測）。
+        閾値は桁で取る。「物理的に妥当な範囲」で弾くと、範囲外だが発散ではない解まで
+        捨ててしまい制御が止まる（2026-08-02 実測、mpc_controller の MAX_SANE_* 参照）。
+        """
+        if control_signals is None or len(control_signals) == 0:
+            return False
+        arr = np.asarray(control_signals, dtype=float)
+        return bool(np.all(np.isfinite(arr)) and np.all(np.abs(arr) < 1e6))
+
     def update_e_y_center_blend(self, e_y_center_blend: float):
         self.e_y_center_blend = float(np.clip(e_y_center_blend, 0.0, 1.0))
 
@@ -383,7 +398,20 @@ class MPC:
             control_signals = np.array(dec.x[-N*nu:])
             use_control_signals = control_signals[1::2]
 
-            if not np.all(use_control_signals):
+            # 【NaN を失敗として扱う・2026-08-02 実測で修正】
+            # OSQP は primal infeasible のとき例外を投げず、dec.x を **NaN で埋めて**
+            # 返す。ここの判定は `np.all(use_control_signals)` ＝ 真偽値（非ゼロか）
+            # だったため、NaN は真と評価されて**緩和ループに入らなかった**。
+            # その NaN がそのまま publish され、
+            #   AssertionError: The 'steering_tire_angle' field must be a float
+            # となって 1.4秒で50回連続失敗 → mpc_controller が FATAL で終了していた。
+            # 実測: ハイブリッド構成の全ランで発生（スタート直後、相手の1m後ろで
+            # 停止しコリドーが潰れる場面）。落ちたランは 0〜3周・ペナルティ5〜48件、
+            # 落ちなかったランは 6周完走・2〜11件。**構成の優劣ではなくこれが原因**。
+            # ⚠️ isfinite だけでは足りない。OSQP は発散時に NaN ではなく巨大な
+            # 有限値を返すことがあり、それは isfinite も `np.all(非ゼロ)` も通る。
+            # 舵角相当(control_signals[1::2] は曲率)と速度の大きさで弾く。
+            if not self._solution_is_sane(control_signals) or not np.all(use_control_signals):
                 for i in range(1, 6):
                     relaxed_safety_margin = self.model.safety_margin * ((5-i) / 5.0)
                     self._init_problem(N, relaxed_safety_margin)
@@ -391,11 +419,18 @@ class MPC:
                     control_signals = np.array(dec.x[-N*nu:])
                     use_control_signals = control_signals[1::2]
 
-                    if self.infeasibility_counter == 0 and np.all(use_control_signals):
+                    if self.infeasibility_counter == 0 and \
+                            self._solution_is_sane(control_signals) and \
+                            np.all(use_control_signals):
                         if self.last_solved_wp_id != self.model.wp_id:
                             logger.warning(
                                 f"Relaxed safety margin by {relaxed_safety_margin} ({5-i}/5) to solve the problem")
                         break
+
+            # 緩和を尽くしても有限解が得られなければ、前回の制御列を使う経路へ落とす
+            # （下の except が拾う）。NaN を車へ出すよりは前回値を出し続けるほうが安全。
+            if not self._solution_is_sane(control_signals):
+                raise ValueError("OSQP returned an unusable solution")
 
             # ステア角の計算と保存
             control_signals[1::2] = np.arctan(control_signals[1::2] * self.model.length)
@@ -432,7 +467,11 @@ class MPC:
             self.infeasibility_counter = 0
             self.last_solved_wp_id = self.model.wp_id
 
-        except TypeError or ValueError:
+        # 【(TypeError, ValueError) と書くこと・2026-08-02 修正】
+        # `except TypeError or ValueError` は Python では `TypeError or ValueError`
+        # を先に評価する。TypeError は真なので式全体が TypeError となり、
+        # **ValueError は捕まっていなかった**。
+        except (TypeError, ValueError):
             id = nu * (self.infeasibility_counter + 1)
             if id + 2 < len(self.current_control):
                 u = np.array(self.current_control[id:id+2])

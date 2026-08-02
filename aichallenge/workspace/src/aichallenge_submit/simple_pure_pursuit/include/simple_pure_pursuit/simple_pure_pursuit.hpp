@@ -76,6 +76,37 @@ class SimplePurePursuit : public rclcpp::Node {
   const double accel_limit_;
   const double steering_tire_angle_gain_;
 
+  // ---- 2026-08-02 追加。実測で「注視距離が長いとコーナーをショートカットして
+  //      壁へ膨らむ」ことが分かった（gain0.5/min3.5 で cte 最大 2.09m。参照線の
+  //      壁クリアランス1.79mから車体半径0.906mを引いた余裕 0.88m の2.4倍）。----
+
+  // 注視距離の上限[m]。速度だけで決めると 9.6m/s で 8.3m になり、このコースの
+  // 最小半径 4.46m に対して長すぎる。0以下で無効。
+  const double lookahead_max_distance_;
+  // 先読み区間の曲率で注視距離を縮める係数。ld /= (1 + k*|kappa|*ld)。
+  // コーナーほど短く、直線ではそのまま。0 で無効。
+  const double lookahead_curvature_gain_;
+  // 【Stanley の横偏差項】Pure Pursuit だけだと定常的な横偏差が残る（注視点へ
+  // 向かうだけで、経路上に戻る力が無い）。Stanley 制御の
+  //   delta_e = atan2(k_e * cte, k_soft + v)
+  // を足す。低速ほど強く効き、高速では自然に弱まる。0 で無効。
+  const double cte_gain_;
+  const double cte_soft_;
+  // 【低速時は復帰を優先】この速度未満では注視距離を下限まで詰め、経路へ戻ることを
+  // 優先する。スタック明けや詰まりからの復帰で、遠くを見て膨らむのを防ぐ。
+  const double low_speed_threshold_;
+  // 【横加速度で速度を抑える】舵角の上限やダイナミクスを無視すると、曲がれない
+  // 速度で進入して膨らむ。v <= sqrt(ay_max/|kappa|) で頭打ちにする。0で無効。
+  const double lateral_accel_limit_;
+  // 舵角そのものの上限[rad]（32度）と、その変化率の上限[rad/s]。
+  const double max_steering_angle_;
+  const double steering_rate_limit_;
+
+  // レート制限のための前回値
+  double prev_steer_{0.0};
+  double prev_steer_time_{0.0};
+  bool has_prev_steer_{false};
+
 
  private:
   void onTimer();

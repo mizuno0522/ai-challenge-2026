@@ -133,6 +133,8 @@ private:
   bool engaged_ = false;        // ヒステリシス用の内部状態（スタック判定中か）
   bool has_moved_ = false;      // 起動後に一度でもmoving_thresholdを超えたか
   double low_speed_elapsed_ = 0.0;
+  // 前方車に詰まって停止している時間[s]。これが続けば本当に刺さっているとみなす。
+  double blocked_elapsed_ = 0.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、

@@ -35,6 +35,18 @@
          planning bug. Set back to false once the numbers are known. -->
     <param name="use_stats" value="true"/>
     <param name="command_topic" value="$(var nmpc_command_topic)"/>
+    <!-- 【追い越しモード・2026-08-02】追い越し中だけ MPC の制約とコストを切り替える。
+         MPC は横方向の追従目標がコリドー(壁)の中点なので、経路を横へずらしても
+         目標が動かず車線中央へ戻ろうとして詰まる（MPC.py:272）。
+         ⚠️ 常時 blend=0.0 にする版は実測で失敗（壁ペナルティ 4→19件）。清走は
+         6周完走・2〜11件で機能しているので触らず、追い越し中だけ切り替える。
+         既定 false＝ship する構成は変えない。 -->
+    <param name="overtake_mode" value="$(env MPC_OVERTAKE_MODE false)"/>
+    <param name="overtake_e_y_blend" value="$(env MPC_OT_BLEND 0.0)"/>
+    <param name="overtake_safety_margin_scale" value="$(env MPC_OT_MARGIN_SCALE 0.7)"/>
+    <param name="overtake_q_e_y_scale" value="$(env MPC_OT_Q_SCALE 2.0)"/>
+    <param name="overtake_v2x_radius_scale" value="$(env MPC_OT_V2X_SCALE 0.8)"/>
+    <param name="overtake_v_max_scale" value="$(env MPC_OT_VMAX_SCALE 1.0)"/>
   </node>
 
   <group if="$(var use_mppi)">

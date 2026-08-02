@@ -26,7 +26,25 @@ SimplePurePursuit::SimplePurePursuit()
   hard_speed_limit_(declare_parameter<double>("hard_speed_limit", 9.6)),
   suppress_gear_(declare_parameter<bool>("suppress_gear", false)),
   accel_limit_(declare_parameter<double>("accel_limit", 1.37)),
-  steering_tire_angle_gain_(declare_parameter<float>("steering_tire_angle_gain", 1.0))
+  steering_tire_angle_gain_(declare_parameter<float>("steering_tire_angle_gain", 1.0)),
+  // 注視距離の上限[m]。速度依存だけだと 9.6m/s で 8.3m になり、最小半径 4.46m の
+  // コーナーには長すぎてショートカットする。
+  lookahead_max_distance_(declare_parameter<double>("lookahead_max_distance", 6.0)),
+  // コーナーで注視距離を縮める。kappa=0.224(最小半径)・ld=6m で 6/(1+3*0.224*6)=1.4m
+  // …効きすぎるので 1.0 から始める（6/(1+1.34)=2.6m）。
+  lookahead_curvature_gain_(declare_parameter<double>("lookahead_curvature_gain", 1.0)),
+  // Stanley の横偏差項。k_e/k_soft。8m/s で cte 1m のとき atan2(1.0, 1.0+8)=0.11rad。
+  cte_gain_(declare_parameter<double>("cte_gain", 1.0)),
+  cte_soft_(declare_parameter<double>("cte_soft", 1.0)),
+  low_speed_threshold_(declare_parameter<double>("low_speed_threshold", 2.0)),
+  // 参照線が要求する横加速度は最大ちょうど 18.00m/s^2（生成時の ay_max で飽和）。
+  // よってこの値は参照線上では効かず、追い越しで横シフトして曲率が上がった経路
+  // ——PP が運転している区間——でだけ効く。
+  lateral_accel_limit_(declare_parameter<double>("lateral_accel_limit", 18.0)),
+  // 舵角と舵角レートの上限。MPC の delta_max_deg=32 / steer_rate_max=0.7 に合わせる
+  // （0.7 は実測で見つけた膝。AWSIM の物理上限 1.40 より手前）。
+  max_steering_angle_(declare_parameter<double>("max_steering_angle", 0.559)),
+  steering_rate_limit_(declare_parameter<double>("steering_rate_limit", 0.7))
 {
   pub_cmd_ = create_publisher<AckermannControlCommand>("output/control_cmd", 1);
   // 【DRIVE ギア・2026-08-01】AWSIM は gear_cmd が DRIVE に入るまで動かない。
@@ -65,6 +83,35 @@ double calcLookaheadDistance(
   return lookahead_gain * target_vel + lookahead_min_distance;
 }
 
+// 先読み区間の曲率で注視距離を縮め、上下限で挟む。
+// 速度だけで決めると 9.6m/s で 8.3m になり、最小半径 4.46m のコーナーには長すぎて
+// 内側をショートカットする（実測 cte 最大 2.09m、許容余裕 0.88m の2.4倍）。
+double shapeLookaheadDistance(
+  double ld, double kappa_ahead, double curvature_gain,
+  double min_distance, double max_distance)
+{
+  if (curvature_gain > 0.0) {
+    ld /= (1.0 + curvature_gain * std::abs(kappa_ahead) * ld);
+  }
+  ld = std::max(ld, min_distance);
+  if (max_distance > 0.0) { ld = std::min(ld, max_distance); }
+  return ld;
+}
+
+// 3点から曲率を出す（menger curvature）。参照線が kappa 列を運んでこないため。
+double curvatureAt(
+  const geometry_msgs::msg::Point & a, const geometry_msgs::msg::Point & b,
+  const geometry_msgs::msg::Point & c)
+{
+  const double ax = b.x - a.x, ay = b.y - a.y;
+  const double bx = c.x - b.x, by = c.y - b.y;
+  const double cross = ax * by - ay * bx;
+  const double la = std::hypot(ax, ay), lb = std::hypot(bx, by);
+  const double lc = std::hypot(c.x - a.x, c.y - a.y);
+  const double denom = la * lb * lc;
+  return (denom < 1e-6) ? 0.0 : 2.0 * cross / denom;
+}
+
 double calcSteeringAngle(double alpha, double wheel_base, double lookahead_distance)
 {
   return std::atan2(2.0 * wheel_base * std::sin(alpha), lookahead_distance);
@@ -97,6 +144,34 @@ void SimplePurePursuit::onTimer()
   if (hard_speed_limit_ > 0.0) {
     target_longitudinal_vel = std::min(target_longitudinal_vel, hard_speed_limit_);
   }
+
+  // 【先読み区間の曲率】参照線は kappa 列を運んでこないので3点から出す。
+  // 点間隔は約1m（350点/345m）なので、2点飛ばしで約2m のスケールを見る。
+  double kappa_ahead = 0.0;
+  {
+    const size_t n = trajectory_->points.size();
+    // 見る範囲は「いま止まるまでに進む距離」≒注視距離ぶん。速度で伸ばす。
+    const size_t horizon =
+      static_cast<size_t>(std::clamp(2.0 + 0.8 * target_longitudinal_vel, 3.0, 12.0));
+    for (size_t k = 0; k < horizon && n >= 5; ++k) {
+      const size_t i0 = (closet_traj_point_idx + k) % n;
+      const size_t i1 = (closet_traj_point_idx + k + 2) % n;
+      const size_t i2 = (closet_traj_point_idx + k + 4) % n;
+      const double kv = curvatureAt(
+        trajectory_->points[i0].pose.position, trajectory_->points[i1].pose.position,
+        trajectory_->points[i2].pose.position);
+      if (std::abs(kv) > std::abs(kappa_ahead)) { kappa_ahead = kv; }
+    }
+  }
+
+  // 【横加速度で速度を抑える・2026-08-02】舵角の上限やダイナミクスを無視すると、
+  // 曲がれない速度でコーナーへ進入して外へ膨らむ。v <= sqrt(ay_max/|kappa|)。
+  // 追い越し中は経路が横シフトして曲率が上がる一方、速度列は参照線のまま運ばれる
+  // ため、ここで落とさないと物理的に曲がれない指令になる。
+  if (lateral_accel_limit_ > 0.0 && std::abs(kappa_ahead) > 1e-4) {
+    const double v_curve = std::sqrt(lateral_accel_limit_ / std::abs(kappa_ahead));
+    target_longitudinal_vel = std::min(target_longitudinal_vel, v_curve);
+  }
   double current_longitudinal_vel = odometry_->twist.twist.linear.x;
 
   cmd.longitudinal.speed = target_longitudinal_vel;
@@ -115,6 +190,16 @@ void SimplePurePursuit::onTimer()
   //// calc lookahead distance
   double lookahead_distance =
     calcLookaheadDistance(lookahead_gain_, target_longitudinal_vel, lookahead_min_distance_);
+  lookahead_distance = shapeLookaheadDistance(
+    lookahead_distance, kappa_ahead, lookahead_curvature_gain_,
+    lookahead_min_distance_, lookahead_max_distance_);
+  // 【低速時はコース復帰を優先・2026-08-02】スタック明けや詰まりからの復帰では、
+  // 遠くの注視点へ向かうと経路から離れたまま大回りする。下限まで詰めて、まず
+  // 経路上へ戻ることを優先する。横偏差項（下）も 1/(k_soft+v) で低速ほど強く効く。
+  if (low_speed_threshold_ > 0.0 &&
+      std::abs(odometry_->twist.twist.linear.x) < low_speed_threshold_) {
+    lookahead_distance = lookahead_min_distance_;
+  }
   //// calc center coordinate of rear wheel
   // 【ヨー角の取り違えを修正・2026-08-01】ここは orientation.z（クォータニオンのz成分）を
   // そのまま角度として cos/sin に入れていた。z はヨー角ではないので幾何的な意味が無い。
@@ -166,8 +251,42 @@ void SimplePurePursuit::onTimer()
 
   // calc steering angle for lateral control
   double alpha = std::atan2(lookahead_point_y - rear_y, lookahead_point_x - rear_x) - ego_yaw;
-  cmd.lateral.steering_tire_angle =
-    steering_tire_angle_gain_ * calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
+  double steer = calcSteeringAngle(alpha, wheel_base_, lookahead_distance);
+
+  // 【Stanley の横偏差項・2026-08-02】Pure Pursuit は注視点へ向かうだけなので、
+  // 経路と平行にずれた状態では alpha がほぼ 0 になり、戻る力が働かない（定常偏差）。
+  //   delta_e = -atan2(k_e * cte, k_soft + v)     cte は左を正
+  // 左にずれていれば右へ切る。分母に v があるので低速ほど強く、高速では弱まる
+  // ——高速で強く効かせると振動するため、この速度依存が要る。
+  if (cte_gain_ > 0.0) {
+    const double path_yaw = tf2::getYaw(closet_traj_point.pose.orientation);
+    const double dx = odometry_->pose.pose.position.x - closet_traj_point.pose.position.x;
+    const double dy = odometry_->pose.pose.position.y - closet_traj_point.pose.position.y;
+    const double cte = std::cos(path_yaw) * dy - std::sin(path_yaw) * dx;
+    const double v_abs = std::abs(odometry_->twist.twist.linear.x);
+    steer -= std::atan2(cte_gain_ * cte, cte_soft_ + v_abs);
+  }
+
+  // 【舵角の上限・2026-08-02】タイヤは 32度までしか切れない。上限を無視した指令は
+  // そのぶん実車で実現されず、制御としては「効いているつもり」になる。MPC は
+  // delta_max_deg=32 を制約に入れている。
+  if (max_steering_angle_ > 0.0) {
+    steer = std::clamp(steer, -max_steering_angle_, max_steering_angle_);
+  }
+  // 【舵角レートの上限・2026-08-02】AWSIM の物理上限は 1.40rad/s だが、実測では
+  // 0.7rad/s が膝だった（[[speed_breakthrough_20260729]]）。切れない速さで指令を
+  // 出すと実舵が追従せず、位相が遅れて振動する。
+  if (steering_rate_limit_ > 0.0 && has_prev_steer_) {
+    const double now = this->now().seconds();
+    const double dt = std::clamp(now - prev_steer_time_, 1e-3, 0.2);
+    const double d_max = steering_rate_limit_ * dt;
+    steer = prev_steer_ + std::clamp(steer - prev_steer_, -d_max, d_max);
+  }
+  prev_steer_ = steer;
+  prev_steer_time_ = this->now().seconds();
+  has_prev_steer_ = true;
+
+  cmd.lateral.steering_tire_angle = steering_tire_angle_gain_ * steer;
 
   pub_cmd_->publish(cmd);
   // 【セレクタ構成では出さない・2026-08-02 実測で修正】

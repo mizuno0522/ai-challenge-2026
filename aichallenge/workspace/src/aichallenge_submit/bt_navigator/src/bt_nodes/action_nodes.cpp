@@ -41,6 +41,65 @@ double rate_limit(double current, double target, double max_delta)
 // 後退と前進の繰り返しがそのまま切り返しになる。
 constexpr double kHeadingRecoverGain = 1.0;
 
+// 1回の追い越しに許す最大時間[s]。これを超えたら打ち切って車間追従へ落とす。
+// 寄り切りに要るのは maneuver_length(30m) を速度で割った時間で、8m/s なら約4秒。
+// 15秒かけて抜けていないなら、その追い越しは成立していない。
+constexpr double kMaxOvertakeSec = 15.0;
+// 車間追従の車頭時間[s]と、速度に依らない絶対下限[m]。
+// 停止時に 4m の車間を要求するとスタートで発進できない（グリッドは 1-4m 間隔）。
+constexpr double kFollowHeadwaySec = 0.8;
+constexpr double kAbsMinGapM = 1.0;
+// 打ち切った後、再び着手を許すまでの時間[s]。この間は FollowLayer が
+// 相手のリアに車間を保って追従する（＝諦めて後ろにつく）。
+constexpr double kGiveupCooldownSec = 5.0;
+// 後退フェーズの上限[s]。AWSIM の後退は 1.39m/s で頭打ちなので、4.0s ≒ 5.6m。
+// これ以上下がると後方の車や壁に当たる危険が上回る。
+constexpr double kMaxReverseSec = 4.0;
+// AWSIM が後退に課す速度上限[m/s]（実測値）。ログの距離換算に使う。
+constexpr double kAwsimReverseSpeedCap = 1.39;
+// 脱出の失敗を引き継ぐ時間[s]。これ以内に再発したら「前回の続き」とみなす。
+// 脱出の失敗を引き継ぐ時間[s]。検知間隔より確実に長く取る（短いと強化が発動しない）。
+constexpr double kEscalationMemorySec = 60.0;
+// 【参照線へ繋ぐ経路】この横ずれ[m]を超えたら、いまの姿勢から線へ繋ぐ経路を出す。
+// 車体半径0.906m を超えて外れていれば、線の上を追えと言っても無理がある。
+constexpr double kReturnPathLatThreshold = 1.0;
+// 繋ぐ距離は横ずれに比例（急に戻すと曲率が立ち、MPC が追えない）。
+constexpr double kReturnPathLenPerM = 6.0;
+constexpr double kReturnPathMinLen = 6.0;
+constexpr double kReturnPathMaxLen = 20.0;
+// 脱出の型の数。同じ操作の繰り返しでは抜けられないので、失敗のたびに型を変える。
+constexpr int kEscapePatternCount = 5;
+
+// 脱出の型。同じ場所で失敗を重ねるたびに切り替える。
+//   0 通常   : 中心線へ戻す向きに切って下がる（従来の挙動）
+//   1 逆向き : 舵を反転。後退後の車首が逆を向くので別の抜け道になる
+//   2 直進   : 舵を当てずにまっすぐ下がる。左右どちらも壁のときはこれしか抜けない
+//   3 深く   : 逆向き＋長く下がる
+//   4 最大   : 直進で目一杯下がる（最後の手段）
+struct EscapePattern { double steer_scale; double length_scale; };
+constexpr EscapePattern kEscapePatterns[kEscapePatternCount] = {
+  { 1.0, 1.0}, {-1.0, 1.3}, {0.0, 1.6}, {-1.0, 2.0}, {0.0, 2.5},
+};
+inline const char * escape_pattern_name(int i)
+{
+  switch (i) {
+    case 0: return "通常";
+    case 1: return "逆向き";
+    case 2: return "直進";
+    case 3: return "逆向き深く";
+    default: return "直進最大";
+  }
+}
+// 再挑戦のたびに縦方向の長さを 1.5 倍していくが、この倍率で頭打ちにする。
+// 伸ばしすぎると着手できる直線区間が無くなって一度も抜けなくなる。
+constexpr double kMaxRetryLengthScale = 1.44;
+// 見送り期間の終了からこの時間ぶん追い越しを諦めずに済んだら、倍率を1.0へ戻す。
+constexpr double kRetryDecaySec = 30.0;
+// 「止まっている」とみなす速度[m/s]と、その状態が続いたら打ち切るまでの時間[s]。
+// 15秒(kMaxOvertakeSec)を待つと、相手が停止している場面ではその15秒が丸ごと無駄になる。
+constexpr double kStallSpeedThreshold = 0.3;
+constexpr double kStallGiveupSec = 3.0;
+
 // 1回の後退フェーズで許す最大の回頭量[rad]。Δψ = s*tan(delta)/L なので、
 // 舵0.45rad・後退4mだと無制限なら約102度回ってしまい逆走の原因になる。
 // 40度あれば壁に対する角度は十分変えられる。
@@ -146,6 +205,55 @@ size_t nearest_index_windowed(
 //   「そこからmaneuver_length走ったら満オフセット、以降は満オフセット維持」という
 //   固定されたレーンチェンジ区間になり、自車が前進するにつれて確実にオフセットへ
 //   追いつける。
+// 【現在の姿勢から参照線へ繋ぐ・2026-08-02 追加】
+// 脱出の前進フェーズで「クリアランスはあるのに軌道から外れすぎていて前進できない」
+// 状態が実測で繰り返し起きた。空間MPC は弧長パラメータ化なので、横偏差と方位誤差が
+// 大きい状態からは目標へ寄る解を作れない（コード内の既存コメントでも自認済み:
+// 「脱出動作そのものが線へ戻せていない」）。
+// 操舵則をいじるのではなく、**いま居る場所と向きから参照線へ滑らかに繋ぐ経路**を
+// 作って渡す。追従器はそれを素直に追うだけでよい。
+//
+// 5次エルミート（位置と接線を両端で合わせる）で繋ぐ。始点は自車の位置・方位、
+// 終点は blend_len だけ先の参照点とその接線。曲率が両端で連続になるので、
+// MPC の e_psi が跳ねない。
+Trajectory build_return_trajectory(
+  const Trajectory & base, double ego_x, double ego_y, double ego_yaw,
+  double blend_len)
+{
+  Trajectory out = base;
+  if (out.points.size() < 3 || blend_len <= 1e-3) return out;
+
+  const size_t n = out.points.size();
+  const size_t start_idx = nearest_index(out, ego_x, ego_y);
+
+  // blend_len 先の点を終端にする（点間隔は約1m）。
+  const size_t span = std::max<size_t>(3, static_cast<size_t>(blend_len));
+  const size_t end_idx = (start_idx + span) % n;
+  const auto & pe = out.points[end_idx].pose.position;
+  const auto & pe_next = out.points[(end_idx + 1) % n].pose.position;
+  const double yaw_e = std::atan2(pe_next.y - pe.y, pe_next.x - pe.x);
+
+  // 接線の大きさは区間長に比例させる（小さすぎると角が立ち、大きすぎると膨らむ）。
+  const double d = std::hypot(pe.x - ego_x, pe.y - ego_y);
+  const double tan_scale = std::max(1.0, d);
+  const double t0x = std::cos(ego_yaw) * tan_scale, t0y = std::sin(ego_yaw) * tan_scale;
+  const double t1x = std::cos(yaw_e) * tan_scale,  t1y = std::sin(yaw_e) * tan_scale;
+
+  for (size_t k = 0; k <= span; ++k) {
+    const double u = static_cast<double>(k) / static_cast<double>(span);
+    const double u2 = u * u, u3 = u2 * u;
+    // 3次エルミート基底（位置と接線を両端で一致させる）
+    const double h00 =  2.0 * u3 - 3.0 * u2 + 1.0;
+    const double h10 =        u3 - 2.0 * u2 + u;
+    const double h01 = -2.0 * u3 + 3.0 * u2;
+    const double h11 =        u3 -       u2;
+    auto & p = out.points[(start_idx + k) % n].pose.position;
+    p.x = h00 * ego_x + h10 * t0x + h01 * pe.x + h11 * t1x;
+    p.y = h00 * ego_y + h10 * t0y + h01 * pe.y + h11 * t1y;
+  }
+  return out;
+}
+
 Trajectory build_offset_trajectory(
   const Trajectory & base, double ego_x, double ego_y,
   double plateau, double maneuver_length,
@@ -287,9 +395,44 @@ BT::NodeStatus EmergencyStopAction::tick()
   double gap = std::numeric_limits<double>::max();
   config().blackboard->get("blocking_vehicle_gap", gap);
 
-  const double v_target = (gap <= hard_stop_gap)
+  double v_target = (gap <= hard_stop_gap)
     ? 0.0
     : std::max(0.0, brake_gain * (gap - hard_stop_gap));
+
+  // 【完全停止にスラックを入れる・2026-08-02 実測で追加】
+  // hard_stop_gap の内側では無条件に 0 を焼き込むので、**前走車が止まっていると
+  // 車間は永久に開かず、こちらも永久に止まったまま**になる。緊急停止は
+  // 「接触を絶対に避ける」ことを最優先しているが、損失の大きさが釣り合っていない:
+  //   接触(crash)ペナルティ  … 実測 10.2秒/件
+  //   詰まって脱出を繰り返す … 実測 40〜200秒
+  // 接触のほうが1桁安い。硬い制約ではなく「高い代償を払えば破れる制約」にする。
+  //
+  // 一定時間まったく動けず、かつ前走車も止まっている（＝待っても解決しない）なら、
+  // 低速で押していく。0.8m/s なら当たっても軽く、相手を押し出せれば前へ進める。
+  // ⚠️ 接近中（相手が動いている）には効かせない。そちらは待てば開く。
+  {
+    double stop_slack_sec = 3.0;
+    double creep_speed = 0.8;
+    getInput("stop_slack_sec", stop_slack_sec);
+    getInput("creep_speed", creep_speed);
+    const double now_s = get_bb_double(config().blackboard, "now_sec", 0.0);
+    const double ego_v = std::hypot(
+      ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+    const double closing = get_bb_double(config().blackboard, "front_vehicle_closing_speed", 0.0);
+    const bool frozen = (v_target < 0.05) && (ego_v < 0.3) && (closing < 0.3);
+    if (!frozen || now_s <= 0.0) {
+      frozen_since_s_ = 0.0;
+    } else if (frozen_since_s_ <= 0.0) {
+      frozen_since_s_ = now_s;
+    } else if (stop_slack_sec > 0.0 && now_s - frozen_since_s_ > stop_slack_sec) {
+      v_target = creep_speed;
+      static rclcpp::Clock creep_clock(RCL_STEADY_TIME);
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), creep_clock, 2000,
+                           "🐌 緊急停止のスラック: %.1f秒動けないので %.1fm/s で押す "
+                           "(gap=%.2fm, 待っても開かない状況)",
+                           now_s - frozen_since_s_, creep_speed, gap);
+    }
+  }
 
   const float v_target_f = static_cast<float>(v_target);
   for (auto & p : stop_traj.points) {
@@ -369,13 +512,35 @@ BT::NodeStatus EscapeManeuverAction::tick()
   // ここは「後退したい」という意思表示だけを行う。
   uint64_t episode = 0;
   config().blackboard->get("stuck_episode", episode);
+  const double now_s_esc = get_bb_double(config().blackboard, "now_sec", 0.0);
   if (!has_episode_ || episode != last_episode_) {
+    // 【失敗の記憶をエピソードをまたいで引き継ぐ・2026-08-02 実測で修正】
+    // ここで無条件に reverse_cycles_ = 0 に戻していたため、**エスカレーション
+    // （後退距離・操舵・横オフセットの3つ）が一度も発動していなかった**。
+    // 実測(run 20260802-210512): 後退64回すべて cycle=0、後退距離は初期値のまま。
+    // 脱出 → 解除 → すぐまた詰まる、を繰り返すと毎回「1回目の弱い脱出」に戻る。
+    // 同じ場所で短時間に再発したなら、それは前回の続きなので引き継いで強める。
+    const bool recurring =
+      (last_active_s_ > 0.0) && (now_s_esc - last_active_s_ < kEscalationMemorySec);
     last_episode_ = episode;
     has_episode_ = true;
     in_reverse_phase_ = (reverse_sec > 0.0);
     phase_elapsed_ = 0.0;
-    reverse_cycles_ = 0;
+    if (recurring) {
+      ++reverse_cycles_;
+      // 【型を変える】舵は reverse_steer_max で飽和しているので、ゲインを上げても
+      // 操作は一切変わらない。2種の交互では組み合わせが足りないので5種を回す。
+      escape_pattern_ = (escape_pattern_ + 1) % kEscapePatternCount;
+      RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                  "🔁 同じ場所で再発（%.1f秒ぶり）。脱出を変える: cycle=%d, 型=%d(%s)",
+                  now_s_esc - last_active_s_, reverse_cycles_, escape_pattern_,
+                  escape_pattern_name(escape_pattern_));
+    } else {
+      reverse_cycles_ = 0;
+      escape_pattern_ = 0;
+    }
   }
+  last_active_s_ = now_s_esc;
 
   // 【切り返し】後退 -> 横オフセット前進 -> まだ抜けられなければまた後退、と交互に繰り返す。
   // 以前は「エピソードにつき後退1回」だったため、1回(1.5秒/最大2m)で抜けられないと
@@ -395,9 +560,22 @@ BT::NodeStatus EscapeManeuverAction::tick()
     has_reverse_start_yaw_ = true;
   }
 
+  // 今回の後退フェーズで下がる時間[s]。型と失敗回数の両方で伸ばす。
+  // AWSIM の後退は 1.39m/s 頭打ちなので距離だけが利く（速度を上げても無意味）。
+  const double reverse_sec_eff = std::min(
+    reverse_sec * kEscapePatterns[escape_pattern_].length_scale *
+      std::min(1.0 + 0.5 * static_cast<double>(reverse_cycles_), 2.5),
+    kMaxReverseSec);
+
   phase_elapsed_ += dt;
   if (in_reverse_phase_) {
-    if (phase_elapsed_ >= reverse_sec) {
+    // 【失敗を重ねるほど大きく下がる・2026-08-02 実測で追加】
+    // 操舵と横オフセットにはエスカレーションが入っていたが、**後退の距離だけ
+    // 固定**だった（1.5秒＝約2.1m）。AWSIM は後退速度を 1.39m/s で頭打ちにするので
+    // （[[reverse-time-floor-20260730]]）、速度を上げても脱出は速くならない。
+    // 距離だけが利く。同じ 2.1m を何度繰り返しても同じ場所へ戻るので、
+    // 回数に応じて下がる距離を伸ばす。上限 kMaxReverseSec は後方の安全のため。
+    if (phase_elapsed_ >= reverse_sec_eff) {
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;
@@ -440,7 +618,11 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 後退＋前進の繰り返しが自然と切り返し（3点ターン）になる。
     const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
     const double fwd_equiv = kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalate;
-    double steer = std::clamp(-fwd_equiv, -reverse_steer_max, reverse_steer_max);
+    // 【向きを変えて試す】舵は reverse_steer_max(0.45rad) で飽和するので、
+    // ゲインを上げても操作は一切変わらない。同じ場所で失敗を繰り返しているなら
+    // **逆へ切る**のが唯一の実質的な変化で、後退後の車首の向きが変わる。
+    const double flip = kEscapePatterns[escape_pattern_].steer_scale;
+    double steer = std::clamp(-fwd_equiv * flip, -reverse_steer_max, reverse_steer_max);
 
     // 【後退で回りすぎない】後退中のヨー変化は Δψ = s*tan(delta)/L で、
     // ホイールベース1.087mだと 舵0.45rad のまま4m下がるだけで約102度回る。
@@ -470,8 +652,12 @@ BT::NodeStatus EscapeManeuverAction::tick()
     static rclcpp::Clock reverse_clock(RCL_STEADY_TIME);
     RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
                          reverse_clock, 500,
-                         "🔙 スタック脱出: 後退中 (%.1f/%.1fs, cycle=%d, ego_lat=%.2fm, steer=%.3frad)",
-                         phase_elapsed_, reverse_sec, reverse_cycles_, ego_lat, steer);
+                         "🔙 スタック脱出: 後退中 (%.1f/%.1fs≒%.1fm, cycle=%d, "
+                         "ego_lat=%.2fm, steer=%.3frad)",
+                         phase_elapsed_,
+                         reverse_sec_eff,
+                         reverse_sec_eff * kAwsimReverseSpeedCap,
+                         reverse_cycles_, ego_lat, steer);
     return BT::NodeStatus::SUCCESS;
   }
 
@@ -626,6 +812,34 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
   }
   config().blackboard->set("applied_offset", applied);
 
+  // 【線から外れていたら繋ぎ経路を出す・2026-08-02 実測で追加】
+  // 脱出が解除された直後、車は参照線から大きく外れた位置・向きで放り出される。
+  // 空間MPC は弧長パラメータ化なので、横偏差と方位誤差が大きい状態からは
+  // 目標へ寄る解を作れず、「クリアランスはあるのに前へ進まない」状態になる
+  // （既存コメントでも「脱出動作そのものが線へ戻せていない」と自認済み）。
+  // ベース軌道をそのまま渡すと車の居ない場所を追えと言うことになるので、
+  // **いまの位置と向きから参照線へ滑らかに繋ぐ経路**を作って渡す。
+  // 追従器はそれを素直に追うだけでよい。
+  const double ego_lat_now = get_bb_double(config().blackboard, "ego_lateral_from_base", 0.0);
+  if (std::abs(ego_lat_now) > kReturnPathLatThreshold) {
+    const auto & q = ego_odom_ptr->pose.pose.orientation;
+    const double ego_yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                      1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    // 繋ぐ距離は横ずれに比例させる（急に戻すと曲率が立ちすぎる）。
+    const double blend = std::clamp(std::abs(ego_lat_now) * kReturnPathLenPerM,
+                                    kReturnPathMinLen, kReturnPathMaxLen);
+    Trajectory ret = build_return_trajectory(
+      *base_traj_ptr,
+      ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+      ego_yaw, blend);
+    config().blackboard->set("output_trajectory", ret);
+    static rclcpp::Clock ret_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), ret_clock, 1000,
+                         "🧵 線から %.2fm 外れているので %.1fm かけて繋ぐ経路を出す",
+                         ego_lat_now, blend);
+    return BT::NodeStatus::SUCCESS;
+  }
+
   if (std::abs(applied) < 1e-3) {
     // 完全に復帰済み：ベース軌道をそのまま出力（通常レーン走行）
     config().blackboard->set("output_trajectory", *base_traj_ptr);
@@ -700,7 +914,7 @@ BT::NodeStatus FollowVehicleAction::tick()
     if (in_start) {
       double gap_now = target_gap;
       config().blackboard->get("front_vehicle_gap", gap_now);
-      target_gap = std::max(min_gap, std::min(target_gap, gap_now));
+      target_gap = std::min(target_gap, gap_now);   // 下限は下の min_gap_eff で課す
     }
   }
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
@@ -717,8 +931,25 @@ BT::NodeStatus FollowVehicleAction::tick()
 
   // 前方車の速度に、車間誤差ぶんの補正を足したものを目標速度にする。
   // gap > target_gap なら少し速く（詰める）、gap < target_gap なら遅く（開ける）。
+  // 【車間の下限は速度依存にする・2026-08-02 実測で修正】
+  // min_gap(4.0m) を静的なハードストップにしていたため、**スタート隊列で必ず
+  // この条件に入り、相手が4m先へ走り去るまで一切動けなかった**。
+  // 実測(run 20260802-130951 ほか5本): 発進まで 0.5m/s 到達 5.3秒、2m/s 到達 7.2秒。
+  // 他車は先に加速するので、その差がそのまま失点になる。
+  // 上のスタート窓の対策は target_gap を縮めるだけで、この min_gap を通していた
+  // （止める経路が3つあるうちの、まだ塞ぎ忘れていた1つ）。
+  //
+  // 停止中に 4m もの車間が要る理由は無い。要るのは「詰まったときに止まれること」で、
+  // それは速度に比例する。車頭時間で決める: min_gap_eff = headway * v。
+  // 停止時は kAbsMinGapM(1.0m)、5m/s で 4.0m と従来同等になる。
+  const double min_gap_eff = std::max(
+    kAbsMinGapM, std::min(min_gap, kFollowHeadwaySec * ego_speed));
+  // 目標車間も同じ下限に合わせる。そうしないと gap < target_gap の項が
+  // 相手の速度を打ち消し、止まらないまでも相手より遅くなり続ける。
+  target_gap = std::max(min_gap_eff, target_gap);
+
   double v_cmd = rival_speed + gap_gain * (gap - target_gap);
-  if (gap < min_gap) {
+  if (gap < min_gap_eff) {
     // 最終防衛線。SafetyLayerの緊急停止に至る前に自分から止まる。
     v_cmd = 0.0;
   }
@@ -807,6 +1038,60 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   getInput("target_speed", target_speed_kmh);
   getInput("max_lateral_accel", max_lateral_accel);
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
+  const double now_s = get_bb_double(config().blackboard, "now_sec", 0.0);
+
+  // 【諦めた状態を保持する・2026-08-02 実測で追加】
+  // DrivingLayer は Fallback(OvertakeLayer, FollowLayer, ...) なので、ここで FAILURE を
+  // 返せば FollowLayer（FollowVehicleAction: 相手のリアに車間9mで追従し、オフセットを
+  // 0へ戻す）が引き取る。＝「追い越しを諦めて後ろにつく」。
+  // これが無いと、打ち切った次の tick で IsRivalAhead がまだ true なので新しい
+  // マニューバを開始し直す。実測(20260802-164904)では打ち切りが8回発火し、そのたびに
+  // 再着手して車を横に振り、ペナルティ 24〜39件になった。
+  if (giveup_until_s_ > 0.0 && now_s > 0.0) {
+    // 【止まっていて、しかも行けるなら待たない・2026-08-02 実測で追加】
+    // 見送り期間の目的は「走行中に追い越しが空回りするのを止める」こと。
+    // 停止していて可否判定が「可能」と言っているなら、待っても状況は変わらない。
+    // 実測(run 20260802-204421)ではここで自分の仕組み3つが噛み合って詰んでいた:
+    //   🟢 追い越し可能: gap=3.9m (必要1.4m), 分離1.53m   ← 判定は行ける
+    //   🅿️ 追い越しを見送り中: 残り7.9秒                  ← ここが禁じる
+    //   🚗💨 車間追従: rival=0.00m/s -> v_cmd=0.00m/s      ← 相手が止まり0指令
+    //   🧱 スタックを検知 → 🔙 後退                        ← 抑止8秒が切れて後退
+    // 見送り(8s)と後退抑止(8s)を同じ値にしたことも重なりを確実にしていた。
+    bool viable_now = false;
+    config().blackboard->get("overtake_viable", viable_now);
+    const double ego_v_gate = std::hypot(
+      ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+    if (viable_now && ego_v_gate < kStallSpeedThreshold) {
+      static rclcpp::Clock cancel_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), cancel_clock, 2000,
+                           "▶️ 停止中で追い越し可能なので見送りを解除する");
+      giveup_until_s_ = 0.0;
+    }
+  }
+  if (giveup_until_s_ > 0.0 && now_s > 0.0) {
+    if (now_s < giveup_until_s_) {
+      static rclcpp::Clock cool_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), cool_clock, 2000,
+                           "🅿️ 追い越しを見送り中: 残り%.1f秒（次は%.2f倍の長さで手前から）",
+                           giveup_until_s_ - now_s, retry_length_scale_);
+      return BT::NodeStatus::FAILURE;
+    }
+    // 見送り期間のあと十分に間が空いたら、緩やかさの倍率を戻す。
+    // 戻さないと一度諦めただけでレースの残り全部が鈍い追い越しになる。
+    if (now_s > giveup_until_s_ + kRetryDecaySec) {
+      giveup_until_s_ = 0.0;
+      retry_length_scale_ = 1.0;
+    }
+  }
+  // 可否判定側が「この倍率が着手を止めている」と判断したら戻す。
+  {
+    bool reset_scale = false;
+    if (config().blackboard->get("overtake_retry_reset", reset_scale) && reset_scale) {
+      retry_length_scale_ = 1.0;
+      config().blackboard->set("overtake_retry_reset", false);
+    }
+  }
+  config().blackboard->set("overtake_retry_scale", retry_length_scale_);
 
   // build_offset_trajectory はオフセットをベース軌道の(x,y)へ弧長（＝アンカーからの
   // 走行距離）基準で焼き込む。つまりこのマニューバの横方向追従は"時間"ではなく
@@ -1161,6 +1446,64 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     // 新しいマニューバの開始。closest_idxのヒントも作り直す（前回マニューバの
     // 古いインデックスを引きずらない）。
     has_closest_idx_hint_ = false;
+    maneuver_started_s_ = now_s;
+  }
+
+  // 【追い越しは有界にする・2026-08-02 実測で追加】
+  // 実測(run 20260802-161838)では追い越しが **169秒間途切れず**続き、走行267秒の
+  // 63% を占めた。arc_from_anchor が 0→40m→0→30m と何度もリセットされ、
+  // 指令オフセットは ±0.5〜1.8m を絶えず揺れ、実現値も +1.87〜-1.27m と符号が
+  // 反転し続けていた。**車はレース中ずっと横に振られ続けており**、その結果
+  // 2周目に壁ペナルティが7〜12秒間隔で7件出た（特定の場所が悪いのではなく、
+  // どこにいても振られているから壁が近い所で当たる）。
+  // 復帰で直したのと同じ構造の欠陥＝「終わる条件が無い」。
+  // 抜けないまま長引く追い越しは、抜く価値より横に振られる害のほうが大きい。
+  {
+    // 【止まったまま進まないなら打ち切る・2026-08-02 実測で追加】
+    // 実測(run 20260802-175902): 相手が停止して 3.94m 先を塞ぎ、自車は
+    //   offset 0.52/0.52m, ego_lat=-0.37m, front_lat=-0.31m,
+    //   TRUE_rival_clearance=0.06m, ego_speed=0.00m/s
+    // で固まった。側(side_sign_)は「相手が -1.78m にいた時点」の幾何で左に確定し、
+    // 以後 latch されて再評価されない。相手が正面へ移動して右が広くなった後も
+    // 左のコリドー 0.51m へ寄せ続け、実クリアランス 6cm で詰んでいた。
+    // 可否判定側は右の分離 1.49m を見ており、**判定と動作が逆の側を向いていた**。
+    // latch はマニューバ中の側の反転を防ぐために要るので外さない。代わりに
+    // 「止まったまま進まない」を打ち切り条件にし、いったん FollowLayer へ落として
+    // オフセットを 0 に戻してから、見送り期間の後にゼロから側を選び直させる。
+    const double ego_v_now = std::hypot(
+      ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+    if (ego_v_now >= kStallSpeedThreshold) {
+      stall_since_s_ = 0.0;
+    } else if (stall_since_s_ <= 0.0) {
+      stall_since_s_ = now_s;
+    }
+    const bool stalled = (maneuver_started_s_ > 0.0) && (stall_since_s_ > 0.0) &&
+                         (now_s - stall_since_s_ > kStallGiveupSec);
+    if (stalled) {
+      static rclcpp::Clock stall_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), stall_clock, 2000,
+                           "⏱️ 追い越しを打ち切り: %.1f秒 停止したまま進んでいない"
+                           "（側=%s のまま詰んでいる可能性）",
+                           now_s - stall_since_s_, side_sign_ >= 0.0 ? "左" : "右");
+    }
+    if (stalled ||
+        (maneuver_started_s_ > 0.0 && now_s - maneuver_started_s_ > kMaxOvertakeSec)) {
+      static rclcpp::Clock giveup_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), giveup_clock, 2000,
+                           "⏱️ 追い越しを打ち切り: %.0f秒かけて抜けていない（上限%.0f秒）",
+                           now_s - maneuver_started_s_, kMaxOvertakeSec);
+      maneuver_started_s_ = 0.0;
+      committed_maneuver_length_ = 0.0;
+      side_sign_ = 0.0;   // 次はゼロから側を選び直す
+      stall_since_s_ = 0.0;
+      // 【諦めた状態を保持する】これが無いと次の tick で即座に再着手し、
+      // 打ち切り→再着手→また打ち切り を繰り返して車を横に振り続ける。
+      giveup_until_s_ = now_s + kGiveupCooldownSec;
+      // 再挑戦は「より手前から緩やかに」。同じ横オフセットを長い距離で作れば
+      // 必要な横加速度が下がり、コリドーからはみ出しにくくなる。
+      retry_length_scale_ = std::min(retry_length_scale_ * 1.2, kMaxRetryLengthScale);
+      return BT::NodeStatus::FAILURE;   // FollowLayer（減速して相手のリアに追従）へ落とす
+    }
   }
 
   // 【毎tick コリドーで丸め直す・2026-07-31 実測で追加】

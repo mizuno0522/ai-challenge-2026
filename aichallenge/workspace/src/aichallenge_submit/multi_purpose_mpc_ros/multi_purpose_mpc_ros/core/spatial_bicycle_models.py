@@ -26,6 +26,11 @@ CAR_OUTLINE = '#B7950B'
 # Temporal State Vector #
 #########################
 
+# 空間領域の線形化の作用点として許す最小速度[m/s]。
+# b_3 が 1/v_ref^2 を含むため、これ未満では QP が病的に悪条件化する。
+MIN_LINEARIZATION_SPEED = 0.5
+
+
 class TemporalState:
     def __init__(self, x, y, psi):
         """
@@ -494,6 +499,17 @@ class BicycleModel(SpatialBicycleModel):
 
         b_1 = np.array([0, 0])
         b_2 = np.array([0, delta_s])
+
+        # 【1/v^2 の発散を防ぐ・2026-08-02 実測で追加】
+        # 下の分岐は v_ref が **ちょうど 0** のときしか守っていない。空間領域の
+        # 線形化は b_3 に 1/v_ref^2 を含むため、0 ではないが小さい v_ref で
+        # 病的に悪条件化する。実測(run 20260802-190840): 前走車が停止して
+        # bt_navigator が v=0 を指令 → 参照速度 0.0002m/s → 1/v^2 = 2.5e7 →
+        # QP の解が発散して **舵角 1,339,814 rad** を出力。ガードが前回値(≈0)を
+        # 維持するため車は動けず、相手も動かないので永久に抜け出せなかった。
+        # 線形化の作用点は指令速度と一致している必要はない。小さい値には床を張る。
+        if 0.0 < v_ref < MIN_LINEARIZATION_SPEED:
+            v_ref = MIN_LINEARIZATION_SPEED
 
         # Handle v_ref == 0 case
         if v_ref == 0:

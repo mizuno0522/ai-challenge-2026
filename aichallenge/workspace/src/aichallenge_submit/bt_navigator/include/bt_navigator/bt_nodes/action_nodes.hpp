@@ -20,6 +20,10 @@ public:
   static BT::PortsList providedPorts()
   {
     return {
+      BT::InputPort<double>("stop_slack_sec", 3.0,
+        "完全停止のまま動けない時間がこれを超えたら低速で押す(s)。0で無効"),
+      BT::InputPort<double>("creep_speed", 0.8,
+        "押していくときの速度(m/s)。接触しても軽い程度に抑える"),
       BT::InputPort<double>("hard_stop_gap", 2.0,
         "この車間(m)を割ったときだけ完全停止する。これより広ければ brake_gain に従って"
         "速度を絞るだけに留める。無条件に速度0にすると、a_max=1.0m/s^2の鈍い再加速と"
@@ -31,6 +35,11 @@ public:
   }
 
   BT::NodeStatus tick() override;
+
+ private:
+  // 完全停止のまま動けなくなった時刻[s]。0 は「動けている」。
+  // 一定時間を超えたら低速で押す（緊急停止のスラック）。
+  double frozen_since_s_ = 0.0;
 };
 
 
@@ -114,6 +123,24 @@ private:
   // 指令されていた。実測(run 20260730-213455)では コリドーが 1.48m しか許さない
   // 区間で -1.80m を指令し続け、壁まで1.00mまで寄って接触している。
   double committed_offset_magnitude_ = 0.0;
+  // 【追い越しを有界にする・2026-08-02】現在のマニューバを開始した時刻[s]。0 なら未着手。
+  // 実測では追い越しが169秒間途切れず続き、走行の63%を占めて車を横に振り続けていた。
+  double maneuver_started_s_ = 0.0;
+
+  // 【諦めた状態を保持する・2026-08-02 実測で追加】
+  // DrivingLayer は Fallback(OvertakeLayer, FollowLayer, ...) なので、追い越しが
+  // FAILURE を返せば自動的に FollowLayer（減速して相手のリアに追従）へ落ちる。
+  // しかし「諦めた」という状態がどこにも残らないため、次の tick で IsRivalAhead が
+  // まだ true → 新しいマニューバを開始し直す。実測(20260802-164904)では打ち切りが
+  // 8回発火し、そのたびに再着手して車を横に振り、ペナルティは 24〜39件だった。
+  // 打ち切ったら一定時間は着手しない。この間は FollowLayer が車間を保って追従する。
+  double giveup_until_s_ = 0.0;
+  // 再挑戦時は「より手前から緩やかに」避ける。諦めるたびに縦方向の長さを伸ばし、
+  // 同じ横オフセットをより長い距離をかけて作る（＝必要な横加速度が下がる）。
+  // 相手が変わるか追い越しに成功したら 1.0 に戻す。
+  double retry_length_scale_ = 1.0;
+  // 停止し始めた時刻[s]。0 は「止まっていない」。
+  double stall_since_s_ = 0.0;
 };
 
 
@@ -172,6 +199,10 @@ private:
   bool in_reverse_phase_ = true;
   double phase_elapsed_ = 0.0;
   int reverse_cycles_ = 0;
+  // このノードが最後に動いた時刻[s]。短時間で再発したかの判定に使う。
+  double last_active_s_ = 0.0;
+  // 脱出の型（0..4）。同じ場所で失敗するたびに切り替える。
+  int escape_pattern_ = 0;
   // 前進フェーズ開始時の自車位置。実際に進めたかで後退へ戻すかを決める。
   double forward_start_x_ = 0.0;
   double forward_start_y_ = 0.0;

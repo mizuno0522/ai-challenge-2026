@@ -1424,6 +1424,25 @@ namespace
 // マニューバ長の下限[m]。これより短いレーンチェンジは進行方向に対する角度が
 // 立ちすぎて実車の舵角上限に収まらない（offset 1.8m を 5m で寄せて約20度）。
 constexpr double kMinManeuverLength = 5.0;
+// これ以下の接近速度は「近づいていない」とみなす[m/s]。
+constexpr double kNotClosingSpeed = 0.2;
+// 【抜けない時間に応じた要求分離の緩和】
+// これ以下の速度で前走車の後ろに張り付いている時間を数える[m/s]。
+constexpr double kSlackSpeedThreshold = 3.0;
+// 緩め始めるまでの時間[s]と、緩める速さ[m/s]。
+constexpr double kSepSlackStartSec = 5.0;
+constexpr double kSepSlackRatePerSec = 0.05;
+// これ以上は緩めない[m]。車両幅1.45mに対し、これでも重なりは13cmに収まる。
+constexpr double kMinSepFloorM = 1.32;
+// 前走車が「いる」とみなす距離[m]。
+constexpr double kSlackRivalRangeM = 30.0;
+// 停止した相手を避けるときの幾何的な下限。これ以上は短くしない（舵角の上限で
+// 物理的に作れない横移動を「作れる」と判断してしまうため）。
+constexpr double kAbsMinManeuverLength = 2.5;
+// タイヤの最大舵角[rad]。config.yaml の delta_max_deg=32 と揃える。
+constexpr double kMaxTireAngleRad = 32.0 * M_PI / 180.0;
+// ホイールベース[m]。launch が全ノードへ渡している vehicle_info と同じ値。
+constexpr double kWheelBaseM = 1.087;
 
 // 車が横オフセットに追従しきるのに必要な時間[s]。実測の階段応答から。
 // マニューバ長 = 速度 * この時間 を下限にする。
@@ -1519,11 +1538,57 @@ void BtNavigatorNode::update_overtake_viability()
     // (比0.06)」の正体で、Q[e_psi] は無関係だった。
     const double l_response = ego_speed * kLateralResponseSec;
     const double l_need = std::max(l_accel, l_response);
-    const double l_eff = std::clamp(l_need, kMinManeuverLength, maneuver_length);
+    // 【停止した相手には幾何的な下限まで下げる・2026-08-02 実測で追加】
+    // kMinManeuverLength=5.0m は「横応答に要する時間」を距離へ換算した下限だが、
+    // 速度0では過大になる。実測(run 20260802-174446)では自車も相手も停止し、
+    //   着手見送り: [寄り切り距離不足] (gap=3.9m, need_room=6.5m, ego=0.0)
+    // となって**永久に着手できないデッドロック**に陥った。相手が止まっている以上
+    // 車間は自然には開かないので、この条件は二度と満たされない。
+    // 相手が止まっているなら、必要なのは「時間」ではなく「舵で作れる横移動の幾何」。
+    // 最小回転半径 R = wheel_base / tan(delta_max) = 1.087/tan(32°) = 1.74m。
+    // 半分ずつ振るS字で横に d 出すのに要る縦距離は 2*sqrt(R*d)
+    // （d=1.5m なら 3.2m）。3.9m の車間なら足りる。
+    // 動いている相手には従来どおりの下限を使う（速度があれば時間の下限が正しい）。
+    double min_len = kMinManeuverLength;
+    {
+      const double rival_speed_now = std::max(0.0, ego_speed - closing);
+      const double stopped_th = bb_double(blackboard_, "param_stopped_rival_speed", 1.5);
+      if (rival_speed_now <= stopped_th && ego_speed <= stopped_th) {
+        const double r_min = kWheelBaseM / std::tan(kMaxTireAngleRad);
+        const double l_geom = 2.0 * std::sqrt(std::max(1e-3, r_min * offset_d));
+        min_len = std::min(kMinManeuverLength, std::max(kAbsMinManeuverLength, l_geom));
+      }
+    }
+    double l_eff = std::clamp(l_need, min_len, std::max(min_len, maneuver_length));
+    // 【諦めたら次はより手前から緩やかに・2026-08-02】ExecuteOvertakeAction が
+    // 追い越しを打ち切るたびに倍率を上げる。同じ横オフセットをより長い距離で作れば
+    // 要求曲率 kappa = offset_d*pi^2/(2*L^2) が下がり、コリドーからはみ出しにくい。
+    // ⚠️ ここで掛けるのが要点。着手可否(need_room)の計算と実際に焼き込むマニューバは
+    // 同じ長さでなければならない（違うと「抜けると判断して着手したのに指令が
+    // 入らない長さ」になる）。アクション側で掛けるとこの不変条件が壊れる。
+    // 上限 maneuver_length では抑えない（緩やかにする方向なので伸ばしてよい）。
+    double retry_scale = 1.0;
+    blackboard_->get("overtake_retry_scale", retry_scale);
+    const double l_eff_unscaled = std::max(l_eff, min_len);
+    l_eff = l_eff_unscaled * std::max(1.0, retry_scale);
     blackboard_->set("maneuver_length_effective", l_eff);
 
-    const double closing_ratio = (ego_speed > 0.5)
-      ? std::clamp(closing / ego_speed, 0.0, 1.0) : 1.0;
+    // 【接近していないなら縦の余地は要らない・2026-08-02 実測で修正】
+    // need_room は「相手に追いつくまでに横へ寄り切れるか」を見る量なので、
+    // 接近速度が 0 なら本来ゼロでよい。しかし従来は自車が遅いときに
+    // closing_ratio を **1.0（最悪値）** に倒しており、相手も自分も止まっている
+    // 場面で最大の縦距離を要求していた。実測(run 20260802-190840):
+    //   gap=4.98m に対し need_room=5.00m → **2cm 差で着手を拒否**
+    // し、相手が止まっている以上その 2cm は永久に埋まらない。
+    // 自車が遅くても、相手に近づいていないなら寄り切る時間は無限にある。
+    double closing_ratio;
+    if (closing <= kNotClosingSpeed) {
+      closing_ratio = 0.0;                       // 近づいていない
+    } else if (ego_speed > 0.5) {
+      closing_ratio = std::clamp(closing / ego_speed, 0.0, 1.0);
+    } else {
+      closing_ratio = 1.0;                       // 遅いのに詰めている＝最悪を仮定
+    }
     const double need_room = l_eff * closing_ratio + need_sep;
 
     // (4) 断念しても追突せずに済むか。bt_navigator は MPC の減速度を知らないので
@@ -1569,7 +1634,55 @@ void BtNavigatorNode::update_overtake_viability()
       stop_dist += closing_for_abort * closing_for_abort / (2.0 * overtake_abort_decel_);
     }
 
-    viable = (sep >= need_sep) && (gap >= need_room) && (gap >= stop_dist);
+    // 【抜けない時間が続いたら要求を緩める・2026-08-02】
+    // need_sep(=min_overtake_clearance 1.45m) は車両幅と同値で、2台がちょうど
+    // 触れる距離。実測では「車間92mと余裕十分なのに分離 1.32m で 13cm 足りない」
+    // という見送りが繰り返し起き、その間ずっと前走車の後ろで低速に張り付く。
+    // 損失の大きさが釣り合っていない:
+    //   接触(crash)ペナルティ  … 実測 10.2秒/件
+    //   抜けずに張り付く       … 1周あたり 40〜50秒
+    // 硬い制約ではなく「高い代償を払えば破れる制約」にする。低速のまま抜けない
+    // 時間が延びるほど要求を下げ、kMinSepFloorM で頭打ちにする。
+    // ⚠️ 速度が出ている間は緩めない（高速の接触は代償が桁違いに大きい）。
+    const double now_s_v = this->now().seconds();
+    // 前走車が視界にいて、かつ低速のまま張り付いている時間を数える。
+    if (ego_speed < kSlackSpeedThreshold && gap < kSlackRivalRangeM) {
+      if (slack_since_s_ <= 0.0) { slack_since_s_ = now_s_v; }
+    } else {
+      slack_since_s_ = 0.0;
+    }
+    double sep_relief = 0.0;
+    if (slack_since_s_ > 0.0) {
+      const double held = now_s_v - slack_since_s_;
+      if (held > kSepSlackStartSec) {
+        sep_relief = std::min((held - kSepSlackStartSec) * kSepSlackRatePerSec,
+                              std::max(0.0, need_sep - kMinSepFloorM));
+        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+          "🪫 %.1f秒抜けられないので要求分離を緩める: %.2fm → %.2fm",
+          held, need_sep, need_sep - sep_relief);
+      }
+    }
+    const double need_sep_eff = need_sep - sep_relief;
+
+    viable = (sep >= need_sep_eff) && (gap >= need_room) && (gap >= stop_dist);
+
+    // 【倍率が着手そのものを止めているなら戻す・2026-08-02 実測で追加】
+    // 「諦めるたびに手前から緩やかに」(retry_scale) は、諦めが続くと上限に張り付き、
+    // need_room を膨らませて **二度と着手できなく**する自己破壊的な仕組みだった。
+    // 実測(run 20260802-194014): 見送り61回のうち58回が上限2.25倍、
+    // 見送り理由の内訳は「寄り切り距離不足」101回で gap 中央6.9m に対し
+    // need_room 中央9.4m。不足2.5m はほぼ倍率ぶんの水増しだった。
+    // 倍率が無ければ着手できたのなら、その倍率は害でしかないので戻す。
+    if (!viable && retry_scale > 1.0 && (sep >= need_sep) && (gap >= stop_dist)) {
+      const double need_room_unscaled = l_eff_unscaled * closing_ratio + need_sep;
+      if (gap >= need_room_unscaled) {
+        blackboard_->set("overtake_retry_reset", true);
+        RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+          "↩️ 緩やかさの倍率(%.2f)が着手を止めているため戻す "
+          "(gap=%.1fm, 必要 %.1fm→%.1fm)",
+          retry_scale, gap, need_room, need_room_unscaled);
+      }
+    }
 
     // 【なぜ着手しないのかを記録する・2026-08-01】実測(run 20260731-211814)では
     // 前方ライバルの捕捉268回に対し着手はわずか12回(4.5%)だった。3条件のどれが
@@ -1772,6 +1885,12 @@ void BtNavigatorNode::on_timer()
       d1, d0, L, travelled, ego_lat, (std::abs(d1) > 1e-3 ? ego_lat / d1 : 0.0));
     return;
   }
+
+  // 【現在時刻を配る】アクションノードが「自分が連続して tick されている時間」を
+  // 測れるようにする。追い越しの打ち切り（kMaxOvertakeSec）に使う。
+  // ⚠️2026-08-02: P1 の差し戻しでこの行ごと消え、タイマーが常に0を読むため
+  // 打ち切りが一度も発火しなかった。機能とその土台は同じコミットで扱うこと。
+  blackboard_->set("now_sec", this->now().seconds());
 
   // Behavior Tree を1ステップ実行
   BT::NodeStatus status = tree_.tickExactlyOnce();

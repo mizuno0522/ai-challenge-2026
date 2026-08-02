@@ -36,9 +36,31 @@ x-autoware-base: &autoware-base
     - USE_STUCK_RECOVERY=${USE_STUCK_RECOVERY:-false}
     # 清走=MPC / 追い越し中=PP のハイブリッド
     - HYBRID_PP=${HYBRID_PP:-false}
-    # Pure Pursuit の調整軸（実質この2つが全て）
+    # Pure Pursuit の注視距離（速度依存の傾きと下限）
     - PP_LOOKAHEAD_GAIN=${PP_LOOKAHEAD_GAIN:-0.5}
     - PP_LOOKAHEAD_MIN=${PP_LOOKAHEAD_MIN:-3.5}
+    # PP v2（2026-08-02）。すべて 0 を渡せば従来の挙動に戻るので A/B できる。
+    # 速度依存だけの注視距離は 9.6m/s で 8.3m になり最小半径 4.46m には長すぎる。
+    - PP_LOOKAHEAD_MAX=${PP_LOOKAHEAD_MAX:-6.0}
+    - PP_LOOKAHEAD_CURV_GAIN=${PP_LOOKAHEAD_CURV_GAIN:-1.0}
+    # Stanley の横偏差項。1.5 まで単調改善、2.5 で発散（崖）。
+    - PP_CTE_GAIN=${PP_CTE_GAIN:-1.0}
+    - PP_CTE_SOFT=${PP_CTE_SOFT:-1.0}
+    # 低速時はコース復帰を優先して注視距離を下限まで詰める
+    - PP_LOW_SPEED=${PP_LOW_SPEED:-2.0}
+    # 横加速度で速度を抑える。参照線の要求は最大ちょうど 18.00 なので、
+    # 追い越しで横シフトして曲率が上がった経路でだけ効く。
+    - PP_LATERAL_ACCEL_LIMIT=${PP_LATERAL_ACCEL_LIMIT:-18.0}
+    # 舵角と舵角レートの上限。MPC の delta_max_deg=32 / steer_rate_max=0.7 と同じ。
+    - PP_MAX_STEER=${PP_MAX_STEER:-0.559}
+    - PP_STEER_RATE=${PP_STEER_RATE:-0.7}
+    # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
+    - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
+    - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
+    - MPC_OT_MARGIN_SCALE=${MPC_OT_MARGIN_SCALE:-0.7}
+    - MPC_OT_Q_SCALE=${MPC_OT_Q_SCALE:-2.0}
+    - MPC_OT_V2X_SCALE=${MPC_OT_V2X_SCALE:-0.8}
+    - MPC_OT_VMAX_SCALE=${MPC_OT_VMAX_SCALE:-1.0}
     # 相手役(d2)を単純な定速追従にするときの速度上限[m/s]
     - PP_HARD_SPEED_LIMIT=${PP_HARD_SPEED_LIMIT:-9.6}
   volumes:
