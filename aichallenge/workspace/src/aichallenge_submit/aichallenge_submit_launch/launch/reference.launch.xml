@@ -232,14 +232,14 @@
              line clamps against the wrong geometry. corridor_opt.csv goes with
              traj_mincurv_opt; corridor.csv goes with the original traj_mincurv. -->
         <param name="corridor_csv"
-      <!-- 【collision_guard・2026-08-03】前方車までの距離に比例した速度上限。
-           0 で無効（既定）。連勝中の提出構成を変えないため明示的に有効化する。
-           勝っているチーム(autoware(19).log)の collision_guard_node と同じ考え方で、
-           実測では 上限 ≒ 距離 × 0.865。減速の仕組みが層ごとに散らばっている問題
-           （緊急停止/車間追従/追い越し/脱出）に対し、最終段の一律の絞りで抜けを塞ぐ。 -->
-      <param name="collision_guard_gain" value="$(env CG_GAIN 0.0)"/>
-      <param name="collision_guard_min_speed" value="$(env CG_MIN 1.0)"/>
                value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/corridor_opt2.csv"/>
+        <!-- 【collision_guard・2026-08-03】前方車までの距離に比例した速度上限。
+             0 で無効（既定）。連勝中の提出構成を変えないため明示的に有効化する。
+             勝っているチームの collision_guard_node と同じ考え方で、実測では
+             上限 ≒ 距離 x 0.865。減速の仕組みが層ごとに散らばっている問題
+             （緊急停止/車間追従/追い越し/脱出）に対し、最終段の一律の絞りで塞ぐ。 -->
+        <param name="collision_guard_gain" value="$(env CG_GAIN 0.0)"/>
+        <param name="collision_guard_min_speed" value="$(env CG_MIN 1.0)"/>
         <!-- Occupancy grid, used to measure the room actually left of/right of the car
              from its own pose. corridor_csv is measured from the reference line, and the
              car sits 2-3 m off that line in corners, so the CSV alone lets the offset add
