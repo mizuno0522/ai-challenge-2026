@@ -50,6 +50,16 @@ class MPPIConfig:
     sigma_vcmd: float = 1.5     # [m/s]
     steer_knots: int = 8        # 操舵列を少数ノットの線形補間で表現（高周波を探索から排除）
     smooth_window: int = 5      # Savitzky-Golay 相当の時間方向平滑（0/1/2 で無効）
+    # 【LP-MPPI・2026-08-02】サンプリングしたノイズを**ロールアウト前に**低域通過させる
+    # (arXiv:2503.11717)。ノット方式(steer_knots)も高周波を排除するが、論文は
+    # 「間接的で粗い周波数制御」と評価しており、通過帯域内まで歪める。LP は帯域内を
+    # 一様にサンプリングしたまま高周波だけ落とすので探索効率が落ちない。
+    # また「重み付けの**後**に平滑化する」方式(smooth_window)は先行研究で性能が
+    # 悪化したと明記されている＝順序が本質。F1TENTH で 30秒あたり 0.115秒短縮、
+    # ジッタ大幅減、計算増は +2.4% と報告。
+    # 0 で無効。ノイズ列の実効サンプリング周波数は 1/rollout_dt（既定 12.5Hz）。
+    lp_cutoff_hz: float = 0.0
+    lp_order: int = 2
 
     # --- 車両 ---
     length: float = 1.087
@@ -169,12 +179,28 @@ class MPPI:
         else:
             self._lift = None
 
+        # LP-MPPI のフィルタ。ノイズ列の実効サンプリング周波数は 1/rollout_dt。
+        self._sos = None
+        if cfg.lp_cutoff_hz and cfg.lp_cutoff_hz > 0.0:
+            from scipy.signal import butter
+            fs = 1.0 / max(cfg.rollout_dt, 1e-6)
+            wn = min(0.99, 2.0 * cfg.lp_cutoff_hz / fs)   # ナイキストで正規化
+            self._sos = butter(cfg.lp_order, wn, btype="low", output="sos")
+
         # コーナー目標速度（参照曲率から）。毎tick計算しても良いが静的なので焼いておく。
         self.v_target_ref = np.clip(
             np.sqrt(cfg.ay_max / np.maximum(np.abs(ref.kappa), 1e-4)),
             cfg.v_min_corner, cfg.v_max)
 
     # ------------------------------------------------------------------
+    def _lowpass(self, eps: np.ndarray) -> np.ndarray:
+        """ノイズ列を時間方向に低域通過させる（LP-MPPI）。フィルタは起動時に1回作る。"""
+        if self._sos is None:
+            return eps
+        from scipy.signal import sosfiltfilt
+        # 零位相にするため双方向にかける（片方向だと遅れがそのまま探索の偏りになる）
+        return sosfiltfilt(self._sos, eps, axis=-1)
+
     def _sample(self) -> np.ndarray:
         """[K, N, 2] の制御サンプルを作る。操舵はノット空間で引いてから展開する。"""
         cfg = self.cfg
@@ -185,6 +211,10 @@ class MPPI:
         else:
             d_steer = self._rng.normal(0.0, cfg.sigma_steer, size=(K, N))
         d_v = self._rng.normal(0.0, cfg.sigma_vcmd, size=(K, N))
+        # ロールアウト前にフィルタする。ここが LP-MPPI の要点で、
+        # 平滑化を後段(smooth_window)に置くのとは別物。
+        d_steer = self._lowpass(d_steer)
+        d_v = self._lowpass(d_v)
         u = np.empty((K, N, 2))
         u[:, :, 0] = np.clip(self.u_nom[None, :, 0] + d_steer, -cfg.delta_max, cfg.delta_max)
         u[:, :, 1] = np.clip(self.u_nom[None, :, 1] + d_v, 0.0, cfg.v_max)

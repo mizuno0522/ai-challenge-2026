@@ -231,7 +231,11 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
     // use_planned_pass を実行時に切り替えて A/B を対で測ろうとして、
     // `ros2 param get` は True を返すのに挙動が変わらない、という形で踏んだ。
     if (p.get_type() == rclcpp::ParameterType::PARAMETER_BOOL) {
-      if (p.get_name() == "use_planned_pass") {
+      if (p.get_name() == "legacy_before_0801") {
+        legacy_before_0801_ = p.as_bool();
+        RCLCPP_WARN(this->get_logger(), "legacy_before_0801 -> %s",
+                    legacy_before_0801_ ? "true（2026-08-01の変更を無効化）" : "false");
+      } else if (p.get_name() == "use_planned_pass") {
         use_planned_pass_ = p.as_bool();
         blackboard_->set("use_planned_pass", use_planned_pass_);
         RCLCPP_INFO(this->get_logger(), "use_planned_pass -> %s",
@@ -453,6 +457,13 @@ void BtNavigatorNode::init_behavior_tree()
   // 横へずらして publish する。「MPCはずらした軌道に追従できるのか」だけを見るための
   // デバッグ経路（レース走行では必ず0）。詳細は on_timer の使用箇所を参照。
   debug_force_offset_ = this->declare_parameter<double>("debug_force_offset", 0.0);
+  // 【2026-08-01 の変更を一括で無効化する・2026-08-02 追加】
+  // スタート窓 / 封鎖の横位置チェック / 着手条件の相対速度基準 の3つを同時に切る。
+  // これらは steer_rate_max 0.90 と**同じ壊れた測定方法**（基準を一度測って固定し、
+  // 候補を別の時間帯に測る）で採用しており、その方法は 2026-08-02 の交互A/Bで
+  // 逆の結論を出した実績がある。同一ビルドで交互に測り直すために用意する。
+  // corridor_hold は元から実行時パラメータなので、そちらは別途 15.0 に戻して測る。
+  legacy_before_0801_ = this->declare_parameter<bool>("legacy_before_0801", false);
   debug_lattice_offset_ = this->declare_parameter<double>("debug_lattice_offset", 0.0);
   debug_lattice_length_ = this->declare_parameter<double>("debug_lattice_length", 25.0);
   // 【A/B用の実行時スイッチ・2026-08-01】記録したライバルのプロファイルから
@@ -640,7 +651,7 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
       }
     }
     last_x_ = x; last_y_ = y; has_last_xy_ = true;
-    blackboard_->set("in_start_window", !start_window_done_);
+    blackboard_->set("in_start_window", !start_window_done_ && !legacy_before_0801_);
   }
   // 【符号付きの前後方向速度】IsStuck の解除判定専用。ego_speed は hypot で絶対値に
   // なっているため、後退中も「速く動いている」と評価されてしまう。実測ではこれが原因で、
@@ -928,7 +939,8 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 4.0m 前で、弧長差 3.0m のため「2台が密集」と誤判定。レース開始から15秒間
     // 封鎖が立ち続け、緊急停止で加速できず 60秒で 46m 離された（最終差36m）。
     // 自分の進路に重なっていない車は、そもそも進路を塞いでいない。
-    if (s_rel > 0.0 && std::abs(ego_lateral - lateral) <= lateral_clear_margin) {
+    if (legacy_before_0801_ ||
+        (s_rel > 0.0 && std::abs(ego_lateral - lateral) <= lateral_clear_margin)) {
       forward_s_list.push_back(gap);
     }
   }
@@ -1535,6 +1547,14 @@ void BtNavigatorNode::update_overtake_viability()
     // 要求すると、車間追従の目標 9.0m まで詰めた時点で永久に着手できない。
     // 停止車には車体長ぶんの下限だけを課す（避ける余地の検証は上の2条件が担う）。
     constexpr double kAbortMinGapM = 2.5;
+    if (legacy_before_0801_) {
+      // 旧式: ego_speed^2/(2a) ＝「静止物の手前で止まり切る距離」を要求する
+      const double legacy_stop = (overtake_abort_decel_ > 0.1)
+        ? ego_speed * ego_speed / (2.0 * overtake_abort_decel_) : 0.0;
+      viable = (sep >= need_sep) && (gap >= need_room) && (gap >= legacy_stop);
+      blackboard_->set("overtake_viable", viable);
+      return;
+    }
     double rival_speed_est = std::max(0.0, ego_speed - closing);
     double stopped_rival_speed = bb_double(blackboard_, "param_stopped_rival_speed", 1.5);
     double stop_dist = kAbortMinGapM;

@@ -36,6 +36,11 @@ x-autoware-base: &autoware-base
     - USE_STUCK_RECOVERY=${USE_STUCK_RECOVERY:-false}
     # 清走=MPC / 追い越し中=PP のハイブリッド
     - HYBRID_PP=${HYBRID_PP:-false}
+    # Pure Pursuit の調整軸（実質この2つが全て）
+    - PP_LOOKAHEAD_GAIN=${PP_LOOKAHEAD_GAIN:-0.5}
+    - PP_LOOKAHEAD_MIN=${PP_LOOKAHEAD_MIN:-3.5}
+    # 相手役(d2)を単純な定速追従にするときの速度上限[m/s]
+    - PP_HARD_SPEED_LIMIT=${PP_HARD_SPEED_LIMIT:-9.6}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
     - ./aichallenge:/aichallenge

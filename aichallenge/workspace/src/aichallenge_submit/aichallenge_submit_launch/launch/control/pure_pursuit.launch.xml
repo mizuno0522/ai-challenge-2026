@@ -14,6 +14,8 @@
          だった（測位は 22,823件出ていて生きている＝指令が実行されていない）。 -->
     <param name="use_sim_time" value="$(var use_sim_time)"/>
     <param name="use_external_target_vel" value="false"/>
+    <!-- 相手役を一定速度で走らせるときに使う（既定は 9.6m/s=34.6km/h） -->
+    <param name="hard_speed_limit" value="$(env PP_HARD_SPEED_LIMIT 9.6)"/>
     <param name="external_target_vel" value="10.0"/>
     <!-- 【環境変数で振れるようにする・2026-08-01】PP のパラメータは const メンバとして
          一度だけ読まれるので ros2 param set では変わらない。掃くには起動時に渡すしかない。
