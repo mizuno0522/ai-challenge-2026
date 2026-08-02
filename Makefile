@@ -133,10 +133,17 @@ overtake-ab: simulator
 	@# 封鎖判定をしており、**ばらつきの源が相手側にも同じだけあった**。実測では
 	@# 同じ設定・同じ腕でペナルティが 3/3/9 と 7/10/10 の間で動き（1時間半の差）、
 	@# 追いかけている効果量より測定ノイズのほうが大きい状態だった。
+	@# ⚠️HYBRID_PP / USE_STUCK_RECOVERY / USE_MPPI も明示的に false にすること。
+	@# これらは両コンテナに渡る環境変数で、reference.launch.xml の条件が
+	@#   pure_pursuit群: control_method==pure_pursuit **または** hybrid_pp==true
+	@# となっているため、HYBRID_PP=true のままだと CONTROL_METHOD に関わらず
+	@# d2 でも MPC と PP の両方が起動し、**相手も同じハイブリッドで走る**。
+	@# 実測（run 20260802-155402）では d2 が平均2.12m/s・1.54周しか走れておらず、
+	@# こちらが105秒つっかえていたのはその相手を追っていたため。
 	@# RIVAL_SIMPLE=true で d2 を「一定速度でラインをなぞるだけの Pure Pursuit」に
 	@# する（bt_navigator も MPC も積まない）。再現性が上がるぶん、相手の追い越しは
 	@# 起きなくなるので、レース性を見たいときは false に戻すこと。
-	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=raw 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz docker compose -p $$p up -d autoware; 	  fi; 	done
+	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=raw HYBRID_PP=false USE_STUCK_RECOVERY=false USE_MPPI=false 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz docker compose -p $$p up -d autoware; 	  fi; 	done
 	@echo "waiting for d2's controller to come up..."
 	@# 【必ずタイムアウトさせる・2026-08-01】ここは d2 の追従器にライバル速度を設定する
 	@# 手順だが、until ループに上限が無かった。CONTROL_METHOD=pure_pursuit にすると

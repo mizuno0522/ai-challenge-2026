@@ -36,6 +36,7 @@ from std_msgs.msg import Bool, String
 from autoware_auto_control_msgs.msg import AckermannControlCommand
 from autoware_auto_planning_msgs.msg import Trajectory
 from autoware_auto_vehicle_msgs.msg import GearCommand
+from v2x_msgs.msg import V2XVehiclePositionArray
 from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
 
 
@@ -69,6 +70,18 @@ class StuckRecovery(Node):
         self._arm_speed = self.declare_parameter("arm_speed", 2.0).value
         self._armed = False
         self._race_started = False
+        # 【前の車に詰まっているだけなら復帰しない・2026-08-02 実測で追加】
+        # 検知条件「指令速度が高いのに車速がほぼ0」は、壁に楔状に嵌まった状態と
+        # **前の車に塞がれて並んでいる状態**を区別できない。後者で後退しても
+        # 相手はそこに居続けるので無意味で、順位も失う。
+        # 実測(run 20260802-160334)では復帰9回のうち3回が s=32m・横-0.12m、
+        # つまり参照線のど真ん中＝壁ではなく前走車に詰まっていた。
+        # 元の bt_navigator の IsStuck は前方車の文脈を持っていたが、独立ノードへ
+        # 移すときに落としていた（移植漏れの4件目）。
+        self._block_ahead_m = self.declare_parameter("block_ahead_m", 6.0).value
+        self._block_lat_m = self.declare_parameter("block_lat_m", 1.6).value
+        self._rivals = []
+        self._ego_vehicle_id_v2x = self.declare_parameter("ego_vehicle_id", "").value
 
         # --- 切り返し ---
         # 【後退は距離でしか短くできない・実測】AWSIM は後退速度を 1.39m/s で頭打ちに
@@ -152,6 +165,8 @@ class StuckRecovery(Node):
         # 行わない。スタート地点では追従器が即座に 9.6m/s を指令する一方で車はまだ
         # 止まっており、「動きたいのに動けない」がそのまま成立してしまうため。
         self.create_subscription(String, "/awsim/state", self._on_awsim_state, 1)
+        self.create_subscription(
+            V2XVehiclePositionArray, "/v2x/vehicle_positions", self._on_v2x, 1)
 
         self._pub_cmd = self.create_publisher(
             AckermannControlCommand, "/control/recovery/control_cmd", 1)
@@ -196,6 +211,33 @@ class StuckRecovery(Node):
     def _on_enable(self, msg):
         self._enabled = bool(msg.data)
 
+    def _on_v2x(self, msg):
+        ego = None if self._odom is None else self._odom.pose.pose.position
+        out = []
+        for v in msg.vehicles:
+            x, y = float(v.position.x), float(v.position.y)
+            if self._ego_vehicle_id_v2x and v.vehicle_id == self._ego_vehicle_id_v2x:
+                continue
+            if (not self._ego_vehicle_id_v2x and ego is not None
+                    and math.hypot(x - ego.x, y - ego.y) < 0.5):
+                continue
+            out.append((x, y))
+        self._rivals = out
+
+    def _blocked_by_rival(self, pose) -> bool:
+        """前方の同一レーンに車が居るか。居るなら「詰まっている」ので後退しない。"""
+        if not self._rivals:
+            return False
+        yaw = _yaw(pose.orientation)
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        for rx, ry in self._rivals:
+            dx, dy = rx - pose.position.x, ry - pose.position.y
+            lon = c * dx + s_ * dy
+            lat = -s_ * dx + c * dy
+            if 0.0 < lon <= self._block_ahead_m and abs(lat) <= self._block_lat_m:
+                return True
+        return False
+
     def _on_awsim_state(self, msg):
         """レースが始まったか。Grounded/Ready の間は検知しない。
 
@@ -203,8 +245,16 @@ class StuckRecovery(Node):
         終了を "Finish" で判定している。ここでは「まだ走っていない」状態を列挙して
         除外する（未知の状態名が来たら走っているものとして扱う＝復帰を止めない側）。
         """
+        # 【許可制にする・2026-08-02 実測で反転させた】当初は「未知の状態は走っている
+        # ものとして扱う」拒否リスト方式にしたが、**Spawned が漏れて**いて、車が
+        # 生成された直後（レース開始のずっと前）に武装してしまった。結果、指令速度
+        # 9.6m/s・車速0 の待機状態が「スタック」と判定され、**最初の40秒が復帰に
+        # 食われた**（12秒の上限で打ち切られては再発火、を3回）。
+        # 未知の状態で誤って武装するより、武装が遅れるほうが害が小さい。
+        # 速度による武装(arm_speed)が保険として残っているので、状態名が分からなくても
+        # 実際に走り出せば必ず武装する。
         st = str(msg.data).strip()
-        if st and st not in ("Grounded", "Ready", "Initializing", "Waiting"):
+        if st in ("Start", "Running", "Race", "Started"):
             if not self._race_started:
                 self.get_logger().info(f"レース開始を検知（/awsim/state = {st}）")
             self._race_started = True
@@ -262,6 +312,13 @@ class StuckRecovery(Node):
             if self._cooldown_until is not None and now < self._cooldown_until:
                 return
             if self._detect(now, v):
+                if self._blocked_by_rival(pose):
+                    # 詰まっているだけ。後退しても相手はそこに居る。
+                    self._slow_since = None
+                    self.get_logger().info(
+                        "前方に車が居るため復帰しない（詰まりであってスタックではない）",
+                        throttle_duration_sec=3.0)
+                    return
                 self._start(now, pose)
             return
 
