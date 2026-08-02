@@ -30,8 +30,25 @@
        at the same 1.79 m wall clearance as the old line and a LOWER peak steering rate
        (p99 0.60 vs 0.44 rad/s, against the 0.70 steer_rate_max). Revert by dropping the
        '_opt' from both this file and config.yaml; they must always be the same line. -->
+  <!-- 【ゴースト相手・2026-08-02】GHOST_RACELINE にファイル名を渡すと、その走行ラインを
+       追わせる。クラウド実走ログから抽出した対戦相手の走り（aichallenge/utils/
+       extract_ghost.py）を相手役(d2)に再生させ、「遅い車に詰まって抜けない」という
+       本番の状況をローカルで再現するために使う。
+       ローカルの相手は自分と同じスタックなので、こちらが抜く前に自滅してしまい、
+       追い越しの検証にならなかった（2026-08-02 に測定を6回やり直す原因になった）。 -->
+  <!-- ⚠️ $(eval ...) の中に $(env ...) を入れないこと。XML の構文エラーになり
+       launch 全体が起動しない（2026-08-02 実測: d1/d2 とも一度も走らなかった）。
+       トラック分岐を let で先に解決し、env はその既定値として外側で使う。 -->
+  <let name="track_raceline_file"
+       value="$(eval &quot;'traj_mincurv_opt2_final_ver3.csv' if '$(var track)' == 'citycircuit' else '$(var track)/raceline_awsim_30km_from_garage.csv'&quot;)"/>
+  <!-- ⚠️ docker-compose の ${GHOST_RACELINE:-} は変数を **空で必ずセット** するので、
+       $(env NAME default) は既定値に落ちない。空文字だと軌道生成が
+       「Failed to load new CSV file: .../data/」で死に、自車が一度も動かなかった
+       （2026-08-02 実測）。空なら既定を使う、を明示的に書く。
+       $(var ...) は eval の中に入れてよい（$(env ...) を入れると構文エラーになる）。 -->
+  <let name="ghost_raceline_env" value="$(env GHOST_RACELINE)"/>
   <arg name="base_raceline_file"
-       default="$(eval &quot;'traj_mincurv_opt2_final_ver3.csv' if '$(var track)' == 'citycircuit' else '$(var track)/raceline_awsim_30km_from_garage.csv'&quot;)"/>
+       default="$(eval &quot;'$(var ghost_raceline_env)' or '$(var track_raceline_file)'&quot;)"/>
   <!-- Map -->
   <arg name="lanelet2_map_file" default="$(var track_subdir)lanelet2_map.osm" description="lanelet2 map file name"/>
   <arg name="pointcloud_map_file" default="pointcloud_map.pcd" description="pointcloud map file name"/>

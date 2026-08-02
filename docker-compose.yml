@@ -54,6 +54,8 @@ x-autoware-base: &autoware-base
     # 舵角と舵角レートの上限。MPC の delta_max_deg=32 / steer_rate_max=0.7 と同じ。
     - PP_MAX_STEER=${PP_MAX_STEER:-0.559}
     - PP_STEER_RATE=${PP_STEER_RATE:-0.7}
+    # ゴースト相手: クラウド実走から抽出した対戦相手の走行ラインを追わせる
+    - GHOST_RACELINE=${GHOST_RACELINE:-}
     # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
     - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
