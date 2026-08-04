@@ -528,8 +528,17 @@ void BtNavigatorNode::init_behavior_tree()
   // 自車を除外しておらず、自車自身との車間0mで常に不許可になっていた）。
   boost_clearance_m_ = this->declare_parameter<double>("boost_clearance_m", 15.0);
   // スタート窓の前方クリアランス免除を、グリッド何番手まで認めるか。
-  // 3 にすると従来どおり（＝常に免除）、0 にすると発進ブーストを一切撃たない。
-  start_boost_max_grid_ = this->declare_parameter<int>("start_boost_max_grid", 2);
+  // 3 で従来どおり（＝常に免除）、0 で発進ブーストを一切撃たない。
+  //
+  // 【既定を 2 から 3 に戻した・2026-08-05 実レースで退行を確認】
+  // 「P3 は前も横も塞がっているので発進ブーストは無意味」という理屈で 2 にしたが、
+  // **直近の実レースは2本とも P3 スタートだった**（race26/27 のログに
+  // 「グリッド位置 P3（前方に2台）」）。結果、旧方針で2回撃てていたブーストが
+  // race27 では **0回** になった。撃てる状況自体は 196 tick あった。
+  // さらにグリッド位置の確定が 19.9秒 と遅く、発進の機会をその間に逃していた。
+  // 無駄撃ちを1回減らすつもりが全部撃たなくなったので、この判定は既定で無効にする。
+  // 窓(s=26-63 / 132-167)と速度(<=6.5m/s)による選別だけを残す。
+  start_boost_max_grid_ = this->declare_parameter<int>("start_boost_max_grid", 3);
   blackboard_->set("param_time_to_collision", time_to_collision);
   blackboard_->set("param_target_distance", target_distance);
   blackboard_->set("param_offset_d", offset_d);
@@ -556,6 +565,12 @@ void BtNavigatorNode::init_behavior_tree()
   // 脱出の前進フェーズを「繋ぎ経路への追従」にするか。0 で従来の2項式（既定＝挙動不変）。
   blackboard_->set("param_escape_use_return_path",
                    this->declare_parameter<double>("escape_use_return_path", 0.0));
+  // 一度出した追い越しオフセットを引き戻さないための下限。ピークのこの割合を保持する。
+  // 0 で無効（既定）。根拠は action_nodes.cpp の「一度出したら引き戻さない」コメント。
+  blackboard_->set("param_overtake_commit_hold",
+                   this->declare_parameter<double>("overtake_commit_hold", 0.0));
+  blackboard_->set("param_overtake_commit_min",
+                   this->declare_parameter<double>("overtake_commit_min", 1.0));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);

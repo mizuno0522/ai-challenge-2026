@@ -28,6 +28,11 @@ x-autoware-base: &autoware-base
     - USE_MPPI=${USE_MPPI:-false}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
+    # 検証ハーネス用のセッション長[s]。既定600＝本番と同じ。blockade_sweep は
+    # 1試行あたり最大160秒かかるので、3試行を1本に収めるには 1200 が要る
+    # （実測: 600 のままだと2試行目の途中でセッションが終わり、居ないノードへ
+    #  パラメータを投げ続けることになる）。
+    - RACE_TIMEOUT=${RACE_TIMEOUT:-600}
     # 追従器の切替（mpc / pure_pursuit ...）。未設定なら mpc
     - CONTROL_METHOD=${CONTROL_METHOD:-mpc}
     # Pure Pursuit が追う経路: planned(bt_navigator出力) / raw(素のレースライン)
@@ -64,6 +69,11 @@ x-autoware-base: &autoware-base
     - MPC_SLACK_ERR_GAIN=${MPC_SLACK_ERR_GAIN:-2.0}
     - MPC_SLACK_EXTRA=${MPC_SLACK_EXTRA:-0.6}
     - MPC_SLACK_MAX=${MPC_SLACK_MAX:-0.6}
+    # bt_navigator が走行中に決めるスラックの重み（相手の読めなさ ÷ この先のコース幅）。
+    # 0 で無効（既定＝publish しない）。MPC_SLACK_W が静的な基準、こちらが動的な上書き。
+    - SLACK_W=${SLACK_W:-0.0}
+    - SLACK_UNPRED=${SLACK_UNPRED:-2.0}
+    - SLACK_ROOM=${SLACK_ROOM:-0.3}
     # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
     - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}

@@ -1658,9 +1658,35 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     // corridor_ub/lb は「この先 maneuver+hold ぶんの区間で維持できる幅」として
     // publish されているので、現在値だけで頭打ちにすれば
     // 「出た先が壁」は防ぎつつ、広い所では出せる量まで戻せる。
+    // 【一度出したら引き戻さない・2026-08-05 実測で追加】
+    // 着手判定は毎tick走り続けるので、横へ出ている最中に「分離不足」「寄り切り距離
+    // 不足」が立つとオフセット目標がその場で縮み、車は相手の後ろへ戻って減速する。
+    // 実測（race27）では追い越し中の急減速5回すべてで、直前0.1〜1.2秒以内に
+    // 「着手見送り」が出てオフセットが 1.80m → 0.51m へ引き戻されていた
+    // （速度 4.01 → 1.57m/s）。同じ形が race24 で17回、race26 で20回、race27 で15回。
+    // 特に「寄り切り距離不足」は近づくほど不成立になるので、**接近するほど引き返す**。
+    //
+    // そこで、一度 overtake_commit_min 以上出せたら、そのピークの hold 割合を
+    // **下限** として保持する。⚠️ 上限側（live_allowed）は従来どおり効かせるので、
+    // 壁やコリドーの外へ出ることはない。
+    // ⚠️ 2026-07-31 に「着手時の値で **上限** を固定」して失敗した記録があるが
+    // （狭い所で着手した0.51mが最後まで上限になり追い越しが1回も成立しなかった）、
+    // これは下限なので別物。overtake_commit_hold <= 0 で無効（既定）。
+    const double hold = get_bb_double(config().blackboard, "param_overtake_commit_hold", 0.0);
+    const double commit_min =
+      get_bb_double(config().blackboard, "param_overtake_commit_min", 1.0);
+    if (hold > 0.0) {
+      committed_offset_magnitude_ = std::max(committed_offset_magnitude_, std::abs(applied));
+      if (committed_offset_magnitude_ >= commit_min) {
+        offset_magnitude = std::max(std::abs(offset_magnitude),
+                                    committed_offset_magnitude_ * hold);
+      }
+    }
     offset_magnitude = std::min(std::abs(offset_magnitude), live_allowed);
-    (void)committed_offset_magnitude_;
   }
+
+  // オフセットがほぼ0へ戻ったらコミットを解除する（次の追い越しへ持ち越さない）。
+  if (std::abs(applied) < 0.05) { committed_offset_magnitude_ = 0.0; }
 
   // 現在の横オフセットを target_offset へ向けてレート制限でせり出す
   const double target_offset = side_sign_ * std::abs(offset_magnitude);

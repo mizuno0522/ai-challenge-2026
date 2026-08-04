@@ -140,10 +140,17 @@ overtake-ab: simulator
 	@# d2 でも MPC と PP の両方が起動し、**相手も同じハイブリッドで走る**。
 	@# 実測（run 20260802-155402）では d2 が平均2.12m/s・1.54周しか走れておらず、
 	@# こちらが105秒つっかえていたのはその相手を追っていたため。
+	@# 【USE_STUCK_RECOVERY は true でなければならない・2026-08-04 実測で修正】
+	@# ここは長らく false だった。相手役は Pure Pursuit のみで MPC を積まないので、
+	@# bt_navigator が後退を要求しても **実行する者が居ない**（後退は mpc_controller が
+	@# 担う。docker-compose.yml の「PP 構成では必須」コメント参照）。
+	@# 実測: 相手が s=116m(T3) で自力スタックし、スタック検知23回・脱出1461tick を
+	@# 費やしても永久に抜けられず、そのまま障害物として居座った。こちらの周回だけが
+	@# 進み、ブロック検証の試行が3本とも成立しなかった。
 	@# RIVAL_SIMPLE=true で d2 を「一定速度でラインをなぞるだけの Pure Pursuit」に
 	@# する（bt_navigator も MPC も積まない）。再現性が上がるぶん、相手の追い越しは
 	@# 起きなくなるので、レース性を見たいときは false に戻すこと。
-	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=raw HYBRID_PP=false USE_STUCK_RECOVERY=false USE_MPPI=false GHOST_RACELINE=$(RIVAL_GHOST) 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz env -u GHOST_RACELINE docker compose -p $$p up -d autoware; 	  fi; 	done
+	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=raw HYBRID_PP=false USE_STUCK_RECOVERY=true USE_MPPI=false GHOST_RACELINE=$(RIVAL_GHOST) 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz env -u GHOST_RACELINE docker compose -p $$p up -d autoware; 	  fi; 	done
 	@echo "waiting for d2's controller to come up..."
 	@# 【必ずタイムアウトさせる・2026-08-01】ここは d2 の追従器にライバル速度を設定する
 	@# 手順だが、until ループに上限が無かった。CONTROL_METHOD=pure_pursuit にすると

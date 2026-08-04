@@ -31,6 +31,7 @@ RIVAL_DOMAIN=2
 
 BLOCK_SEC="${1:?usage: blockade_sweep.bash <block_sec> <restore_mps> <reverse_max_distance>...}"
 RESTORE="${2:?restore speed [m/s] for the rival}"
+EGO_VMAX_KMH="${EGO_VMAX_KMH:-50.0}"   # 戻す値。config.yaml の v_max と揃えること
 shift 2
 
 pset_ego()   { env ROS_DOMAIN_ID=$EGO_DOMAIN   ros2 param set "$1" "$2" "$3" >/dev/null; }
@@ -47,13 +48,15 @@ for dist in "$@"; do
   echo "===== BLOCKADE reverse_max_distance=${dist} (block ${BLOCK_SEC}s) ====="
   pset_ego "$MPC" reverse_max_distance "$dist"
 
-  # 【自車が相手の後ろに居るときだけ止める・2026-08-04 実測で追加】
-  # 任意の瞬間に止めると、自車が既に相手を追い越した後だった場合に「塞がれていない」
-  # 試行になる（実測: 3試行ともギャップが -6m から -858m へ離れていくだけだった）。
-  # bt_navigator は前方15m以内に車が居るとブースト許可を落とすので、それを
-  # 「自車が相手の後ろに付いた」合図として使う。60秒待っても来なければ諦めて進む。
-  echo "----- waiting until we are behind the rival -----"
-  for _ in $(seq 1 60); do
+  # 【毎試行ごとに相手へ追いつき直す・2026-08-04 実測で修正】
+  # 一度追い越すと以降の試行で相手が後ろになり、塞がれる状況を作れない。
+  # ⚠️ 最初の版では「自車を 4km/h に落として相手に抜いてもらう」ようにしたが、
+  # これは逆だった。実測では crawl 開始時点で相手が既に +8.2m 前におり、
+  # 減速したせいで 229秒かけて +532.9m まで引き離しただけだった。
+  # 自車のほうが速い（約7m/s 対 3.89m/s）ので、普通に走れば1周ごとに追いつく。
+  # boost_permitted が false ＝前方15m以内に相手が居る、を合図にする。
+  echo "----- waiting until we catch the rival -----"
+  for _ in $(seq 1 150); do
     if [ "$(env ROS_DOMAIN_ID=$EGO_DOMAIN timeout 3 ros2 topic echo \
               /bt_navigator/boost_permitted --once --field data 2>/dev/null)" = "false" ]; then
       break
@@ -66,10 +69,10 @@ for dist in "$@"; do
   echo "----- rival stopped -----"
   sleep "$BLOCK_SEC"
 
-  # 相手を戻してコースを空ける。次の試行のために自車を走らせ直す。
+  # 相手を戻してコースを空ける。
   pset_rival "$PP" hard_speed_limit "$RESTORE"
   echo "----- rival released -----"
-  sleep 40
+  sleep 10
 done
 
 echo "===== BLOCKADE SWEEP DONE ====="

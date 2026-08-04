@@ -40,10 +40,22 @@ def cname(s_):
 
 
 def arclen(xs, ys):
+    """弧長 s[m] を返す。
+
+    ⚠️ 以前は周回数を数えて s + lap*L の累積値を返していたが、自車と相手で
+    それぞれ独立に周回を数えるため、開始位置が違うと **周回オフセットが1周ぶん
+    ずれる**。実測では相手との差が -858m / -1708m と出て、追い越し判定が全滅した。
+    比較は下の gap_mod() で剰余を取って行う。
+    """
     idx = np.array([int(np.argmin((X - a) ** 2 + (Y - b) ** 2)) for a, b in zip(xs, ys)])
-    s = S[idx]
-    lap = np.r_[0, np.cumsum((np.diff(s) < -100).astype(int))]
-    return s + lap * S[-1], s
+    return S[idx], S[idx]
+
+
+def gap_mod(s_rival, s_ego):
+    """相手が自車の何m前か。周回を考慮し -L/2..+L/2 に収める。負なら後ろ。"""
+    L = float(S[-1])
+    d = (s_rival - s_ego) % L
+    return np.where(d <= L / 2, d, d - L)
 
 
 def load(run):
@@ -109,44 +121,47 @@ def main():
             if m:
                 dists.append(float(m.group(1)))
 
-    # 【試行の切り出し】相手の停止だけで切ると、相手が自力で嵌まった区間まで拾う
-    # （実測: 3回の掃引に対し6区間が検出された）。掃引スクリプトが打つ
-    # reverse_max_distance の更新ログを試行の開始時刻として使い、その中で
-    # 相手が止まっている区間を探す。ログと mcap は同じ時計なのでそのまま比較できる。
-    marks = []
-    if os.path.exists(log):
+    # 【試行の切り出しは「止めた指令」から取る・2026-08-04 実測で修正】
+    # 相手の停止だけで切ると、相手が自力で嵌まった区間まで拾う（実測: 掃引3回に対し
+    # 6区間、しかも先頭は走行前の停車）。blockade_ctl.py は相手の hard_speed_limit を
+    # 0.05 にして止め、終わったら戻すので、その指令が d2 のログに残る。これを使う。
+    spans = []
+    d2log = f"{run}/d2/autoware.log"
+    if os.path.exists(d2log):
         pat = re.compile(r"\[(\d{10})\.(\d{3})")
-        for ln in open(log, errors="ignore"):
-            if "REVERSE_MAX_DISTANCE was updated" in ln:
-                m = pat.search(ln)
-                if m:
-                    marks.append(int(m.group(1)) + int(m.group(2)) / 1000.0)
-    stopped = stopped_spans(tr, xr, yr)
-    if marks:
-        spans = []
-        for i, mk in enumerate(marks):
-            end = marks[i + 1] if i + 1 < len(marks) else t[-1]
-            cand = [sp for sp in stopped if mk <= sp[0] < end]
-            spans.append(max(cand, key=lambda sp: sp[1] - sp[0]) if cand else (mk, end))
-    else:
-        spans = stopped
-    print(f"相手が止まっていた区間 {len(spans)} 回"
+        start = None
+        for ln in open(d2log, errors="ignore"):
+            m = pat.search(ln)
+            if not m or "hard_speed_limit ->" not in ln:
+                continue
+            tt = int(m.group(1)) + int(m.group(2)) / 1000.0
+            if "-> 0.05" in ln:
+                start = tt
+            elif start is not None:
+                spans.append((start, tt))
+                start = None
+        if start is not None:
+            spans.append((start, t[-1]))
+    if not spans:
+        spans = stopped_spans(tr, xr, yr)
+
+    print(f"止めた試行 {len(spans)} 回"
           + (f" / 掃引値 {dists}" if dists else ""))
     print(f"\n{'#':>2} {'後退上限':>8} {'場所':>6} {'到達':>7} {'突破':>7} "
           f"{'脱出s':>6} {'正味/走行':>10} {'後退最大':>8}")
     for n, (t0, t1) in enumerate(spans):
-        rival_c = np.interp(t0, tr, cr)
+        rival_s = float(np.interp(t0, tr, cr))
         m = (t >= t0) & (t <= t1)
         if m.sum() < 5:
             continue
-        gap = rival_c - cg[m]
+        gap = gap_mod(rival_s, cg[m])
         near = np.where((gap > 0) & (gap < ARRIVE_M))[0]
         if len(near) == 0:
             print(f"{n+1:2d} {'-':>8} {'-':>6}  (この試行では相手に追いつかなかった)")
             continue
         tt = t[m][near[0]]
         arrive_i = int(np.searchsorted(t, tt))
-        past = np.where(cg[m] > rival_c + 1.0)[0]
+        past = np.where(gap < -1.0)[0]
         broke = t[m][past[0]] - tt if len(past) else None
         seg = (t >= tt) & (t <= (t[m][past[0]] if len(past) else t1))
         travelled = float(np.hypot(np.diff(x[seg]), np.diff(y[seg])).sum())

@@ -185,6 +185,23 @@ class MPCController(Node):
     # 本当に閊えていて1cmも動けない場面で永久に反転できなくなる。
     ESCAPE_MIN_PHASE_SEC = 1.5    # s
     ESCAPE_MIN_PHASE_M = 1.0      # m
+    # 【失敗を重ねたら遠くまで下がる・2026-08-05】
+    # bt_navigator 側は失敗回数で後退時間を最大2.5倍に伸ばしているが、こちらの上限が
+    # 固定(3.0m/3.5s)なので **エスカレーションが1回目から潰されていた**。実測でも
+    # 後退距離が3.0mを超えた記録は race25 で1回、race26 で0回しかない。
+    # 舵で向きを変えるのは逆走やスタック地獄の原因になるので（racing.yaml の
+    # reverse_steer_max を 0.45→0.15 に絞った）、向きではなく距離で稼ぐ。
+    # 連続して脱出に入るたびに上限を伸ばし、間が空いたらリセットする。
+    # ⚠️ REVERSE_DIST_ESCALATE = 0 なら従来と完全に同一（既定は有効）。
+    REVERSE_DIST_ESCALATE = 0.6       # 1回失敗するごとに上限を +60%
+    # 【9.0 から 5.0 へ・2026-08-05】遠くまで下がるほど回頭が戻ってくる。
+    # Δψ = s·tan(δ)/L なので、絞ったあとの舵 0.15rad でも
+    #   3.0m→24度 / 4.8m→38度 / 6.6m→53度 / 9.0m→72度
+    # と増える。回頭の上限(kMaxReverseYaw=40度)が実測で効いていない
+    # （race24:45 / race25:70 / race26:170 / race27:58 度）状況では、
+    # 距離を伸ばすほど逆走に近づく。5.0m なら 0.15rad で約40度に収まる。
+    REVERSE_DIST_CAP = 5.0            # m。これ以上は下がらない
+    REVERSE_STREAK_RESET_SEC = 20.0   # 前回の脱出からこれ以上空いたら数え直す
 
     # 【車体基準の空きを配る・2026-08-04】
     # bt_navigator が脱出方向を決めるのに使っている「左の空き/右の空き」は
@@ -441,6 +458,8 @@ class MPCController(Node):
             self.declare_parameter("escape_fwd_speed", self.ESCAPE_FWD_SPEED)
             self.declare_parameter("escape_min_phase_sec", self.ESCAPE_MIN_PHASE_SEC)
             self.declare_parameter("escape_min_phase_m", self.ESCAPE_MIN_PHASE_M)
+            self.declare_parameter("reverse_dist_escalate", self.REVERSE_DIST_ESCALATE)
+            self.declare_parameter("reverse_dist_cap", self.REVERSE_DIST_CAP)
 
         def param_cb(parameters):
             cfg_mpc = self._cfg.mpc # type: ignore
@@ -597,7 +616,8 @@ class MPCController(Node):
                 elif (param.name in ("reverse_speed", "reverse_accel",
                                      "reverse_max_distance", "reverse_max_duration",
                                      "reverse_cooldown", "escape_fwd_speed",
-                                     "escape_min_phase_sec", "escape_min_phase_m")
+                                     "escape_min_phase_sec", "escape_min_phase_m",
+                                     "reverse_dist_escalate", "reverse_dist_cap")
                       and param.type_ == Parameter.Type.DOUBLE):
                     # 次の tick から効く。実行中の後退にも即座に反映されるが、
                     # 距離・時間上限は開始時ではなく毎tick比較なので途中で縮めれば
@@ -611,6 +631,8 @@ class MPCController(Node):
                         "escape_fwd_speed": "ESCAPE_FWD_SPEED",
                         "escape_min_phase_sec": "ESCAPE_MIN_PHASE_SEC",
                         "escape_min_phase_m": "ESCAPE_MIN_PHASE_M",
+                        "reverse_dist_escalate": "REVERSE_DIST_ESCALATE",
+                        "reverse_dist_cap": "REVERSE_DIST_CAP",
                     }[param.name]
                     setattr(self, attr, float(param.value))
                     self.get_logger().warn(f"{attr} was updated to '{param.value}'")
@@ -788,6 +810,9 @@ class MPCController(Node):
         # steer_rate_max (0.35 rad/s, ~1.3s to reach the escape angle) ate the whole
         # forward window, and a wedged pose is exactly where its QP struggles most.
         self._escape_direction = -1.0
+        # 連続で脱出に入った回数（後退距離のエスカレーションに使う）
+        self._escape_streak = 0
+        self._escape_last_end = None
         self._path_constraints = None
 
         # Obstacles
@@ -1406,8 +1431,14 @@ class MPCController(Node):
                 reason = "request released"
             else:
                 fwd = self._escape_direction > 0
-                max_t = self.ESCAPE_FWD_MAX_DURATION if fwd else self.REVERSE_MAX_DURATION
-                max_d = self.ESCAPE_FWD_MAX_DISTANCE if fwd else self.REVERSE_MAX_DISTANCE
+                # 後退側だけ、連続失敗回数に応じて上限を伸ばす。前進側は従来どおり。
+                grow = 1.0 + self.REVERSE_DIST_ESCALATE * float(self._escape_streak)
+                rev_d = min(self.REVERSE_MAX_DISTANCE * grow, self.REVERSE_DIST_CAP)
+                # 距離で終わらせたいので、時間側もその距離を走り切れる長さにする
+                # （AWSIM の後退は 1.39m/s 頭打ち。余裕を 0.6s 持たせる）。
+                rev_t = max(self.REVERSE_MAX_DURATION, rev_d / 1.39 + 0.6)
+                max_t = self.ESCAPE_FWD_MAX_DURATION if fwd else rev_t
+                max_d = self.ESCAPE_FWD_MAX_DISTANCE if fwd else rev_d
                 if elapsed > max_t:
                     reason = f"time limit ({max_t}s)"
                 elif travelled > max_d:
@@ -1415,6 +1446,7 @@ class MPCController(Node):
 
             if reason is not None:
                 self._reverse_active = False
+                self._escape_last_end = now
                 self._reverse_cooldown_until = now + rclpy.time.Duration(
                     seconds=self.REVERSE_COOLDOWN)
                 # Hold DRIVE for a moment so the gear is definitely back before the MPC
@@ -1462,6 +1494,12 @@ class MPCController(Node):
                 throttle_duration_sec=2.0)
             return False
 
+        # 連続失敗の計数。前回の脱出から間が空いていれば数え直す。
+        if (self._escape_last_end is not None and
+                (now - self._escape_last_end).nanoseconds / 1e9 < self.REVERSE_STREAK_RESET_SEC):
+            self._escape_streak += 1
+        else:
+            self._escape_streak = 0
         self._reverse_active = True
         self._escape_active_direction = self._escape_direction
         self._reverse_started_at = now

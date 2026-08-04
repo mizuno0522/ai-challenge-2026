@@ -52,7 +52,7 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
     --npcs 0 \
     --boosts 2 \
     --laps "${LAPS:-6}" \
-    --timeout 600 \
+    --timeout "${RACE_TIMEOUT:-600}" \
     --steer-source ackermann \
     --sound off \
     --collisions on \

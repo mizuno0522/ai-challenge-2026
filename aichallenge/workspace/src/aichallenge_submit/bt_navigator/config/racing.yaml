@@ -62,6 +62,12 @@
     offset_rate: 1.5  # 横オフセットのせり出し速度[m/s]
     overtake_safety_margin: 3.0  # 着手可否のTTC安全マージン[s]（未着手時に一度だけ判定）
     rival_lateral_tolerance: 2.0  # これを超える横距離の車は対象外[m]
+    # 【一度出したら引き戻さない・2026-08-05】着手判定は毎tick走るので、横へ出ている
+    # 最中に不成立になるとオフセットが縮み、相手の後ろへ戻って減速する。実測で
+    # race24:17回 / race26:20回 / race27:15回、いずれも 1.80m → 0.5m台。
+    # ピークの hold 割合を下限として保持する（上限=コリドーは従来どおり効く）。
+    overtake_commit_hold: 0.8
+    overtake_commit_min: 1.0
     min_overtake_clearance: 1.45  # 追い越しに必要な中心線間の分離[m]。両車の半幅の和=実車1.45m
       # 【1.60 に上げて差し戻した・2026-07-31】1.45 は「両車の半幅の和」＝ちょうど触れる
       # 距離なので実マージンが無く、上げたくなるのは正しい。ただし上げると着手判定
@@ -201,8 +207,15 @@
     hard_stuck_duration: 6.0
     escape_offset: 1.5
     escape_side: 0.0
-    reverse_steer_gain: 0.30
-    reverse_steer_max: 0.45
+    # 【舵を絞る・2026-08-05】後退中の据え切りで車体が回りすぎ、前進再開時に
+    # 別方向を向いて逆走やスタック地獄になる。上限40度(kMaxReverseYaw)の実装は
+    # あるのに、実測の回頭は race24:45度 / race25:54度(最大70) / race26:168度(最大170)
+    # / race27:41度(最大58) と全レースで超過していた。
+    # Δψ = s·tan(δ)/L なので、3m下がるときの回頭は 0.45rad で約70度、0.15rad で約24度。
+    # 向きは舵ではなく「下がる距離」で稼ぐ方針に変える（AWSIMの後退は1.39m/s頭打ちで
+    # 速度を上げても意味が無く、距離だけが利く）。
+    reverse_steer_gain: 0.15
+    reverse_steer_max: 0.15
     escape_offset_rate: 0.7
     escape_maneuver_length: 6.0
     escape_speed: 10.0
