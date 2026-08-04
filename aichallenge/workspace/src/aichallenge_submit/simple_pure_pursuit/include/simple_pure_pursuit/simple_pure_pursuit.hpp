@@ -11,6 +11,8 @@
 #include <nav_msgs/msg/odometry.hpp>
 #include <optional>
 #include <rclcpp/rclcpp.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
+#include <vector>
 
 namespace simple_pure_pursuit {
 
@@ -68,7 +70,12 @@ class SimplePurePursuit : public rclcpp::Node {
   const double external_target_vel_;
   // 指令速度の上限[m/s]。35km/h(9.72m/s) を超えると AWSIM が OVER ペナルティで
   // 車速を 5km/h に固定するため、その直下に張り付ける。0以下で無効。
-  const double hard_speed_limit_;
+  //
+  // 【const を外した・2026-08-04】検証ハーネスのために走行中に変えられる必要が出た。
+  // 「前を塞がれて詰まったところから抜けられるか」を測るには、相手を任意の地点で
+  // 止めて障害物にするのが唯一の決定論的な方法で、そのためにこの1つだけ動的にする。
+  // 実戦では launch から与えた値のまま動かないので挙動は変わらない。
+  double hard_speed_limit_;
   // セレクタ構成ではギアを出さない（発行者を1つに絞るため）
   const bool suppress_gear_;
   // 指令加速度の上限[m/s^2]。MPC の a_max(1.37=AWSIM の physics.maxAcceleration)
@@ -111,6 +118,9 @@ class SimplePurePursuit : public rclcpp::Node {
  private:
   void onTimer();
   bool subscribeMessageAvailable();
+  rcl_interfaces::msg::SetParametersResult onParam(
+    const std::vector<rclcpp::Parameter> & params);
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr param_cb_;
 };
 
 }  // namespace simple_pure_pursuit

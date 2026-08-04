@@ -319,8 +319,29 @@ BT::NodeStatus IsStuck::tick()
       config().blackboard->get("front_vehicle_valid", fv_valid);
       config().blackboard->get("front_vehicle_gap", fv_gap);
       config().blackboard->get("front_vehicle_lateral", fv_lat);
+      // 【避けて通れるなら打ち切らない・2026-08-04 実測で追加】
+      // 下の打ち切りは「前に車が居るなら掘っても進めないので待つ」という判断だが、
+      // 待つのが正しいのは *避ける余地が無い* ときだけ。ブロックハーネスで打ち切りが
+      // 出た41件を占有格子で測ったところ、**全件で車体の左右に7.8m前後の空きがあり、
+      // |e_psi| が90度を超えた例は0件**（中央62.2度）だった。一度も箱詰めになって
+      // おらず、毎回よけて通れる幾何だった。相手が動き出さない場合、待つ判断は
+      // そのまま敗北になる（ハーネスでは3試行とも未突破）。
+      //
+      // free_space_* は mpc_controller が占有格子（他車を焼き込み済み）から車体基準で
+      // 測って配る値。相手の居る側は自動的に狭くなるので、広い側の余地だけを見る。
+      // escape_blocked_min_room <= 0 なら従来どおり（挙動不変）。
+      double room_side = -1.0;
+      {
+        const double fs_l = get_blackboard_double(config().blackboard, "free_space_left", -1.0);
+        const double fs_r = get_blackboard_double(config().blackboard, "free_space_right", -1.0);
+        if (fs_l >= 0.0 && fs_r >= 0.0) { room_side = std::max(fs_l, fs_r); }
+      }
+      const double need_room =
+        get_blackboard_double(config().blackboard, "param_escape_blocked_min_room", 0.0);
+      const bool can_go_around = (need_room > 0.0) && (room_side >= need_room);
+
       if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
-          std::abs(fv_lat) <= kBlockedLateralM)
+          std::abs(fv_lat) <= kBlockedLateralM && !can_go_around)
       {
         RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
                     "🛑 前方 %.2fm に車が居るので脱出を打ち切る（掘っても進めない）。"
@@ -332,6 +353,17 @@ BT::NodeStatus IsStuck::tick()
         suppress_remaining_ = kEscapeSuppressSec;
         config().blackboard->set("stuck_active", false);
         return BT::NodeStatus::FAILURE;
+      }
+      if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+          std::abs(fv_lat) <= kBlockedLateralM && can_go_around)
+      {
+        static rclcpp::Clock around_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), around_clock, 2000,
+                    "↔️ 前方 %.2fm に車が居るが %s に %.2fm 空いているので避けて通る",
+                    fv_gap,
+                    (get_blackboard_double(config().blackboard, "free_space_left", -1.0) >=
+                     get_blackboard_double(config().blackboard, "free_space_right", -1.0)) ? "左" : "右",
+                    room_side);
       }
     }
     if (ego_speed_signed > release_speed_threshold && heading_err < 0.8) {

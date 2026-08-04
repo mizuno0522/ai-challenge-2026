@@ -90,6 +90,14 @@ private:
   rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_odom_;
   rclcpp::Subscription<autoware_auto_planning_msgs::msg::Trajectory>::SharedPtr sub_base_trajectory_;
   rclcpp::Subscription<v2x_msgs::msg::V2XVehiclePositionArray>::SharedPtr sub_rivals_;
+  // 【車体基準の空き・2026-08-04】mpc_controller が占有格子（他車を焼き込み済み）から
+  // 放射状に測って配る値。0=前 / 90=左 / 180=後 / 270=右 の8方向[m]。
+  // 従来の「左の空き/右の空き」は参照線基準で自車の向きを見ておらず、レース25の
+  // 脱出中87件で物理的に広い側を当てられたのは47%だった。
+  rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr sub_free_space_;
+  double free_space_left_ = -1.0;
+  double free_space_right_ = -1.0;
+  rclcpp::Time free_space_stamp_{0, 0, RCL_ROS_TIME};
 
   rclcpp::Publisher<autoware_auto_planning_msgs::msg::Trajectory>::SharedPtr pub_mpc_trajectory_;
 

@@ -108,6 +108,15 @@ constexpr double kStallGiveupSec = 3.0;
 // 40度あれば壁に対する角度は十分変えられる。
 constexpr double kMaxReverseYaw = 0.7;
 
+// 【脱出の前進フェーズを経路追従にする・2026-08-04】
+// 前進の舵は長らく e_psi と ego_lat の2項ヒューリスティックだった。ブロックハーネスで
+// 「避けて通る」を有効にしたところ、停止した前走車を **突破できるようにはなった**が
+// 68.6秒かかり、43m走って正味5.6m（正味/走行=0.13）と、避けた後の走り方が下手だった。
+// いまの姿勢から回避側へずらした経路へ繋ぐ曲線を作り、その上の注視点を追う。
+// escape_use_return_path <= 0 なら従来の2項式のまま（挙動不変）。
+constexpr double kEscapeLookaheadM = 3.0;   // 脱出速度10km/h に対する注視距離
+constexpr double kEscapeWheelBaseM = 1.087; // AWSIM の vehicle パラメータと同値
+
 // 脱出方向を決めるときに「前方車が居る」とみなす距離[m]と、その車のために
 // 空けておく幅[m]（両車の半幅の和 1.45m に少し足したもの）。
 // 満オフセットを保持する距離[m]と、その先で0へ戻すまでの距離[m]。
@@ -747,6 +756,24 @@ BT::NodeStatus EscapeManeuverAction::tick()
     double room_left = (ub - margin) - ego_lat;
     double room_right = ego_lat - (lb + margin);
 
+    // 【車体基準の実測に差し替える・2026-08-04】
+    // 上の2行は参照線を基準にした量で、先読み窓の最小値から固定マージンを引き、
+    // **自車の向きを一切見ていない**。脱出中はまさに車がラインから外れて向きも
+    // 狂っている場面なので、この投影が最も当てにならない。
+    // レース25の脱出中87件を占有格子の実測と突き合わせた結果:
+    //   信じた値 左 -0.19m / 右 1.56m   実測 左 8.00m(上限) / 右 5.60m
+    //   物理的に広い側を当てられたのは **47%(41/87)** ＝コイン投げと同じ
+    // mpc_controller が占有格子（他車も焼き込み済み）から車体基準で測った値が
+    // 届いていればそちらを使う。届いていなければ -1 が入るので従来のまま。
+    const double fs_l = get_bb_double(config().blackboard, "free_space_left", -1.0);
+    const double fs_r = get_bb_double(config().blackboard, "free_space_right", -1.0);
+    const bool use_measured =
+      get_bb_double(config().blackboard, "param_use_measured_free_space", 0.0) > 0.5;
+    if (use_measured && fs_l >= 0.0 && fs_r >= 0.0) {
+      room_left = fs_l - margin;
+      room_right = fs_r - margin;
+    }
+
     bool rival_valid = false;
     double rival_gap = std::numeric_limits<double>::max();
     double rival_lat = 0.0;
@@ -798,9 +825,40 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 後退フェーズと同じ「前進換算の舵」を使う（あちらは符号を反転して使う）。
     // 向きのズレ e_psi を主項にしないと逆向きから復帰できない。上のコメント参照。
     const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
-    const double fwd_steer = std::clamp(
+    double fwd_steer = std::clamp(
       kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalation,
       -reverse_steer_max, reverse_steer_max);
+
+    // 【経路追従に差し替える】out は既に「避ける側」へずらした経路なので、そこへ
+    // 繋ぐ曲線の上を追えば、避ける向きと戻る向きが1本で表せる。
+    if (get_bb_double(config().blackboard, "param_escape_use_return_path", 0.0) > 0.5) {
+      const auto & q = ego_odom_ptr->pose.pose.orientation;
+      const double ego_yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                        1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      const double blend = std::clamp(std::abs(ego_lat) * kReturnPathLenPerM,
+                                      kReturnPathMinLen, kReturnPathMaxLen);
+      const Trajectory ret = build_return_trajectory(out, ego_x, ego_y, ego_yaw, blend);
+      // 注視点: 自車から kEscapeLookaheadM 以上離れた最初の点。無ければ末尾。
+      const size_t i0 = nearest_index(ret, ego_x, ego_y);
+      const size_t n = ret.points.size();
+      size_t li = i0;
+      for (size_t k = 1; k <= n; ++k) {
+        const auto & pk = ret.points[(i0 + k) % n].pose.position;
+        if (std::hypot(pk.x - ego_x, pk.y - ego_y) >= kEscapeLookaheadM) {
+          li = (i0 + k) % n;
+          break;
+        }
+      }
+      const auto & lp = ret.points[li].pose.position;
+      const double dx = lp.x - ego_x, dy = lp.y - ego_y;
+      // 車体座標へ（左が正）。Pure Pursuit: delta = atan2(2*L*y, d^2)
+      const double yl = -std::sin(ego_yaw) * dx + std::cos(ego_yaw) * dy;
+      const double d2 = dx * dx + dy * dy;
+      if (d2 > 1e-3) {
+        fwd_steer = std::clamp(std::atan2(2.0 * kEscapeWheelBaseM * yl, d2),
+                               -reverse_steer_max, reverse_steer_max);
+      }
+    }
     config().blackboard->set("reverse_request", true);   // = 脱出指令が出ている
     config().blackboard->set("reverse_steer", fwd_steer);
     config().blackboard->set("escape_direction", 1.0);

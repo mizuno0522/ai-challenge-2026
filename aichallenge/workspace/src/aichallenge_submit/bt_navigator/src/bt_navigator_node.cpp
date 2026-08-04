@@ -318,6 +318,17 @@ void BtNavigatorNode::init_ros_interfaces()
     "input/rivals", state_qos,
     std::bind(&BtNavigatorNode::on_rivals, this, std::placeholders::_1));
 
+  // 車体基準の空き（mpc_controller が占有格子から測って配る）。絶対トピック名で受ける。
+  sub_free_space_ = this->create_subscription<std_msgs::msg::Float32MultiArray>(
+    "/localization/free_space", rclcpp::QoS(1),
+    [this](const std_msgs::msg::Float32MultiArray::SharedPtr msg) {
+      // 0=前 / 45 / 90=左 / 135 / 180=後 / 225 / 270=右 / 315
+      if (msg->data.size() < 8) { return; }
+      free_space_left_ = msg->data[2];
+      free_space_right_ = msg->data[6];
+      free_space_stamp_ = this->now();
+    });
+
   // パブリッシャーの初期化（変形した最終軌道を MPC 側へ渡す。MPC の購読 QoS に合わせる）
   pub_mpc_trajectory_ = this->create_publisher<autoware_auto_planning_msgs::msg::Trajectory>(
     "output/mpc_trajectory", traj_qos);
@@ -431,6 +442,11 @@ void BtNavigatorNode::init_behavior_tree()
   // 根拠は kMinSepFloorDefaultM のコメント。
   const double min_overtake_clearance_floor =
     this->declare_parameter<double>("min_overtake_clearance_floor", kMinSepFloorDefaultM);
+  // 追い越し予定地点の得点で、横余地をどこまで評価するか[m]。1.8 は従来どおりで
+  // 挙動不変（＝1.8m以上の候補が全部同点になる）。根拠は update_pass_plan の
+  // 「幅の寄与を頭打ちにしない」コメント。
+  const double pass_room_score_cap =
+    this->declare_parameter<double>("pass_room_score_cap", 1.8);
   const double corridor_margin = this->declare_parameter<double>("corridor_margin", 0.8);
   // 【壁越しの他車を拾わない】他車はベース軌道への最近傍投影だけで判定しており、
   // 間に壁があるかは見ていない。占有格子の実測コリドー半幅は中央値2.50m/p5 1.99mなので、
@@ -528,6 +544,18 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_blockade_cluster_gap", blockade_cluster_gap);
   blackboard_->set("param_min_overtake_clearance", min_overtake_clearance);
   blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
+  blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
+  // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
+  blackboard_->set("param_use_measured_free_space",
+                   this->declare_parameter<double>("use_measured_free_space", 0.0));
+  // 前方に車が居て詰まったとき、片側にこれだけ空いていれば「待つ」をやめて避けて通る[m]。
+  // 0 で無効（既定＝従来どおり待つ）。根拠は condition_nodes.cpp の「避けて通れるなら
+  // 打ち切らない」コメント。
+  blackboard_->set("param_escape_blocked_min_room",
+                   this->declare_parameter<double>("escape_blocked_min_room", 0.0));
+  // 脱出の前進フェーズを「繋ぎ経路への追従」にするか。0 で従来の2項式（既定＝挙動不変）。
+  blackboard_->set("param_escape_use_return_path",
+                   this->declare_parameter<double>("escape_use_return_path", 0.0));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
@@ -1406,7 +1434,19 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
           // 【距離で割り引く】200m 先の理想的な地点に固定すると、その間の機会を
           // 全部見送って追従し続ける。手前の十分な地点を優先する。
           const double dist_discount = 1.0 / (1.0 + ahead / 60.0);
-          double score = ego_plan_v * std::min(room, 1.8) * dist_discount;
+          // 【幅の寄与を頭打ちにしない・2026-08-04 実測】
+          // ここは長らく std::min(room, 1.8) だった。1.8m は「実際に出すオフセットの
+          // 上限」であって「その場所の良さ」ではない。必要な分離が 1.45m なので、
+          // 1.8m 以上ある候補は **全部同点** になり、選定は実質 ego_plan_v と
+          // 距離割引だけで決まっていた。
+          // 実測（レース26、6周・追い越しモード285秒で成立した追い越しは1回だけ）:
+          //   選ばれた地点  T5(s=205) 60回 / 直線(s=135) 57回 / T7(s=245) 16回
+          //   使える横余地  T5 3.47m / 直線 3.53m / T7 4.37m / **T6 5.25m**
+          //   → 最も広い T6 は **一度も選ばれず**、唯一成立した追い越しはその T6 だった
+          // score 側の上限だけ広げる。上の sep（幾何的な成立条件）は 1.8 のまま。
+          double room_cap = 1.8;   // bb_double はこの位置より後で定義されるので使えない
+          blackboard_->get("param_pass_room_score_cap", room_cap);
+          double score = ego_plan_v * std::min(room, room_cap) * dist_discount;
           // 【ヒステリシス】前回選んだ地点は 1.3 倍して評価する。得点が拮抗する
           // 隣接ビンの間で目標が揺れると、着手のたびに側が入れ替わって軌道が
           // 往復する（今夜この形の失敗を何度も観測した）。明確に良い候補が
@@ -1886,6 +1926,17 @@ void BtNavigatorNode::publish_slack_weight(double ego_s, double closing)
 
 void BtNavigatorNode::on_timer()
 {
+  // 【毎tick更新すること・2026-08-04 実測で移動】実測の空きは以前コリドー更新の
+  // ブロック内で書いていたが、そこは毎tickは走らない。結果、同じ「前方3.94m」でも
+  // 90回中3回しか値が届かず、残り87回は -1（使えない）として従来どおり待っていた。
+  // 0.5秒以内に届いていなければ -1 を入れ、受け手が参照線基準へ落ちられるようにする。
+  {
+    const double fs_age = (this->now() - free_space_stamp_).seconds();
+    const bool fs_ok = (free_space_stamp_.nanoseconds() > 0) && (fs_age < 0.5);
+    blackboard_->set("free_space_left", fs_ok ? free_space_left_ : -1.0);
+    blackboard_->set("free_space_right", fs_ok ? free_space_right_ : -1.0);
+  }
+
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）
   if (!bt_loaded_) {
     RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 2000,

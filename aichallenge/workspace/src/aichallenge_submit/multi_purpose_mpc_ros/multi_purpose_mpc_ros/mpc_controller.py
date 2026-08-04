@@ -185,6 +185,21 @@ class MPCController(Node):
     # 本当に閊えていて1cmも動けない場面で永久に反転できなくなる。
     ESCAPE_MIN_PHASE_SEC = 1.5    # s
     ESCAPE_MIN_PHASE_M = 1.0      # m
+
+    # 【車体基準の空きを配る・2026-08-04】
+    # bt_navigator が脱出方向を決めるのに使っている「左の空き/右の空き」は
+    #   room_left = (corridor_ub - margin) - ego_lat
+    # で、参照線基準・先読み窓の最小値・固定マージン引き、かつ **自車の向きを見ていない**。
+    # レース25の脱出中87件を占有格子の実測と比べたところ:
+    #   信じた値 左 -0.19m / 右 1.56m   実測 左 8.00m(上限) / 右 5.60m
+    #   物理的に広い側を当てられたのは **47%(41/87)** ＝コイン投げと同じ
+    # 占有格子は他車も add_obstacles で焼き込まれているので、車体から放射状にレイを
+    # 飛ばせば「壁と車を含む、いまここの空き」がそのまま出る。測るのはこちら、
+    # 使うかどうかは bt_navigator が決める（判断を二重に持たないため）。
+    FREE_SPACE_ANGLES_DEG = (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0)
+    FREE_SPACE_MAX_M = 8.0
+    FREE_SPACE_STEP_M = 0.05
+    FREE_SPACE_EVERY_N = 4        # 制御周期を削らないよう間引く（40Hz なら 10Hz）
     # bt_navigator alternates reverse / forward to rock the car free, so the cooldown
     # only needs to stop gear thrash -- it must stay well below its forward_sec (2.5s)
     # or it would refuse every second half of the cycle and the car stays wedged.
@@ -898,6 +913,9 @@ class MPCController(Node):
             Float32MultiArray, "/control/mpc/escape_command", self._escape_command_callback, 1)
         self._applied_offset_sub = self.create_subscription(
             Float32, "/bt_navigator/applied_offset", self._applied_offset_callback, 1)
+        # 車体基準の空き[m]。FREE_SPACE_ANGLES_DEG の順（0=前, 90=左, 180=後, 270=右）。
+        self._free_space_pub = self.create_publisher(
+            Float32MultiArray, "/localization/free_space", 1)
 
         # 【スラックの重み・2026-08-03】bt_navigator が
         # 「相手の読めなさ ÷ この先のコース幅」から決めた値を受け取る。
@@ -1637,6 +1655,37 @@ class MPCController(Node):
                 self._car.update_reference_path(self._car.reference_path)
                 self._snapshot_v_ref()
 
+    def _publish_free_space(self, pose) -> None:
+        """車体を中心に放射状のレイを飛ばし、塞がれるまでの距離[m]を配る。
+
+        占有格子は 1=空き / 0=占有 で、_update_obstacles() が他車を焼き込んだ後の
+        状態なので、壁と他車の両方に当たる。ループで回すと 8本×160点の w2m 呼び出しが
+        毎tick入って制御周期を削るため、全点を一括で添字に落として最初の occupied を
+        探す（制御周期は壁ペナルティを作る隠れ変数なので、ここは削れない）。
+        """
+        if self._map is None or self._loop % self.FREE_SPACE_EVERY_N != 0:
+            return
+        data = self._map.data
+        h, w = data.shape
+        res = self._map.resolution
+        ox, oy = self._map.origin[0], self._map.origin[1]
+        steps = np.arange(self.FREE_SPACE_STEP_M,
+                          self.FREE_SPACE_MAX_M + self.FREE_SPACE_STEP_M,
+                          self.FREE_SPACE_STEP_M)
+        ang = pose.theta + np.radians(np.array(self.FREE_SPACE_ANGLES_DEG))
+        px = pose.x + np.cos(ang)[:, None] * steps[None, :]
+        py = pose.y + np.sin(ang)[:, None] * steps[None, :]
+        col = ((px - ox) / res + 0.5).astype(int)
+        row = ((h - 1) - (py - oy) / res + 0.5).astype(int)
+        inside = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+        blocked = ~inside
+        blocked[inside] |= (data[row[inside], col[inside]] == 0)
+        # 各レイで最初に塞がれた添字。塞がれなければ最大距離。
+        first = np.where(blocked.any(axis=1), blocked.argmax(axis=1), len(steps) - 1)
+        msg = Float32MultiArray()
+        msg.data = [float(steps[i]) for i in first]
+        self._free_space_pub.publish(msg)
+
     def _update_obstacles(self) -> None:
         if self.USE_OBSTACLE_AVOIDANCE and self._obstacles_updated:
             self._obstacles_updated = False
@@ -1762,6 +1811,9 @@ class MPCController(Node):
         v = self._odom.twist.twist.linear.x
 
         self._car.update_states(pose.x, pose.y, pose.theta)
+
+        # 脱出中こそ要る値なので、下の early return より前で配る。
+        self._publish_free_space(pose)
 
         # bt_navigator's stuck escape backs the car up first. While that runs it owns the
         # control output, so skip the MPC entirely — publishing both would put two

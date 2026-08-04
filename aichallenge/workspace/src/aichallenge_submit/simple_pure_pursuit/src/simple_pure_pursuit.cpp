@@ -47,6 +47,12 @@ SimplePurePursuit::SimplePurePursuit()
   steering_rate_limit_(declare_parameter<double>("steering_rate_limit", 0.7))
 {
   pub_cmd_ = create_publisher<AckermannControlCommand>("output/control_cmd", 1);
+
+  // 【走行中に上限速度を変えられるようにする・2026-08-04】
+  // 検証ハーネス専用の口。相手役の車を任意の地点で止めて障害物にするために要る。
+  // 実戦では launch から与えた値のまま誰も触らないので挙動は変わらない。
+  param_cb_ = add_on_set_parameters_callback(
+    std::bind(&SimplePurePursuit::onParam, this, std::placeholders::_1));
   // 【DRIVE ギア・2026-08-01】AWSIM は gear_cmd が DRIVE に入るまで動かない。
   // mpc_controller は出しているがこちらは出していなかったため、
   // control_method=pure_pursuit にすると車が静止したままだった（実測）。
@@ -115,6 +121,21 @@ double curvatureAt(
 double calcSteeringAngle(double alpha, double wheel_base, double lookahead_distance)
 {
   return std::atan2(2.0 * wheel_base * std::sin(alpha), lookahead_distance);
+}
+
+rcl_interfaces::msg::SetParametersResult SimplePurePursuit::onParam(
+  const std::vector<rclcpp::Parameter> & params)
+{
+  for (const auto & p : params) {
+    if (p.get_name() == "hard_speed_limit" &&
+        p.get_type() == rclcpp::ParameterType::PARAMETER_DOUBLE) {
+      hard_speed_limit_ = p.as_double();
+      RCLCPP_WARN(get_logger(), "hard_speed_limit -> %.3f m/s", hard_speed_limit_);
+    }
+  }
+  rcl_interfaces::msg::SetParametersResult r;
+  r.successful = true;
+  return r;
 }
 
 void SimplePurePursuit::onTimer()
