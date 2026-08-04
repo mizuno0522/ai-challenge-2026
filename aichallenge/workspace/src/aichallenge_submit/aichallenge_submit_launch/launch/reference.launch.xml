@@ -244,6 +244,11 @@
              上限 ≒ 距離 x 0.865。減速の仕組みが層ごとに散らばっている問題
              （緊急停止/車間追従/追い越し/脱出）に対し、最終段の一律の絞りで塞ぐ。 -->
         <param name="collision_guard_gain" value="$(env CG_GAIN 0.0)"/>
+        <!-- 【スラックの重み・2026-08-03】相手の読めなさ ÷ この先のコース幅 から
+             決めて /planning/slack_weight へ配る。0 で無効（既定）。 -->
+        <param name="slack_base_weight" value="$(env SLACK_W 0.0)"/>
+        <param name="slack_unpred_gain" value="$(env SLACK_UNPRED 2.0)"/>
+        <param name="slack_room_gain" value="$(env SLACK_ROOM 0.3)"/>
         <param name="collision_guard_min_speed" value="$(env CG_MIN 1.0)"/>
         <!-- Occupancy grid, used to measure the room actually left of/right of the car
              from its own pose. corridor_csv is measured from the reference line, and the

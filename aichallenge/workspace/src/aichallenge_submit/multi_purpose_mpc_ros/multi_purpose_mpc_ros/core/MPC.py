@@ -61,6 +61,12 @@ class MPC:
         # 追加: 横偏差 e_y の追従目標をどこに置くか。詳細は _init_problem() の
         # "Update dynamic state constraints" のコメント参照。1.0 で従来どおり。
         self.e_y_center_blend = 1.0
+        # スラック（コリドー違反を許す代わりに代償を払う）。0 で無効＝従来と同一。
+        self.slack_weight = 0.0
+        # 箱制約側をどれだけ外へ逃がすか[m]（＝違反の許容上限の外枠）。
+        self.slack_hard_extra = 0.6
+        # 1ステップあたりの違反量の上限[m]。
+        self.slack_max = 0.6
         # 既存の初期化
         self.current_prediction = None
         self.infeasibility_counter = 0
@@ -99,6 +105,21 @@ class MPC:
             return False
         arr = np.asarray(control_signals, dtype=float)
         return bool(np.all(np.isfinite(arr)) and np.all(np.abs(arr) < 1e6))
+
+    def update_slack_weight(self, weight: float, hard_extra: float = None,
+                           slack_max: float = None):
+        """コリドー違反の代償を更新する。
+
+        レースでは相手の動きで結果が変わる。**重みを固定値にしてはいけない**。
+        相手の動きが読めている（予測が当たっている）ときは近づいてよいので安く、
+        読めないときは離れるべきなので高くする。呼び出し側
+        (mpc_controller) が V2X の実測から予測誤差を出して渡す。
+        """
+        self.slack_weight = max(0.0, float(weight))
+        if hard_extra is not None:
+            self.slack_hard_extra = max(0.0, float(hard_extra))
+        if slack_max is not None:
+            self.slack_max = max(0.0, float(slack_max))
 
     def update_e_y_center_blend(self, e_y_center_blend: float):
         self.e_y_center_blend = float(np.clip(e_y_center_blend, 0.0, 1.0))
@@ -340,6 +361,39 @@ class MPC:
         # 完全な制約行列
         A_full = sparse.vstack([Aeq, A_inequality], format='csc')
 
+        # 【スラック変数・2026-08-03】横位置(e_y)のコリドー制約を
+        # 「絶対に破れない制約」から「破ると高い代償を払う制約」に変える。
+        #
+        # なぜ要るか: 実測で追い越しモード時に safety_margin の緩和が 14回/レース
+        # 発火していた。現行の対処は margin を5段階緩めて **最大5回解き直す** もので、
+        # 制御周期を削る（制御周期は壁ペナルティを作る隠れ変数）。スラックなら1回で解ける。
+        #
+        # 構造: 決定変数を N 本増やす z' = [x, u, s]。e_y の箱制約は壁（外側の絶対線）
+        # まで緩め、本来のコリドーは
+        #     e_y_k - s_k <= ub_k ,  e_y_k + s_k >= lb_k ,  0 <= s_k <= s_max
+        # というソフト制約として別行で課す。コストに w*s_k（+微小な二次項）を足す。
+        #
+        # ⚠️ slack_weight <= 0 なら一切構築しない（＝従来と完全に同一）。既定は 0。
+        n_slack = N if self.slack_weight > 0.0 else 0
+        if n_slack > 0:
+            n_z = nx_N + nu_N
+            zeros_eq = sparse.csc_matrix((A_full.shape[0], n_slack))
+            A_full = sparse.hstack([A_full, zeros_eq], format='csc')
+            # e_y は各ステップの状態ベクトルの先頭成分
+            rows_u = np.zeros((n_slack, n_z + n_slack))
+            rows_l = np.zeros((n_slack, n_z + n_slack))
+            for k in range(n_slack):
+                ey_idx = self.nx * (k + 1)
+                rows_u[k, ey_idx] = 1.0
+                rows_u[k, n_z + k] = -1.0     # e_y - s <= ub
+                rows_l[k, ey_idx] = 1.0
+                rows_l[k, n_z + k] = 1.0      # e_y + s >= lb
+            slack_box = sparse.hstack(
+                [sparse.csc_matrix((n_slack, n_z)), sparse.eye(n_slack)], format='csc')
+            A_full = sparse.vstack(
+                [A_full, sparse.csc_matrix(rows_u), sparse.csc_matrix(rows_l), slack_box],
+                format='csc')
+
         # 境界制約の構築
         x0 = np.array(self.model.spatial_state[:])
         leq = np.hstack([-x0, uq])
@@ -358,18 +412,40 @@ class MPC:
         l = np.hstack([leq, lineq_basic, lineq_rate])
         u = np.hstack([ueq, uineq_basic, uineq_rate])
 
+        if n_slack > 0:
+            # 箱制約側の e_y は壁（外側）まで緩める。ここを緩めないとスラックが働かない。
+            soft_lb = l[len(leq):len(leq) + nx_N][self.nx::self.nx].copy()
+            soft_ub = u[len(leq):len(leq) + nx_N][self.nx::self.nx].copy()
+            hard = self.slack_hard_extra
+            l[len(leq):len(leq) + nx_N][self.nx::self.nx] = soft_lb - hard
+            u[len(leq):len(leq) + nx_N][self.nx::self.nx] = soft_ub + hard
+            inf = np.inf
+            l = np.hstack([l,
+                           np.full(n_slack, -inf), soft_lb, np.zeros(n_slack)])
+            u = np.hstack([u,
+                           soft_ub, np.full(n_slack, inf),
+                           np.full(n_slack, self.slack_max)])
+
         # コスト行列
-        P = sparse.block_diag([
+        P_blocks = [
             sparse.kron(sparse.eye(N), self.Q),
             self.QN,
             sparse.kron(sparse.eye(N), self.R)
-        ], format='csc')
+        ]
+        if n_slack > 0:
+            # 二次項は条件数を保つための微小値。効かせたいのは下の線形項のほう。
+            P_blocks.append(sparse.eye(n_slack) * 1e-3)
+        P = sparse.block_diag(P_blocks, format='csc')
 
         q = np.hstack([
             -np.tile(np.diag(self.Q.toarray()), N) * xr[:-self.nx],
             -self.QN.dot(xr[-self.nx:]),
             -np.tile(np.diag(self.R.toarray()), N) * ur
         ])
+        if n_slack > 0:
+            # 【ここが代償】違反量に比例した高いコスト。重みは走行中に更新される
+            # （update_slack_weight。相手が読めないほど大きくする）。
+            q = np.hstack([q, np.full(n_slack, self.slack_weight)])
 
         # オプティマイザの設定
         self.optimizer = osqp.OSQP()
