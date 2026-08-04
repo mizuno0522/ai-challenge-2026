@@ -53,6 +53,14 @@ from multi_purpose_mpc_ros_msgs.msg import AckermannControlBoostCommand, PathCon
 from multi_purpose_mpc_ros.tools.reference_velocity_configulator import ReferenceVelocityConfigulator
 
 
+# 低速時の外側寄せ: ROS パラメータ名 -> MPC.update_low_speed_widen() の引数名
+WIDEN_PARAMS = {
+    "low_speed_widen": "widen",
+    "widen_v_lo": "v_lo",
+    "widen_v_hi": "v_hi",
+    "widen_kappa_th": "kappa_th",
+}
+
 RED = ColorRGBA(r=1.0, g=0.0, b=0.0, a=1.0)
 YELLOW = ColorRGBA(r=1.0, g=1.0, b=0.0, a=1.0)
 CYAN = ColorRGBA(r=0.0, g=156.0 / 255.0, b=209.0 / 255.0, a=1.0)
@@ -163,6 +171,20 @@ class MPCController(Node):
     ESCAPE_FWD_SPEED = 2.0        # m/s magnitude (~7km/h)
     ESCAPE_FWD_MAX_DISTANCE = 8.0 # m
     ESCAPE_FWD_MAX_DURATION = 4.0 # s
+    # 【前後を切り替える前に、最低これだけ動く・2026-08-04】
+    # bt_navigator は前進/後退を同じトピックで交互に出すので、こちらは指示どおりに
+    # 何度でも反転していた。負けたレース(25)の最後の125秒を測ると:
+    #   ・前後の入れ替え 26回、1フェーズの継続は **中央 0.60秒 / 0.21m**
+    #     （62%が1秒未満、77%が0.5m未満で反転）
+    #   ・走行距離 88.8m に対し **正味の移動は 4.2m**
+    #   ・前進フェーズ開始時の最寄り他車は中央36.2m、壁まで0.6m未満は7%
+    #     ＝他車にも壁にも塞がれておらず、空いている場所でその場で揺れていた
+    # AWSIM の後退はギア切替を伴うので、0.6秒ごとの反転はギアを切り替え続けるだけで
+    # 速度が乗らない。どちらかに「動ききる」まで反転を保留する。
+    # ⚠️ 両方を満たさない限り保留する（時間 **かつ** 距離）。距離だけにすると、
+    # 本当に閊えていて1cmも動けない場面で永久に反転できなくなる。
+    ESCAPE_MIN_PHASE_SEC = 1.5    # s
+    ESCAPE_MIN_PHASE_M = 1.0      # m
     # bt_navigator alternates reverse / forward to rock the car free, so the cooldown
     # only needs to stop gear thrash -- it must stay well below its forward_sec (2.5s)
     # or it would refuse every second half of the cycle and the car stays wedged.
@@ -199,6 +221,10 @@ class MPCController(Node):
         # コリドー違反の代償を「相手の読めなさ」に連動させるために使う。
         self._rival_pred_err = 0.0
         self._last_pred = None
+        # 宣言前に _v2x_callback が走っても落ちないよう、既定値をここで持たせる
+        # （実際の値は declatre_parameters() が seed する）。
+        self._slack_base_weight = 0.0
+        self._slack_err_gain = 2.0
         # 予測の的中を測る先読み時間[s]。V2X の配信周期に合わせる。
         self._pred_check_dt = 0.2
         # 追い越しモードの状態と、復帰用に退避した平常時の値
@@ -317,6 +343,20 @@ class MPCController(Node):
             # 詳細は core/MPC.py の _init_problem() 内 xr[e_y] のコメント。
             self.declare_parameter(
                 "e_y_center_blend", float(getattr(mpc_cfg, "e_y_center_blend", 1.0)))
+            # 【低速時の外側寄せ・2026-08-04】コーナーで壁に近づくのは低速のときだけ、
+            # かつ必ずイン側という実測（最新レース6周で T1〜T8 の最接近が全部イン、
+            # 0.57〜1.08m、そのときの速度 1.26〜3.52m/s）に対する対処。
+            # 0.0 = 無効（既定）。詳細は core/MPC.py の "低速時の外側寄せ"。
+            self.declare_parameter(
+                "low_speed_widen", float(getattr(mpc_cfg, "low_speed_widen", 0.0)))
+            self.declare_parameter(
+                "widen_v_lo", float(getattr(mpc_cfg, "widen_v_lo", 2.0)))
+            self.declare_parameter(
+                "widen_v_hi", float(getattr(mpc_cfg, "widen_v_hi", 5.0)))
+            self.declare_parameter(
+                "widen_kappa_th", float(getattr(mpc_cfg, "widen_kappa_th", 0.06)))
+            # ⚠️ ここで self._mpc を触ってはいけない。この関数は __init__ の早い段階で
+            # 走り、_mpc が作られるのはもっと後（create_mpc）。seed は create_mpc 側で行う。
             # 【追い越しモード・2026-08-02】
             # MPC は横方向の追従目標がコリドー(壁)の中点なので、追い越しで経路を横へ
             # ずらしても目標が動かず、**車線中央へ戻ろうとして詰まる**（MPC.py:272。
@@ -343,6 +383,14 @@ class MPCController(Node):
             self.declare_parameter("slack_err_gain", 2.0)
             self.declare_parameter("slack_hard_extra", 0.6)
             self.declare_parameter("slack_max", 0.6)
+            # ⚠️ 読み出しは必ずここで行う。_initialize() 側で読むと宣言前になり
+            # ParameterNotDeclaredException でノードが落ちる（q_psi_offset と同じ）。
+            self._slack_base_weight = float(self.get_parameter("slack_weight").value)
+            self._slack_err_gain = float(self.get_parameter("slack_err_gain").value)
+            self._mpc.update_slack_weight(
+                self._slack_base_weight,
+                float(self.get_parameter("slack_hard_extra").value),
+                float(self.get_parameter("slack_max").value))
             # 操舵まわりも走行中に振れるようにする（2026-07-28 追加）。どちらも
             # MPC 側は毎tick読み直す（_init_problem が input_constraints を、
             # get_control が max_steering_rate を都度参照する）ので即座に反映される。
@@ -376,6 +424,8 @@ class MPCController(Node):
             self.declare_parameter("reverse_max_duration", self.REVERSE_MAX_DURATION)
             self.declare_parameter("reverse_cooldown", self.REVERSE_COOLDOWN)
             self.declare_parameter("escape_fwd_speed", self.ESCAPE_FWD_SPEED)
+            self.declare_parameter("escape_min_phase_sec", self.ESCAPE_MIN_PHASE_SEC)
+            self.declare_parameter("escape_min_phase_m", self.ESCAPE_MIN_PHASE_M)
 
         def param_cb(parameters):
             cfg_mpc = self._cfg.mpc # type: ignore
@@ -518,6 +568,12 @@ class MPCController(Node):
                     self._mpc.update_e_y_center_blend(param.value)
                     self.get_logger().warn(f"e_y_center_blend was updated to '{param.value}'")
 
+                elif (param.name in WIDEN_PARAMS
+                      and param.type_ == Parameter.Type.DOUBLE):
+                    self._mpc.update_low_speed_widen(
+                        **{WIDEN_PARAMS[param.name]: float(param.value)})
+                    self.get_logger().warn(f"{param.name} was updated to '{param.value}'")
+
                 elif param.name == "wp_id_offset" and param.type_ == Parameter.Type.INTEGER:
                     mpc_cfg.wp_id_offset = param.value
                     self._mpc.update_wp_id_offset(param.value)
@@ -525,7 +581,8 @@ class MPCController(Node):
 
                 elif (param.name in ("reverse_speed", "reverse_accel",
                                      "reverse_max_distance", "reverse_max_duration",
-                                     "reverse_cooldown", "escape_fwd_speed")
+                                     "reverse_cooldown", "escape_fwd_speed",
+                                     "escape_min_phase_sec", "escape_min_phase_m")
                       and param.type_ == Parameter.Type.DOUBLE):
                     # 次の tick から効く。実行中の後退にも即座に反映されるが、
                     # 距離・時間上限は開始時ではなく毎tick比較なので途中で縮めれば
@@ -537,6 +594,8 @@ class MPCController(Node):
                         "reverse_max_duration": "REVERSE_MAX_DURATION",
                         "reverse_cooldown": "REVERSE_COOLDOWN",
                         "escape_fwd_speed": "ESCAPE_FWD_SPEED",
+                        "escape_min_phase_sec": "ESCAPE_MIN_PHASE_SEC",
+                        "escape_min_phase_m": "ESCAPE_MIN_PHASE_M",
                     }[param.name]
                     setattr(self, attr, float(param.value))
                     self.get_logger().warn(f"{attr} was updated to '{param.value}'")
@@ -544,6 +603,13 @@ class MPCController(Node):
             return SetParametersResult(successful=True)
 
         declatre_parameters()
+        # 宣言した値を MPC へ流し込む。ここは _initialize() の **後** に走るので
+        # self._mpc は既にある。launch の -p や params-file による上書きは
+        # declare_parameter の時点で入っているが、set パラメータのコールバックは
+        # 初期宣言では呼ばれないため、ここで一度だけ明示的に押し込む必要がある。
+        self._mpc.update_low_speed_widen(
+            **{arg: float(self.get_parameter(name).value)
+               for name, arg in WIDEN_PARAMS.items()})
         self.add_on_set_parameters_callback(param_cb)
 
     def _initialize(self) -> None:
@@ -619,15 +685,24 @@ class MPCController(Node):
                 self._cfg.reference_path.use_path_constraints_topic,
                 mpc_cfg.use_max_kappa_pred)
 
+            # ⚠️ スラックの値をここで読んではいけない。この関数は _initialize() から
+            # 呼ばれ、パラメータの宣言 (declatre_parameters) より **先に** 走るため
+            # ParameterNotDeclaredException でノードが起動時に落ちる（上の
+            # q_psi_offset と同じ罠。2026-08-03 実測: 車が1周も走らなかった）。
+            # 宣言と同じ場所で seed する。
             # 横偏差の追従目標（0.0=参照線 / 1.0=走路中心）。config に無ければ従来どおり。
-            mpc.update_slack_weight(
-                float(self.get_parameter("slack_weight").value),
-                float(self.get_parameter("slack_hard_extra").value),
-                float(self.get_parameter("slack_max").value))
-            self._slack_base_weight = float(self.get_parameter("slack_weight").value)
-            self._slack_err_gain = float(self.get_parameter("slack_err_gain").value)
             mpc.update_e_y_center_blend(
                 float(getattr(cfg_mpc, "e_y_center_blend", 1.0)))
+            # 低速時の外側寄せ。⚠️ ここで get_parameter を使ってはいけない。create_mpc は
+            # __init__ の _initialize() から呼ばれ、パラメータ宣言 (_setup_parameters_callback)
+            # は **その後** に走る。2026-08-04 の eval で ParameterNotDeclaredException により
+            # mpc_controller が起動時に落ちた。launch/ros2 param 側の値は宣言直後に
+            # _setup_parameters_callback() が改めて push する。
+            mpc.update_low_speed_widen(
+                widen=float(getattr(cfg_mpc, "low_speed_widen", 0.0)),
+                v_lo=float(getattr(cfg_mpc, "widen_v_lo", 2.0)),
+                v_hi=float(getattr(cfg_mpc, "widen_v_hi", 5.0)),
+                kappa_th=float(getattr(cfg_mpc, "widen_kappa_th", 0.06)))
 
             return mpc_cfg, mpc
 
@@ -931,13 +1006,17 @@ class MPCController(Node):
         self._odom = msg
 
     def _on_slack_weight(self, msg) -> None:
-        """コリドー違反の代償を更新する。bt_navigator が走行中に決めて配る。"""
+        """コリドー違反の代償を更新する。単位は Q[e_y] の倍率（無次元）。
+
+        ⚠️ 絶対値ではない。絶対値を配って車がコース外へ出た実測がある
+        （MPC.py の __init__ のコメント参照）。
+        """
         try:
             w = float(msg.data)
             if not math.isfinite(w) or w < 0.0:
                 return
             self._mpc.update_slack_weight(w)
-            self.get_logger().info(f"🎲 違反の代償を {w:.1f} に更新",
+            self.get_logger().info(f"🎲 違反の代償を Q[e_y]x{w:.2f} に更新",
                                    throttle_duration_sec=5.0)
         except Exception as ex:
             self.get_logger().warn(f"スラック重みの更新に失敗: {ex}", once=True)
@@ -1269,6 +1348,21 @@ class MPCController(Node):
                 seg_t = (now - self._reverse_started_at).nanoseconds / 1e9
                 seg_d = float(np.hypot(pose.x - self._reverse_start_xy[0],
                                        pose.y - self._reverse_start_xy[1]))
+                held = (seg_t < self.ESCAPE_MIN_PHASE_SEC and
+                        seg_d < self.ESCAPE_MIN_PHASE_M)
+            else:
+                held = False
+
+            if held:
+                # まだ動ききっていないので反転を保留し、今のフェーズを続ける。
+                # _escape_direction を戻すのが要点で、ギア・速度・上限の選択・終了ログの
+                # すべてがこの1変数を見ているため、ここを直せば下流は自動的に揃う。
+                self._escape_direction = self._escape_active_direction
+                self.get_logger().warn(
+                    f"Escape phase hold: まだ {seg_t:.1f}s / {seg_d:.2f}m しか動いていない"
+                    f"（最低 {self.ESCAPE_MIN_PHASE_SEC}s または {self.ESCAPE_MIN_PHASE_M}m）",
+                    throttle_duration_sec=1.0)
+            elif self._escape_direction != self._escape_active_direction:
                 self.get_logger().warn(
                     f"Escape phase switched "
                     f"{'REV' if self._escape_active_direction < 0 else 'FWD'}"

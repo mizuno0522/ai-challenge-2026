@@ -4,8 +4,11 @@
        of the MPC controller via /awsim/status and /awsim/cmd (see the sw-class
        interface spec). Track selection mirrors control/mpc.launch.xml. -->
   <arg name="track" default="citycircuit"/>
+  <!-- ⚠️ MPC が走る線と同じ CSV にすること（config.yaml の csv_path）。
+       traj_mincurv_opt.csv を指していた頃は、boost_windows_s の s が実際に走る線の
+       s と最大1.6m/全長で4.2m ずれていた。 -->
   <arg name="trajectory_csv"
-       default="$(eval &quot;'env/final_ver3/traj_mincurv_opt.csv' if '$(var track)' == 'citycircuit' else 'env/' + '$(var track)' + '/traj_mincurv.csv'&quot;)"/>
+       default="$(eval &quot;'env/final_ver3/traj_mincurv_opt2.csv' if '$(var track)' == 'citycircuit' else 'env/' + '$(var track)' + '/traj_mincurv.csv'&quot;)"/>
   <!-- Whether a rival is close ahead is decided by bt_navigator, which publishes
        /bt_navigator/boost_permitted. Set this to false only when bt_navigator is not
        running, otherwise the boost can never fire (see BoostSupervisor's docstring). -->
@@ -28,6 +31,15 @@
          2026-07-28実測: 3.0 にすると発進ブーストを失い1周目が 47.56→51.27s に悪化した。
          この車は加速が律速なのでスタンディングスタートが最も効く。 -->
     <param name="min_speed_mps" value="0.5"/>
+    <!-- 撃つ場所を長い直線2本に限る。T1出口→T2進入(37m) と T3出口→T4進入(35m)。
+         コーナー番号と s の対応は aichallenge/utils/course_map.py を参照。
+         空にすると従来の「18m以上の直線の入口」判定に戻る。 -->
+    <param name="boost_windows_s" value="[26.0, 63.0, 132.0, 167.0]"/>
+    <param name="window_min_remaining_m" value="20.0"/>
+    <!-- すでに出ているときは温存する。最新レース6周の実測では、詰まらずに走れた周の
+         この2区間の速度は 窓1で8.0〜9.5 / 窓2で7.5〜8.1 m/s、詰まった周は0.3〜6.6 m/s。
+         6.5 なら清走では撃たず、詰まった周だけ撃つ（窓2の余裕が1.0m/s）。 -->
+    <param name="max_speed_to_boost_mps" value="6.5"/>
     <param name="require_permission" value="$(var require_permission)"/>
   </node>
 </launch>

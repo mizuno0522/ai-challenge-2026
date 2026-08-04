@@ -109,6 +109,14 @@ private:
   // やめ、この判断に従うようにするための出力（詳細は on_timer 参照）。
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_boost_permitted_;
   double boost_clearance_m_ = 15.0;
+  // 【スタートのブーストはグリッド位置で決める・2026-08-04】
+  // スタート窓では前方クリアランスを免除している（グリッドは車間3.7mなので絶対に
+  // 成立しないため）。ただしその免除は「前が空いている」ときに意味があるもので、
+  // 3番手スタートでは前と横に車がいるので加速しても行き場がない。
+  // レース開始時に前方にいる台数からグリッド位置を1回だけ確定し、
+  // start_boost_max_grid 以内のときだけ免除する。0 = まだ判っていない。
+  int grid_position_ = 0;
+  int start_boost_max_grid_ = 2;
   // 現在ベース軌道へ適用している横オフセット量[m]（符号つき）。mpc_controller が
   // これを見て追従重み Q[e_psi] を一時的に下げる。オフセットを出しているのに車が
   // そこへ寄らないという不具合の対策で、詳細は publish_applied_offset() を参照。

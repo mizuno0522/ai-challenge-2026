@@ -69,6 +69,19 @@ class BoostSupervisor(Node):
         # back to firing on the race-state and geometry gates alone. The launch file
         # wires this to the same condition that decides whether bt_navigator starts.
         self.declare_parameter('require_permission', True)
+        # 【撃つ場所を2本の長い直線に限る・2026-08-04】
+        # これまでは「18m以上の直線の入口(6m以内)」ならどこでもよかった。コース図で
+        # 数えると条件を満たす直線は6本あり、短いほうで撃つと加速しきる前にコーナーへ
+        # 入ってしまう。長さで上位2本 s=26-63(37m) と s=132-167(35m) に限定する。
+        # ⚠️ s はここで読む trajectory_csv 上の距離。MPC と同じ CSV を渡すこと。
+        # 空リストにすると従来の「直線の入口」判定に戻る。
+        self.declare_parameter('boost_windows_s', [26.0, 63.0, 132.0, 167.0])
+        # 区間に入っていても、残りがこれ未満なら撃たない（加速が乗る前に終わる）。
+        self.declare_parameter('window_min_remaining_m', 20.0)
+        # 【速度が落ちているときだけ撃つ】直線をすでに全開で走れているなら、ブーストの
+        # 上積みは小さい。前が詰まって速度を失ったあとの立ち上がりに使うほうが戻りが
+        # 大きい。この車の直線の頭打ちは実測で 8.5〜9.5 m/s なので、それを下回る値。
+        self.declare_parameter('max_speed_to_boost_mps', 7.0)
 
         csv_path = self.get_parameter('trajectory_csv').get_parameter_value().string_value
         if not csv_path:
@@ -85,6 +98,11 @@ class BoostSupervisor(Node):
         self._straight_kappa_threshold = float(self.get_parameter('straight_kappa_threshold').value)
         self._min_speed_mps = float(self.get_parameter('min_speed_mps').value)
         self._require_permission = bool(self.get_parameter('require_permission').value)
+        self._boost_windows = self._parse_windows(
+            self.get_parameter('boost_windows_s').value)
+        self._window_min_remaining_m = float(
+            self.get_parameter('window_min_remaining_m').value)
+        self._max_speed_to_boost = float(self.get_parameter('max_speed_to_boost_mps').value)
 
         self._odom = None
         self._boost_remaining = 0.0
@@ -139,6 +157,28 @@ class BoostSupervisor(Node):
             self._kappa, wp_id, self._resolution, self._straight_kappa_threshold)
         return entry <= self._max_entry_m
 
+    def _parse_windows(self, raw) -> list:
+        """[lo, hi, lo, hi, ...] を [(lo, hi), ...] にする。奇数個なら末尾を捨てる。"""
+        vals = [float(z) for z in (raw or [])]
+        if len(vals) % 2 == 1:
+            self.get_logger().warn(
+                f'boost_windows_s の要素数が奇数({len(vals)})。末尾を無視する')
+            vals = vals[:-1]
+        out = []
+        for lo, hi in zip(vals[0::2], vals[1::2]):
+            if hi <= lo:
+                self.get_logger().warn(f'boost_windows_s の区間 [{lo}, {hi}] を無視する')
+                continue
+            out.append((lo, hi))
+        return out
+
+    def _window_remaining_m(self, s_now: float):
+        """今いるブースト区間の残り[m]。区間外なら None。"""
+        for lo, hi in self._boost_windows:
+            if lo <= s_now <= hi:
+                return hi - s_now
+        return None
+
     def _is_permitted_by_planner(self) -> bool:
         if not self._require_permission:
             return True
@@ -185,14 +225,25 @@ class BoostSupervisor(Node):
 
         pose = self._odom.pose.pose.position
         wp_id = self._closest_wp_id(pose.x, pose.y)
+        speed = float(self._odom.twist.twist.linear.x)
+        s_now = float(self._s[wp_id])
 
-        if not self._is_straight_entry(wp_id):
-            return
+        if self._boost_windows:
+            remaining = self._window_remaining_m(s_now)
+            if remaining is None or remaining < self._window_min_remaining_m:
+                return  # 指定した長い直線の中で、加速が乗りきるだけ残っている場所だけ
+            if speed > self._max_speed_to_boost:
+                return  # すでに出ているので温存する
+            where = f's={s_now:.0f}m (残り{remaining:.0f}m)'
+        else:
+            if not self._is_straight_entry(wp_id):
+                return
+            where = f'wp {wp_id}'
         if not self._is_permitted_by_planner():
             return
 
         self.get_logger().info(
-            f'Boost triggered at wp {wp_id} (lap={self._lap_count}, '
+            f'Boost triggered at {where} v={speed:.1f}m/s (lap={self._lap_count}, '
             f'lap_time={self._this_lap_time:.1f}s, remaining={self._boost_remaining:.0f})')
         self._last_fired_at = now
         self._fire()

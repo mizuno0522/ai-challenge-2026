@@ -61,12 +61,40 @@ class MPC:
         # 追加: 横偏差 e_y の追従目標をどこに置くか。詳細は _init_problem() の
         # "Update dynamic state constraints" のコメント参照。1.0 で従来どおり。
         self.e_y_center_blend = 1.0
+        # 追加: 低速時にコーナーの外側へ寄せる量。0.0 で無効＝従来と完全に同一。
+        # 詳細は _init_problem() の "低速時の外側寄せ" のコメント参照。
+        self.low_speed_widen = 0.0
+        self.widen_v_lo = 2.0
+        self.widen_v_hi = 5.0
+        self.widen_kappa_th = 0.06
         # スラック（コリドー違反を許す代わりに代償を払う）。0 で無効＝従来と同一。
-        self.slack_weight = 0.0
+        #
+        # 【単位は Q[e_y] の倍率・2026-08-03 実測で修正】当初これは**絶対値**の
+        # コスト係数だった。bt_navigator が 100000 を配ったところ、車はコリドーを
+        # 常時 0.6m 破って壁に当たり続け、後退221回・脱出20サイクル・参照線から
+        # 5.35m 外れてピットインした（基準は後退16回・3周完走）。
+        #
+        # 理由は損得勘定である。追従コストは二次 Q[e_y]*(e_y-目標)^2、スラックの
+        # 代償は線形 w*s なので、破る/破らないの分岐点は
+        #     2 * Q[e_y] * δ = w   →   δ = w / (2*Q[e_y])
+        # 実測の Q[e_y]=1e6 に対し w=61350 では δ=0.031m。**目標が3cm はみ出せば
+        # 破るほうが安い**ので、コーナーでは常時上限まで使い切る。
+        #
+        # そもそも bt_navigator は Q を知らない。コスト行列のスケールを知らない
+        # ノードが、そのコストと直接比較される絶対値を決める構造が誤りだった。
+        # ここでは **Q[e_y] の倍率**として受け取り、掛けるのは MPC の仕事にする。
+        #   倍率 1  → 分岐点 0.50m（まだ緩い）
+        #   倍率 4  → 分岐点 2.0m（コリドー半幅相当。ほぼ実行不能時のみ）
+        #   倍率 10 → 事実上「解けないときだけ」＝本来のスラックの使い方
+        self.slack_q_scale = 0.0
         # 箱制約側をどれだけ外へ逃がすか[m]（＝違反の許容上限の外枠）。
         self.slack_hard_extra = 0.6
         # 1ステップあたりの違反量の上限[m]。
         self.slack_max = 0.6
+        # スラックが実際どれだけ使われたかの観測（飽和しているかを見る）。
+        self._slack_peak = 0.0
+        self._slack_used_ticks = 0
+        self._slack_total_ticks = 0
         # 既存の初期化
         self.current_prediction = None
         self.infeasibility_counter = 0
@@ -106,16 +134,19 @@ class MPC:
         arr = np.asarray(control_signals, dtype=float)
         return bool(np.all(np.isfinite(arr)) and np.all(np.abs(arr) < 1e6))
 
-    def update_slack_weight(self, weight: float, hard_extra: float = None,
+    def update_slack_weight(self, scale: float, hard_extra: float = None,
                            slack_max: float = None):
-        """コリドー違反の代償を更新する。
+        """コリドー違反の代償を更新する。単位は **Q[e_y] の倍率**（無次元）。
 
-        レースでは相手の動きで結果が変わる。**重みを固定値にしてはいけない**。
+        レースでは相手の動きで結果が変わる。**固定値にしてはいけない**。
         相手の動きが読めている（予測が当たっている）ときは近づいてよいので安く、
-        読めないときは離れるべきなので高くする。呼び出し側
-        (mpc_controller) が V2X の実測から予測誤差を出して渡す。
+        読めないときは離れるべきなので高くする。呼び出し側 (bt_navigator) が
+        相手の読めなさとこの先のコース幅から決めて配る。
+
+        ⚠️ 絶対値ではなく倍率であること。理由は __init__ のコメント参照
+        （絶対値で配って車がコース外へ出た実測がある）。
         """
-        self.slack_weight = max(0.0, float(weight))
+        self.slack_q_scale = max(0.0, float(scale))
         if hard_extra is not None:
             self.slack_hard_extra = max(0.0, float(hard_extra))
         if slack_max is not None:
@@ -123,6 +154,17 @@ class MPC:
 
     def update_e_y_center_blend(self, e_y_center_blend: float):
         self.e_y_center_blend = float(np.clip(e_y_center_blend, 0.0, 1.0))
+
+    def update_low_speed_widen(self, widen: float = None, v_lo: float = None,
+                               v_hi: float = None, kappa_th: float = None):
+        if widen is not None:
+            self.low_speed_widen = max(0.0, float(widen))
+        if v_lo is not None:
+            self.widen_v_lo = max(0.0, float(v_lo))
+        if v_hi is not None:
+            self.widen_v_hi = max(self.widen_v_lo + 1e-3, float(v_hi))
+        if kappa_th is not None:
+            self.widen_kappa_th = max(0.0, float(kappa_th))
 
     def update_N(self, N: int):
         """ホライズン長を走行中に変更する。
@@ -220,23 +262,29 @@ class MPC:
         # 高速域では補償が足りない。steer_delay_time > 0 のとき、現在速度から
         #    offset = round(v * steer_delay_time / resolution)
         # を毎tick求める。0 のとき（既定）は従来どおり固定値のままで挙動は一切変わらない。
+        # current_control は [v0, delta0, v1, delta1, ...] の並び（nu=2）。偶数番目が
+        # 速度なので、先頭が「今まさに出している速度指令」にあたる。TemporalState は
+        # (x, y, psi) しか持たず速度を含まないため、ここから取るのが最も素直。
+        v_now = 0.0
+        if self.current_control is not None and len(self.current_control) > 0:
+            v_now = max(0.0, float(self.current_control[0]))
+        if v_now <= 0.0:
+            # 初回tickなど指令がまだ無いときは、その地点の目標速度で代用する。
+            v_now = float(self.model.reference_path.get_waypoint(self.model.wp_id).v_ref)
+
         if self.steer_delay_time > 0.0:
             resolution = self.model.reference_path.resolution
-            # current_control は [v0, delta0, v1, delta1, ...] の並び（nu=2）。偶数番目が
-            # 速度なので、先頭が「今まさに出している速度指令」にあたる。TemporalState は
-            # (x, y, psi) しか持たず速度を含まないため、ここから取るのが最も素直。
-            v_now = 0.0
-            if self.current_control is not None and len(self.current_control) > 0:
-                v_now = max(0.0, float(self.current_control[0]))
-            if v_now <= 0.0:
-                # 初回tickなど指令がまだ無いときは、その地点の目標速度で代用する。
-                v_now = float(self.model.reference_path.get_waypoint(self.model.wp_id).v_ref)
             dynamic_offset = int(round(v_now * self.steer_delay_time / max(resolution, 1e-6)))
             # 固定値を上限にはしない（高速域では2を超えるのが正しい）が、暴走を防ぐため
             # ホライズンの半分までに制限する。
             self.model.wp_id += max(0, min(dynamic_offset, self.N // 2))
         else:
             self.model.wp_id += self.wp_id_offset
+
+        # 参照経路そのものの曲率（符号つき、左旋回が正）をホライズンぶん集める。
+        # kappa_pred は「直前の解の舵角」から作った予測なので、道の曲がり方を見たい
+        # 用途（低速時の外側寄せ）には参照側のこちらを使う。
+        kappa_ref_arr = np.zeros(N)
 
         # Iterate over horizon
         for n in range(N):
@@ -245,6 +293,7 @@ class MPC:
             next_waypoint = self.model.reference_path.get_waypoint(self.model.wp_id + n + 1)
             delta_s = next_waypoint - current_waypoint
             kappa_ref = current_waypoint.kappa
+            kappa_ref_arr[n] = kappa_ref
 
             # Clip reference velocity
             v_ref = np.clip(current_waypoint.v_ref, self.input_constraints['umin'][0], self.input_constraints['umax'][0])
@@ -334,8 +383,31 @@ class MPC:
         # コリドー [lb, ub] へのクリップは残すので、参照線が壁に safety_margin より
         # 近い区間では自動的に安全側へ寄る。1.0 で旧挙動に完全一致する
         # （lb <= mid <= ub なのでクリップは無効化される）。
+        # 【低速時の外側寄せ・2026-08-04】
+        # レースライン traj_mincurv_opt2 は各コーナーの頂点で内側の壁ぎりぎり
+        # （占有格子で 1.75m ＝最適化時の下限）を通る。高速で通るぶんには車が外へ
+        # 逃げるので当たらないが、低速では横滑りが出ないぶん車は線を正確になぞり、
+        # そのままイン側の壁へ寄る。
+        #
+        # 実測（最新レース rosbag2_autoware(24).mcap, 6周）:
+        #   v>5m/s での各コーナー最接近は 1.14〜2.02m でイン/アウトが混ざる。
+        #   全速度での最接近は T1〜T8 の 8個すべてがイン側で 0.57〜1.08m まで詰まり、
+        #   そのときの速度は 1.26〜3.52m/s。つまり壁に近づくのは低速のときだけ。
+        #
+        # 対処: 曲率が widen_kappa_th を超えるコーナーで、速度が widen_v_hi を
+        # 下回るほど目標を外側（旋回方向と逆）へずらす。widen_v_lo 以下で最大。
+        # ⚠️ low_speed_widen = 0.0（既定）なら bias は恒等的に 0 で従来と完全に同一。
+        # ⚠️ コリドー [lb, ub] へのクリップは外側にも効くので、外に寄せすぎて
+        #    アウト側の壁に当たることはない（余地が無ければ寄らないだけ）。
+        if self.low_speed_widen > 0.0:
+            ramp = (self.widen_v_hi - v_now) / (self.widen_v_hi - self.widen_v_lo)
+            scale = self.low_speed_widen * float(np.clip(ramp, 0.0, 1.0))
+            in_corner = np.abs(kappa_ref_arr) > self.widen_kappa_th
+            bias = -np.sign(kappa_ref_arr) * scale * in_corner
+        else:
+            bias = 0.0
         xr[self.nx::self.nx] = np.clip(
-            self.e_y_center_blend * (lb + ub) / 2.0, lb, ub)
+            self.e_y_center_blend * (lb + ub) / 2.0 + bias, lb, ub)
 
         # Get equality matrix
         Ax = sparse.kron(sparse.eye(N + 1), -sparse.eye(self.nx)) + sparse.csc_matrix(A)
@@ -373,8 +445,8 @@ class MPC:
         #     e_y_k - s_k <= ub_k ,  e_y_k + s_k >= lb_k ,  0 <= s_k <= s_max
         # というソフト制約として別行で課す。コストに w*s_k（+微小な二次項）を足す。
         #
-        # ⚠️ slack_weight <= 0 なら一切構築しない（＝従来と完全に同一）。既定は 0。
-        n_slack = N if self.slack_weight > 0.0 else 0
+        # ⚠️ slack_q_scale <= 0 なら一切構築しない（＝従来と完全に同一）。既定は 0。
+        n_slack = N if self.slack_q_scale > 0.0 else 0
         if n_slack > 0:
             n_z = nx_N + nu_N
             zeros_eq = sparse.csc_matrix((A_full.shape[0], n_slack))
@@ -445,7 +517,10 @@ class MPC:
         if n_slack > 0:
             # 【ここが代償】違反量に比例した高いコスト。重みは走行中に更新される
             # （update_slack_weight。相手が読めないほど大きくする）。
-            q = np.hstack([q, np.full(n_slack, self.slack_weight)])
+            # ⚠️ 単位は Q[e_y] の倍率。ここで掛けるのが要点で、これを絶対値のまま
+            # 使うと Q のスケールと釣り合わず常時コリドーを破る（__init__ 参照）。
+            q_e_y = float(self.Q.toarray()[0, 0])
+            q = np.hstack([q, np.full(n_slack, self.slack_q_scale * q_e_y)])
 
         # オプティマイザの設定
         self.optimizer = osqp.OSQP()
@@ -469,10 +544,41 @@ class MPC:
 
         self._init_problem(N, self.model.safety_margin)
 
+        # 【制御ブロックを末尾からではなく明示的に切り出す・2026-08-03】
+        # 決定変数の並びは z = [x : nx*(N+1)][u : nu*N][s : N]。スラックを有効に
+        # すると末尾 N 個が s になるため、従来の dec.x[-N*nu:] は
+        # **ホライズン中盤の制御とスラック値を混ぜて**取り出してしまう。
+        #   ・control_signals[0],[1] が第1ステップではなく中盤の指令になる
+        #   ・use_control_signals に s の 0 が混ざり np.all() が常に False になって、
+        #     毎tick 緩和ループが5回空回りし制御周期を削る
+        # slack_q_scale=0（既定）でも同じ値になるので、常にこちらを使う。
+        u_ofs = self.nx * (N + 1)
+        s_ofs = u_ofs + N * nu
+
         try:
             dec = self.optimizer.solve()
-            control_signals = np.array(dec.x[-N*nu:])
+            control_signals = np.array(dec.x[u_ofs:u_ofs + N*nu])
             use_control_signals = control_signals[1::2]
+
+            # 【スラックが実際どれだけ使われたかを観測する・2026-08-03】
+            # 前回は観測が無く、「飽和しているはず」という推測で原因を語るしかなかった。
+            # 上限 slack_max に張り付いているかどうかが、重みが適正かの直接の証拠になる。
+            if self.slack_q_scale > 0.0 and len(dec.x) >= s_ofs + N:
+                s_vec = np.asarray(dec.x[s_ofs:s_ofs + N], dtype=float)
+                if np.all(np.isfinite(s_vec)):
+                    peak = float(np.max(s_vec))
+                    self._slack_total_ticks += 1
+                    if peak > 0.01:
+                        self._slack_used_ticks += 1
+                    self._slack_peak = max(self._slack_peak, peak)
+                    if self._slack_total_ticks % 200 == 0:
+                        logger.warning(
+                            "🎲 スラック実測: 使用 %d/%d tick (%.0f%%), このtickの最大 %.3fm, "
+                            "累計最大 %.3fm / 上限 %.2fm%s",
+                            self._slack_used_ticks, self._slack_total_ticks,
+                            100.0 * self._slack_used_ticks / self._slack_total_ticks,
+                            peak, self._slack_peak, self.slack_max,
+                            "  ⚠️上限に飽和" if self._slack_peak >= self.slack_max - 1e-3 else "")
 
             # 【NaN を失敗として扱う・2026-08-02 実測で修正】
             # OSQP は primal infeasible のとき例外を投げず、dec.x を **NaN で埋めて**
@@ -492,7 +598,7 @@ class MPC:
                     relaxed_safety_margin = self.model.safety_margin * ((5-i) / 5.0)
                     self._init_problem(N, relaxed_safety_margin)
                     dec = self.optimizer.solve()
-                    control_signals = np.array(dec.x[-N*nu:])
+                    control_signals = np.array(dec.x[u_ofs:u_ofs + N*nu])
                     use_control_signals = control_signals[1::2]
 
                     if self.infeasibility_counter == 0 and \

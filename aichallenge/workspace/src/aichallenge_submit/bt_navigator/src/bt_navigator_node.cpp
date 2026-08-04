@@ -40,6 +40,18 @@ constexpr double kPurePursuitHandoverOffsetM = 0.05;
 constexpr double kPurePursuitReleaseOffsetM = 0.02;   // これを下回るまで戻さない
 constexpr double kPurePursuitMinHoldSec = 0.8;        // 一度渡したら最低これだけ保持
 
+// これ以上は緩めない[m]。パラメータ min_overtake_clearance_floor の既定値で、
+// 実行中に ros2 param set で変えられる（A/B のたびに再ビルドしないため）。
+//
+// 【1.32 はこのコースでは高すぎる・2026-08-04 実測】最新レース(24)のログでは
+// 着手判定 170回すべてが見送りで成功0回、うち123件が分離不足。そのときに実際に
+// 使えた分離 sep は 0.68〜1.45m・**中央値1.15m** で、下限1.32でも通るのは
+// 123件中29件(24%)だけだった。下限別の通過数:
+//   1.45(緩和なし) 6件 / 1.32 29件 / 1.20 57件 / 1.10 67件 / 1.00 80件
+// この下限が効くのは「3m/s未満 かつ 前走車30m以内 が5秒以上続いた」ときだけなので、
+// 清走のラップには影響しない。張り付きの損失は1周40〜50秒、接触は10.2秒/件。
+constexpr double kMinSepFloorDefaultM = 1.32;
+
 
 // -----------------------------------------------------------------------------
 // コンストラクタ
@@ -415,6 +427,10 @@ void BtNavigatorNode::init_behavior_tree()
   // 追い越しに必要な中心線間の横分離。実車幅1.45m（両車の半幅の和）が物理的な下限。
   const double min_overtake_clearance =
     this->declare_parameter<double>("min_overtake_clearance", 1.45);
+  // 抜けないまま低速で張り付いたときに、上の要求をどこまで緩めてよいか[m]。
+  // 根拠は kMinSepFloorDefaultM のコメント。
+  const double min_overtake_clearance_floor =
+    this->declare_parameter<double>("min_overtake_clearance_floor", kMinSepFloorDefaultM);
   const double corridor_margin = this->declare_parameter<double>("corridor_margin", 0.8);
   // 【壁越しの他車を拾わない】他車はベース軌道への最近傍投影だけで判定しており、
   // 間に壁があるかは見ていない。占有格子の実測コリドー半幅は中央値2.50m/p5 1.99mなので、
@@ -495,6 +511,9 @@ void BtNavigatorNode::init_behavior_tree()
   // boost_supervisor 側の forward_clearance_m を置き換えるもの（あちらは V2X 配列から
   // 自車を除外しておらず、自車自身との車間0mで常に不許可になっていた）。
   boost_clearance_m_ = this->declare_parameter<double>("boost_clearance_m", 15.0);
+  // スタート窓の前方クリアランス免除を、グリッド何番手まで認めるか。
+  // 3 にすると従来どおり（＝常に免除）、0 にすると発進ブーストを一切撃たない。
+  start_boost_max_grid_ = this->declare_parameter<int>("start_boost_max_grid", 2);
   blackboard_->set("param_time_to_collision", time_to_collision);
   blackboard_->set("param_target_distance", target_distance);
   blackboard_->set("param_offset_d", offset_d);
@@ -508,6 +527,7 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_lateral_clear_margin", lateral_clear_margin);
   blackboard_->set("param_blockade_cluster_gap", blockade_cluster_gap);
   blackboard_->set("param_min_overtake_clearance", min_overtake_clearance);
+  blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
@@ -832,6 +852,11 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double ego_speed = 0.0;
   blackboard_->get("ego_speed", ego_speed);
 
+  // グリッド位置の確定用。前方(s_rel > kGridAheadMargin)にいる他車の台数を数える。
+  // 真横に並んでいる車は s_rel ≒ 0 なので「前」には数えない。
+  constexpr double kGridAheadMargin = 0.5;
+  int ahead_count = 0;
+
   for (const auto & v : msg->vehicles) {
     // 自車自身を除外（IDが一致 or IDが無ければ位置が極端に近いもの）
     if (!ego_vehicle_id_.empty() && v.vehicle_id == ego_vehicle_id_) {
@@ -858,6 +883,10 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 自車が横オフセット中は、生の中心線に対する最至近点探索が1tickだけぶれて
     // s_rel の符号が反転することがある。わずかな後方(-1.0m)まで許容し、
     // 「前方車が一瞬消えた」ように見えるのを防ぐ（下のミスストリークと二重の対策）。
+    if (s_rel > kGridAheadMargin) {
+      ++ahead_count;
+    }
+
     if (s_rel <= -1.0) {
       continue;  // 明確に後方の車は追い越し対象外
     }
@@ -962,6 +991,20 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     if (legacy_before_0801_ ||
         (s_rel > 0.0 && std::abs(ego_lateral - lateral) <= lateral_clear_margin)) {
       forward_s_list.push_back(gap);
+    }
+  }
+
+  // 【グリッド位置の確定・2026-08-04】まだ発進していない（ego_speed < 1.0）うちに、
+  // 前方の台数からグリッド位置を1回だけ決める。走り出したあとの順位変動でここが
+  // 動くと、スタートのブースト判断が周回中にひっくり返ってしまうので latch する。
+  if (grid_position_ == 0 && !msg->vehicles.empty() && ego_speed < 1.0) {
+    bool in_start = false;
+    blackboard_->get("in_start_window", in_start);
+    if (in_start) {
+      grid_position_ = 1 + ahead_count;
+      RCLCPP_INFO(this->get_logger(),
+                  "🏁 グリッド位置 P%d（前方に%d台）。発進ブーストは P%d まで許可",
+                  grid_position_, ahead_count, start_boost_max_grid_);
     }
   }
 
@@ -1455,8 +1498,6 @@ constexpr double kSlackSpeedThreshold = 3.0;
 // 緩め始めるまでの時間[s]と、緩める速さ[m/s]。
 constexpr double kSepSlackStartSec = 5.0;
 constexpr double kSepSlackRatePerSec = 0.05;
-// これ以上は緩めない[m]。車両幅1.45mに対し、これでも重なりは13cmに収まる。
-constexpr double kMinSepFloorM = 1.32;
 // 前走車が「いる」とみなす距離[m]。
 constexpr double kSlackRivalRangeM = 30.0;
 // 停止した相手を避けるときの幾何的な下限。これ以上は短くしない（舵角の上限で
@@ -1665,7 +1706,7 @@ void BtNavigatorNode::update_overtake_viability()
     //   接触(crash)ペナルティ  … 実測 10.2秒/件
     //   抜けずに張り付く       … 1周あたり 40〜50秒
     // 硬い制約ではなく「高い代償を払えば破れる制約」にする。低速のまま抜けない
-    // 時間が延びるほど要求を下げ、kMinSepFloorM で頭打ちにする。
+    // 時間が延びるほど要求を下げ、min_overtake_clearance_floor で頭打ちにする。
     // ⚠️ 速度が出ている間は緩めない（高速の接触は代償が桁違いに大きい）。
     const double now_s_v = this->now().seconds();
     // 前走車が視界にいて、かつ低速のまま張り付いている時間を数える。
@@ -1674,12 +1715,14 @@ void BtNavigatorNode::update_overtake_viability()
     } else {
       slack_since_s_ = 0.0;
     }
+    const double sep_floor = bb_double(blackboard_, "param_min_overtake_clearance_floor",
+                                       kMinSepFloorDefaultM);
     double sep_relief = 0.0;
     if (slack_since_s_ > 0.0) {
       const double held = now_s_v - slack_since_s_;
       if (held > kSepSlackStartSec) {
         sep_relief = std::min((held - kSepSlackStartSec) * kSepSlackRatePerSec,
-                              std::max(0.0, need_sep - kMinSepFloorM));
+                              std::max(0.0, need_sep - sep_floor));
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
           "🪫 %.1f秒抜けられないので要求分離を緩める: %.2fm → %.2fm",
           held, need_sep, need_sep - sep_relief);
@@ -1824,15 +1867,21 @@ void BtNavigatorNode::publish_slack_weight(double ego_s, double closing)
     }
   }
 
-  const double weight = slack_base_weight_
+  // ⚠️ ここが配るのは **Q[e_y] の倍率（無次元）** であって絶対値ではない。
+  // 絶対値を配っていた版は実測で破綻した（2026-08-03: base 100000 を配ったところ
+  // 実効 61350 となり、Q[e_y]=1e6 に対する分岐点が 3cm。コリドーを常時 0.6m 破って
+  // 壁に当たり続け、後退221回・脱出20サイクル・参照線から5.35m 外れてピットイン）。
+  // bt_navigator は Q を知らないので、絶対値を決める資格がない。掛けるのは MPC 側。
+  //   倍率 1 → 分岐点 0.50m / 倍率 4 → 2.0m / 倍率 10 → 事実上「解けないときだけ」
+  const double q_scale = slack_base_weight_
     * (1.0 + slack_unpred_gain_ * unpredictability)
     / (1.0 + slack_room_gain_ * std::max(0.0, room - kRoomBaselineM));
   std_msgs::msg::Float32 msg;
-  msg.data = static_cast<float>(weight);
+  msg.data = static_cast<float>(q_scale);
   pub_slack_weight_->publish(msg);
   RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
-                       "🎲 違反の代償 %.1f（読めなさ %.2fm/s, この先の幅 %.1fm）",
-                       weight, unpredictability, room);
+                       "🎲 違反の代償 Q[e_y]x%.2f（読めなさ %.2fm/s, この先の幅 %.1fm）",
+                       q_scale, unpredictability, room);
 }
 
 void BtNavigatorNode::on_timer()
@@ -2180,9 +2229,17 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
   bool in_start = false;
   blackboard_->get("in_start_window", in_start);
 
+  // 【免除するのは前が空いている番手だけ・2026-08-04】
+  // 上の免除は「最後尾から出るなら加速して前に出るのが正解」という前提だったが、
+  // 3番手スタートでは前と横の両方に車がいるので、加速しても行き場がない。
+  // グリッド位置が start_boost_max_grid 以内のときだけ免除する。
+  // grid_position_ == 0（未確定＝グリッドで他車を一度も見ていない）なら従来どおり。
+  const bool start_boost_ok =
+    in_start && (grid_position_ == 0 || grid_position_ <= start_boost_max_grid_);
+
   std_msgs::msg::Bool msg;
   msg.data = !emergency_stop_active && !stuck_active &&
-             (in_start || !front_valid || front_gap > boost_clearance_m_);
+             (start_boost_ok || !front_valid || front_gap > boost_clearance_m_);
   pub_boost_permitted_->publish(msg);
 }
 
