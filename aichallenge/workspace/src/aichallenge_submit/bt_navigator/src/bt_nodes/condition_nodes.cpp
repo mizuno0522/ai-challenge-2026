@@ -1,6 +1,7 @@
 #include "bt_navigator/bt_nodes/condition_nodes.hpp"
 #include <cmath>
 #include <limits>
+#include "nav_msgs/msg/odometry.hpp"
 #include "rclcpp/rclcpp.hpp"
 
 namespace bt_navigator
@@ -17,6 +18,11 @@ constexpr double kBlockedLateralM = 1.6;
 constexpr double kBlockedPatienceSec = 5.0;
 // 前方車を理由に脱出を打ち切ったあと、再発動を抑える時間[s]。
 constexpr double kEscapeSuppressSec = 10.0;
+// 脱出を諦める閾値。この時間つづいて正味の前進がこの距離未満なら通常走行へ返す。
+// 2026-08-07 本番実測で追加（T8 で215秒回り続けた）。
+constexpr double kEscapeGiveUpSec = 12.0;
+constexpr double kEscapeGiveUpM = 5.0;
+constexpr double kEscapeGiveUpSuppressSec = 8.0;
 // 前方車がこの時間以上その場から動いていないなら、待たずに脱出する[s]。
 // 相手も詰まっているので「待てばどく」が成立しない。2026-08-06 実測で追加。
 constexpr double kFrontStillNoWaitSec = 3.0;
@@ -290,6 +296,8 @@ BT::NodeStatus IsStuck::tick()
     if (is_new_tree_tick) { wrong_way_elapsed_ += dt; }
     if (!engaged_ && wrong_way_elapsed_ >= wrong_way_duration) {
       engaged_ = true;
+      engaged_elapsed_ = 0.0;
+      has_engage_pos_ = false;
       uint64_t episode = 0;
       config().blackboard->get("stuck_episode", episode);
       config().blackboard->set("stuck_episode", episode + 1);
@@ -304,6 +312,45 @@ BT::NodeStatus IsStuck::tick()
 
   // 【ラッチ】一度スタックと判定したら、release_speed_thresholdまで回復するまで解除しない。
   if (engaged_) {
+    // 【脱出を諦める・2026-08-07 本番敗北で追加】
+    // 脱出には打ち切りが無かった。解除条件は「前進速度が出たか」だけなので、
+    // 脱出動作そのものが速度上限10km/hに縛られて条件を満たせないと、永久に回り続ける。
+    // 実測(autoware(32).log, 提出版で敗北): 3周完走(t=205s)以降の280秒のうち
+    // **79%(215秒)を T8(s=276-299) 一箇所**で過ごした。そのとき相手は中央8.16m先で
+    // 塞がれてもおらず、壁までも3.00m あり、**単独で嵌まっていた**。
+    // ログは「脱出を継続中」269回・「後退中」157回。その間に d2 は919m(2.5周)走った。
+    // 一定時間つづき、かつ正味の前進が無ければ、脱出をやめて通常走行へ返す。
+    // 通常走行なら速度上限が外れ、MPCが素直に線へ戻せる可能性がある。
+    // 抑止時間を置くのは、返した直後にまた同じ判定で入り直すのを防ぐため。
+    {
+      nav_msgs::msg::Odometry::SharedPtr odom;
+      config().blackboard->get("current_odom", odom);
+      if (odom != nullptr) {
+        const double ex = odom->pose.pose.position.x;
+        const double ey = odom->pose.pose.position.y;
+        if (!has_engage_pos_) {
+          engage_x_ = ex; engage_y_ = ey; has_engage_pos_ = true;
+        }
+        if (is_new_tree_tick) { engaged_elapsed_ += dt; }
+        const double moved = std::hypot(ex - engage_x_, ey - engage_y_);
+        if (engaged_elapsed_ >= kEscapeGiveUpSec && moved < kEscapeGiveUpM) {
+          RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                      "🏳️ 脱出を諦める: %.0f秒かけて正味 %.2fm しか動けていない"
+                      "（上限%.0f秒/%.1fm）。通常走行へ返し、%.0f秒は再発動しない",
+                      engaged_elapsed_, moved, kEscapeGiveUpSec, kEscapeGiveUpM,
+                      kEscapeGiveUpSuppressSec);
+          engaged_ = false;
+          engaged_elapsed_ = 0.0;
+          has_engage_pos_ = false;
+          low_speed_elapsed_ = 0.0;
+          wrong_way_elapsed_ = 0.0;
+          blocked_elapsed_ = 0.0;
+          suppress_remaining_ = kEscapeGiveUpSuppressSec;
+          config().blackboard->set("stuck_active", false);
+          return BT::NodeStatus::FAILURE;
+        }
+      }
+    }
     // 【符号付きで見る】ここで絶対値の ego_speed を使うと、脱出のための後退そのものが
     // 解除条件を満たしてしまい、後退が始まった瞬間に脱出が打ち切られる（実測で毎回
     // 0.7m しか下がれず、同じ壁に20秒張り付いた）。前進で回復したときだけ解除する。
@@ -460,6 +507,8 @@ BT::NodeStatus IsStuck::tick()
     }
     if (low_speed_elapsed_ >= stuck_duration) {
       engaged_ = true;
+      engaged_elapsed_ = 0.0;
+      has_engage_pos_ = false;
       // 新しいスタック episode の開始を通し番号で知らせる。EscapeManeuverAction は
       // これを見て「後退フェーズをやり直すべき新しい episode か」を判定する
       // （applied_offset の値では、後退中は0のままなので区別できない）。

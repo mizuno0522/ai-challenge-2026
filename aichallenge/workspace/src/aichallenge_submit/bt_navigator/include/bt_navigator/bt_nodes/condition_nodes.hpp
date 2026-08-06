@@ -137,6 +137,14 @@ private:
   double blocked_elapsed_ = 0.0;
   // 前方車を理由に打ち切ったあと、再発動を抑える残り時間[s]。
   double suppress_remaining_ = 0.0;
+  // 【脱出を諦める・2026-08-07 本番敗北で追加】
+  // 脱出には打ち切りが無く、本番 race32 では T8(s=276-299) で 215秒 回り続けた
+  // （3周完走以降の280秒の79%が同じコーナー、相手は中央8.16m先で塞がれてもいない）。
+  // 一定時間つづき、かつ正味の前進が無ければ諦めて通常走行へ返す。
+  double engaged_elapsed_ = 0.0;   // 脱出を続けている時間[s]
+  double engage_x_ = 0.0;          // 脱出を始めた位置
+  double engage_y_ = 0.0;
+  bool has_engage_pos_ = false;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、
