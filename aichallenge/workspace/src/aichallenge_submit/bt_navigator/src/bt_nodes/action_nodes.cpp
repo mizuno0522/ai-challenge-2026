@@ -280,6 +280,66 @@ struct CorridorShaping {
   double max_slope = 0.25;  // 横方向の傾き上限[m/m]。曲率＝追従可能性を担保する
 };
 
+// 【低速時にコーナーの外側へ寄せる・2026-08-06 実測で追加】
+//
+// なぜ要るか（実測）: 占有格子で壁までの距離を測ると、壁0.9m未満のサンプル1008件の
+// うち **1007件が v<2m/s** で、高速では0件だった。速度を出しているときは当たらない。
+// 地点も偏っていて T2右(s=63-89) が747件、なかでも s=74〜78 に集中する。
+// そこでの自車は参照線から **右へ1.31m**（99%が右）＝右コーナーの内側で、壁まで
+// 中央0.63m・最小0.28m。ログ再生（本番の他車をそのまま流した走行）では、この
+// 近接の **94%が脱出中ではない通常の低速走行** だった。
+// 参照線自体は全周で壁から1.70m以上あり、コリドーも実測の空きと±0.1m以内で正しい。
+// s=76 のコリドーは右へ1.83m、安全マージン0.8mを引くと使えるのは約1.03m なので、
+// 右へ1.31m出ている時点で **枠の外**。低速でMPCが枠内に保てていない。
+//
+// ⚠️ 以前 MPC 側で同じ狙いの low_speed_widen を入れて eval 0周・壁ペナルティ596秒に
+// した（xr[e_y] に直接バイアスを足す方式で、全コーナーへ一律に効いた）。ここでは
+// **通常走行の目標オフセットを動かすだけ** にして、既存のレート制限とコリドークランプを
+// 通す。追い越しと脱出の経路には触れない（それらは自分でオフセットを決めている）。
+//
+// 0 で無効（既定）。挙動を変えるのは low_speed_corner_offset > 0 のときだけ。
+double low_speed_corner_target(
+  const BT::Blackboard::Ptr & bb, const Trajectory & traj,
+  double ego_x, double ego_y, double ego_speed)
+{
+  const double amp = get_bb_double(bb, "param_low_speed_corner_offset", 0.0);
+  if (amp <= 1e-3 || traj.points.size() < 12) { return 0.0; }
+  const double vmax = get_bb_double(bb, "param_low_speed_corner_vmax", 3.0);
+  if (ego_speed >= vmax) { return 0.0; }
+
+  // 先読み区間の符号つき曲率で「どちらが内側か」を決める。CSVの kappa 列は絶対値
+  // なので使えない（2026-08-04 に判明）。ここは軌道の幾何から直接求める。
+  const size_t i0 = nearest_index(traj, ego_x, ego_y);
+  const size_t n = traj.points.size();
+  double cross_sum = 0.0;
+  constexpr size_t kLookPts = 10;
+  for (size_t k = 0; k + 2 < kLookPts; ++k) {
+    const auto & a = traj.points[(i0 + k) % n].pose.position;
+    const auto & b = traj.points[(i0 + k + 1) % n].pose.position;
+    const auto & c = traj.points[(i0 + k + 2) % n].pose.position;
+    cross_sum += (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+  }
+  const double kth = get_bb_double(bb, "param_low_speed_corner_kappa", 0.02);
+  // cross_sum を弧長で正規化して曲率の代用にする（点間隔はほぼ一定）。
+  const auto & p0 = traj.points[i0].pose.position;
+  const auto & p1 = traj.points[(i0 + 1) % n].pose.position;
+  const double step = std::max(1e-3, std::hypot(p1.x - p0.x, p1.y - p0.y));
+  const double kappa = cross_sum / (step * step * step * static_cast<double>(kLookPts - 2));
+  if (std::abs(kappa) < kth) { return 0.0; }   // 直線では寄せない
+
+  // 外側 = 曲がる向きの逆。cross>0 は左旋回なので、外側は右（負）。
+  const double side = (kappa > 0.0) ? -1.0 : 1.0;
+  // 速度でランプ（止まっているときに最大、vmax で 0）。
+  const double ramp = std::clamp(1.0 - ego_speed / vmax, 0.0, 1.0);
+  double target = side * amp * ramp;
+
+  // コリドー内に収める。ここを飛ばすと壁の向こうを目標にしうる。
+  const double ub = get_bb_double(bb, "corridor_ub", 99.0);
+  const double lb = get_bb_double(bb, "corridor_lb", -99.0);
+  const double margin = get_bb_double(bb, "param_corridor_margin", 0.8);
+  return std::clamp(target, lb + margin, ub - margin);
+}
+
 Trajectory build_offset_trajectory(
   const Trajectory & base, double ego_x, double ego_y,
   double plateau, double maneuver_length,
@@ -991,9 +1051,15 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
   getInput("maneuver_length", maneuver_length);
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
 
-  // 現在の横オフセットを 0 に向けてレート制限で戻す（＝滑らかなレーン復帰）
+  // 現在の横オフセットを目標へ向けてレート制限で戻す（＝滑らかなレーン復帰）。
+  // 目標は通常0だが、低速でコーナーに居るときだけ外側へ寄せる（既定は無効）。
+  // 詳細は low_speed_corner_target のコメント。
+  const double ls_target = low_speed_corner_target(
+    config().blackboard, *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    get_bb_double(config().blackboard, "ego_speed", 0.0));
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
-  applied = rate_limit(applied, 0.0, offset_rate * dt);
+  applied = rate_limit(applied, ls_target, offset_rate * dt);
 
   // 【復帰中もコリドーで頭打ちにする・2026-07-31 実測で追加】
   // ここは追い越し完了後にオフセットを 0 へ戻す唯一の経路だが、コリドーを一度も
@@ -1155,8 +1221,14 @@ BT::NodeStatus FollowVehicleAction::tick()
 
   // 追従中はレーシングラインへ戻る（横オフセットを0へ）。追い越しに使える横の空きは
   // ExecuteOvertakeAction がコリドーを見て判断するので、ここで勝手に寄せない。
+  // ただし低速でコーナーに居るときだけは外側へ寄せる（既定は無効）。
+  // 詳細は low_speed_corner_target のコメント。
+  const double ls_target = low_speed_corner_target(
+    config().blackboard, *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    get_bb_double(config().blackboard, "ego_speed", 0.0));
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
-  applied = rate_limit(applied, 0.0, offset_rate * dt);
+  applied = rate_limit(applied, ls_target, offset_rate * dt);
   config().blackboard->set("applied_offset", applied);
 
   Trajectory out = (std::abs(applied) < 1e-3)

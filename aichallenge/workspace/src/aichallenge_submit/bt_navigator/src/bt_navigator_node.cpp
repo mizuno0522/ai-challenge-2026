@@ -562,6 +562,16 @@ void BtNavigatorNode::init_behavior_tree()
   // 打ち切らない」コメント。
   blackboard_->set("param_escape_blocked_min_room",
                    this->declare_parameter<double>("escape_blocked_min_room", 0.0));
+  // 【低速でコーナーの外側へ寄せる・2026-08-06 実測で追加】
+  // 壁0.9m未満のサンプル1008件のうち1007件が v<2m/s、高速では0件。地点は
+  // T2右(s=63-89) が747件で、s=74〜78 に集中し、自車は参照線の右へ1.31m（内側）。
+  // 0 で無効（既定）。詳細は action_nodes.cpp の low_speed_corner_target。
+  blackboard_->set("param_low_speed_corner_offset",
+                   this->declare_parameter<double>("low_speed_corner_offset", 0.0));
+  blackboard_->set("param_low_speed_corner_vmax",
+                   this->declare_parameter<double>("low_speed_corner_vmax", 3.0));
+  blackboard_->set("param_low_speed_corner_kappa",
+                   this->declare_parameter<double>("low_speed_corner_kappa", 0.02));
   // 脱出の前進フェーズを「繋ぎ経路への追従」にするか。0 で従来の2項式（既定＝挙動不変）。
   blackboard_->set("param_escape_use_return_path",
                    this->declare_parameter<double>("escape_use_return_path", 0.0));
