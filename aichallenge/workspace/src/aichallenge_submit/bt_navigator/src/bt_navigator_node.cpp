@@ -597,6 +597,13 @@ void BtNavigatorNode::init_behavior_tree()
                    this->declare_parameter<double>("follow_target_gap", 9.0));
   blackboard_->set("param_follow_gap_gain",
                    this->declare_parameter<double>("follow_gap_gain", 0.6));
+  // 【車間を開けるのに止まる必要はない・2026-08-07 本番実測で追加】
+  // 上の target_gap を大きくする対策は「早く」減速させたが、同時に「近づいた側で
+  // 強く」も効いてしまい、race34 では相手が走り去っている最中に指令0を7回出した。
+  // 相手より open_rate だけ遅い速度を追従指令の下限にする。詳細は
+  // FollowVehicleAction::tick() のコメント。
+  blackboard_->set("param_follow_open_rate",
+                   this->declare_parameter<double>("follow_open_rate", 1.5));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);

@@ -263,6 +263,10 @@ public:
       BT::InputPort<double>("max_follow_speed", 45.0,
         "追従中に許す速度の上限(km/h)。前方車が速い場合にベース軌道の巡航速度を"
         "超えて追いかけないための蓋"),
+      BT::InputPort<double>("open_rate", 1.5,
+        "車間を開けるときに相手より遅くしてよい速度差[m/s]の上限。"
+        "相手より遅ければ車間は必ず開くので、これ以上落として止まる必要はない。"
+        "0以下でこの下限を無効化（従来どおり0まで落とす）"),
       BT::InputPort<double>("offset_rate", 1.0, "横オフセットを0へ戻す速度(m/s)"),
       BT::InputPort<double>("maneuver_length", 25.0, "復帰時の縦方向ブレンド長(m)")
     };

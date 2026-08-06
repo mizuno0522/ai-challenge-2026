@@ -137,7 +137,12 @@
            a_max=1.0の鈍い再加速→また6mへ、という発振になり、10周で緊急停止が68回/160回
            発生してラップが51s→70sへ悪化した（2026-07-28実測）。9.0mなら追従の定常状態が
            解除条件の外側に収まり、そもそもラッチしない。 -->
-      <FollowVehicleAction target_gap="{param_follow_target_gap}" min_gap="4.0" gap_gain="{param_follow_gap_gain}" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
+      <!-- 【open_rate は「相手より何 m/s 遅くまで落としてよいか」・2026-08-07 追加】
+           target_gap を 9->15m に上げた副作用で、gap が 10m を切ると車間誤差の項が
+           相手の速度を食い潰し、相手が走り去っている最中でも指令が 0 になっていた
+           （race34 実測で7回。最悪 gap=6.05m 自車4.39m/s 相手2.15m/s -> 0.00m/s）。
+           相手より遅ければ車間は必ず開くので、そこから先へ落とす必要はない。 -->
+      <FollowVehicleAction target_gap="{param_follow_target_gap}" min_gap="4.0" gap_gain="{param_follow_gap_gain}" open_rate="{param_follow_open_rate}" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
     </Sequence>
   </BehaviorTree>
 
@@ -226,6 +231,7 @@
       <input_port name="target_gap" type="double" default="6.0">維持したい車間(m)</input_port>
       <input_port name="min_gap" type="double" default="3.0">これ以下まで詰まったら速度指令を0にする(m)</input_port>
       <input_port name="gap_gain" type="double" default="0.6">車間誤差[m]→速度補正[m/s]のゲイン[1/s]</input_port>
+      <input_port name="open_rate" type="double" default="1.5">車間を開けるとき相手より遅くしてよい速度差の上限[m/s]。0以下で無効</input_port>
       <input_port name="max_follow_speed" type="double" default="45.0">追従中の速度上限(km/h)</input_port>
       <input_port name="offset_rate" type="double" default="1.0">横オフセットを0へ戻す速度(m/s)</input_port>
       <input_port name="maneuver_length" type="double" default="25.0">復帰時の縦方向ブレンド長(m)</input_port>

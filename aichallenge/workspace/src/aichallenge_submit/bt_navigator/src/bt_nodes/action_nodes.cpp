@@ -1153,6 +1153,7 @@ BT::NodeStatus FollowVehicleAction::tick()
   double min_gap = 3.0;
   double gap_gain = 0.6;
   double max_follow_speed_kmh = 45.0;
+  double open_rate = 1.5;
   double offset_rate = 1.0;
   double maneuver_length = 25.0;
   getInput("target_gap", target_gap);
@@ -1160,6 +1161,7 @@ BT::NodeStatus FollowVehicleAction::tick()
   getInput("min_gap", min_gap);
   getInput("gap_gain", gap_gain);
   getInput("max_follow_speed", max_follow_speed_kmh);
+  getInput("open_rate", open_rate);
   getInput("offset_rate", offset_rate);
   getInput("maneuver_length", maneuver_length);
 
@@ -1213,6 +1215,31 @@ BT::NodeStatus FollowVehicleAction::tick()
   target_gap = std::max(min_gap_eff, target_gap);
 
   double v_cmd = rival_speed + gap_gain * (gap - target_gap);
+
+  // 【相手より遅く走れば車間は開く。止まる必要はない・2026-08-07 本番実測で追加】
+  // 上の式は車間誤差ぶんを相手の速度から引くだけなので、target_gap を 9->15m に
+  // 上げた時点で「gap が 10m を切ると補正項が相手の速度を食い潰して指令が 0」に
+  // なっていた。早く緩く減速させるつもりの変更が、**近づいた側では逆に強く**
+  // 効いていた（gap=6m なら 旧 0.6*(6-9)=-1.8 に対し 新 0.35*(6-15)=-3.15）。
+  // race34 の実測では 41サンプル中7回、相手が 1.7〜5.1m/s で走り去っている最中に
+  // 指令 0 を出していた:
+  //     gap=6.05m 自車4.39m/s 相手2.15m/s -> v_cmd=0.00
+  //     gap=3.03m 自車0.03m/s 相手3.65m/s -> v_cmd=0.00
+  // 車間を開けるのに要るのは「相手より遅いこと」だけで、止まることではない。
+  // 止めた代償はこのコースでは極端に大きい:
+  //   ・全開でも実測 0.36〜0.58m/s^2 しか出ない（race34、指令加速度は 1.37 固定）ので
+  //     0 -> 5m/s の回復だけで 10秒以上、2 -> 7m/s なら 17秒かかる
+  //   ・0.3m/s を 1.5秒 下回ると 🧱 スタック検知が立ち、後退＋10km/h上限の脱出に入る
+  // race34 の遅延 8件 189.6秒（レースの45%）のうち、他車が絡む6件156秒がこの形。
+  // 相手より open_rate だけ遅い速度を下限にする。相手より遅い限り車間は必ず開く
+  // 向きなので、追突の危険は増えない（＝[[deceleration_layers]] の「足すのではなく
+  // 外す」に当たる変更）。
+  // ⚠️ min_gap_eff の内側での完全停止（最終防衛線）はこの下限より優先させるので、
+  // 本当に触れる距離まで詰まったときの挙動は変えていない。
+  if (open_rate > 0.0) {
+    v_cmd = std::max(v_cmd, std::max(0.0, rival_speed - open_rate));
+  }
+
   if (gap < min_gap_eff) {
     // 最終防衛線。SafetyLayerの緊急停止に至る前に自分から止まる。
     v_cmd = 0.0;
@@ -1250,8 +1277,10 @@ BT::NodeStatus FollowVehicleAction::tick()
   static rclcpp::Clock follow_clock(RCL_STEADY_TIME);
   RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), follow_clock, 1000,
                        "🚗💨 車間追従: gap=%.2fm (target=%.2fm) ego=%.2fm/s "
-                       "rival=%.2fm/s -> v_cmd=%.2fm/s",
-                       gap, target_gap, ego_speed, rival_speed, v_cmd);
+                       "rival=%.2fm/s -> v_cmd=%.2fm/s (開放下限=%.2fm/s%s)",
+                       gap, target_gap, ego_speed, rival_speed, v_cmd,
+                       std::max(0.0, rival_speed - open_rate),
+                       (gap < min_gap_eff) ? ", 最終防衛線で停止" : "");
   return BT::NodeStatus::SUCCESS;
 }
 
