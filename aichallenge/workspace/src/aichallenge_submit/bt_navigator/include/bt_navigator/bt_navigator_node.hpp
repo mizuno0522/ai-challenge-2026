@@ -298,6 +298,21 @@ private:
   };
   std::unordered_map<std::string, RivalSample> rival_prev_samples_;
 
+  // 【他車が止まり続けている時間・2026-08-06 本番敗北から追加】
+  // 1tickの有限差分では「止まっている」を判定できない（V2Xの量子化と揺れで
+  // 速度が0にならない）。基準点からの変位が閾値を超えたときだけ基準点を打ち直し、
+  // 打ち直しからの経過時間を「止まり続けている時間」とする。
+  struct RivalStillness
+  {
+    rclcpp::Time anchor_stamp;
+    double anchor_x;
+    double anchor_y;
+  };
+  std::unordered_map<std::string, RivalStillness> rival_stillness_;
+
+  // 号砲後に一度でも走り出したか（グリッドの停止と、走行中の詰まりを区別する）
+  bool race_moving_started_{false};
+
   // 前方車ロストのデバウンス用連続ミス回数。自車が横オフセットで動き出すと、
   // 生の中心線に対する最至近点探索が一時的にぶれ、s_rel の符号が1tickだけ
   // 反転して「前方車が消えた」ように見えることがある。これがそのまま

@@ -137,7 +137,7 @@
            a_max=1.0の鈍い再加速→また6mへ、という発振になり、10周で緊急停止が68回/160回
            発生してラップが51s→70sへ悪化した（2026-07-28実測）。9.0mなら追従の定常状態が
            解除条件の外側に収まり、そもそもラッチしない。 -->
-      <FollowVehicleAction target_gap="9.0" min_gap="4.0" gap_gain="0.6" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
+      <FollowVehicleAction target_gap="{param_follow_target_gap}" min_gap="4.0" gap_gain="{param_follow_gap_gain}" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
     </Sequence>
   </BehaviorTree>
 

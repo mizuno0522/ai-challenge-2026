@@ -39,12 +39,18 @@ class RecoveryConfig:
     forward_speed: float = 2.0
     forward_max_duration: float = 2.5
     forward_progress: float = 0.5
-    max_phases: int = 8
-    escape_speed: float = 2.0
+    # 【ノード側の既定に同期・2026-08-06】この既定はノード(stuck_recovery.py)が
+    # 2026-08-02 の e40b0f3 で直された値に **追随していなかった**。
+    #   escape_speed 2.0（＝forward_speed と同値で原理的に成立しない）
+    #   max_phases 8 / total_timeout 0（無効）
+    # のまま残っていたため、試験は「修正前の設定」を測り続けて 0/5 を出していた。
+    # ノードは既に escape_speed=1.2 / max_phases=3 / total_timeout=12.0 に直っている。
+    max_phases: int = 3
+    escape_speed: float = 1.2
     steer_max: float = 0.45
     heading_gain: float = 1.0
     max_reverse_yaw: float = 0.7
-    total_timeout: float = 0.0        # 0 で無効。全体の打ち切り[s]
+    total_timeout: float = 12.0       # 0 で無効。全体の打ち切り[s]
 
 
 def simulate(cfg: RecoveryConfig, wall_x: float, x0: float, y0: float,
@@ -145,7 +151,7 @@ def main():
             kw = {name: int(v) if name in ("max_phases",) else v}
             bench(f"{name}={v}", RecoveryConfig(**kw))
     else:
-        bench("現行(phases8/rev5.0s)", RecoveryConfig())
+        bench("現行(ノード既定と同期)", RecoveryConfig())
         bench("phases 3", RecoveryConfig(max_phases=3))
         bench("rev 3.0s", RecoveryConfig(reverse_max_duration=3.0))
         bench("phases3 + rev3.0s", RecoveryConfig(max_phases=3, reverse_max_duration=3.0))

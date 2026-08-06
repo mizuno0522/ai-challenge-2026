@@ -107,6 +107,13 @@ constexpr double kStallGiveupSec = 3.0;
 // 舵0.45rad・後退4mだと無制限なら約102度回ってしまい逆走の原因になる。
 // 40度あれば壁に対する角度は十分変えられる。
 constexpr double kMaxReverseYaw = 0.7;
+// 【コース向きに対する絶対的な歯止め・2026-08-06 実測で追加】
+// kMaxReverseYaw は *1回の後退フェーズ内* の回頭量しか見ておらず、episode が
+// 変わるたびに基準がリセットされる。40度×複数回で車体は逆を向ける。
+// これを超えたら、型（逆向きに切る）より向きの復帰を優先する。
+constexpr double kHeadingRecoverLimit = 1.05;   // 60度
+// 前進フェーズで「進めている」と数えてよい向きのずれの上限[rad]（100度）。
+constexpr double kWrongWayHeading = 1.75;
 
 // 【脱出の前進フェーズを経路追従にする・2026-08-04】
 // 前進の舵は長らく e_psi と ego_lat の2項ヒューリスティックだった。ブロックハーネスで
@@ -530,6 +537,22 @@ BT::NodeStatus EmergencyStopAction::tick()
 EscapeManeuverAction::EscapeManeuverAction(const std::string & name, const BT::NodeConfig & config)
   : BT::SyncActionNode(name, config) {}
 
+// 【着手後は追従へ落とさない・2026-08-05 実測で追加】
+// DrivingLayer は Fallback で、ExecuteOvertakeAction が FAILURE を返した tick だけ
+// FollowLayer（＝相手のリアに速度を合わせる）へ落ちる。実測ではこれが tick 単位で
+// 交互に起き、追い越しモード中の指令速度が **相手より遅く** なっていた:
+//   race24 指令1.75 対 相手2.93 / race26 1.91 対 2.18 / race27 0.65 対 1.73 m/s
+// （追い越しログと追従ログが同じ秒に出る割合 14〜22%）
+// 横へ出ようとしながら縦で遅い指令を出せば、構造的に並べない。
+// 一度着手できたら、明確な打ち切り（時間切れ・失速）まで追従へ落とさない。
+// overtake_no_yield <= 0 で従来どおり（既定は racing.yaml で有効）。
+static bool overtake_committed(const BT::Blackboard::Ptr & bb, double committed_mag)
+{
+  if (get_bb_double(bb, "param_overtake_no_yield", 0.0) <= 0.5) { return false; }
+  const double commit_min = get_bb_double(bb, "param_overtake_commit_min", 1.0);
+  return committed_mag >= commit_min;
+}
+
 BT::NodeStatus EscapeManeuverAction::tick()
 {
   std::shared_ptr<Trajectory> base_traj_ptr;
@@ -589,6 +612,9 @@ BT::NodeStatus EscapeManeuverAction::tick()
     has_episode_ = true;
     in_reverse_phase_ = (reverse_sec > 0.0);
     phase_elapsed_ = 0.0;
+    // 新しい episode では脱出方向の保持を解く（同じ episode の中だけ固定する）。
+    latched_side_ = 0.0;
+    side_switch_elapsed_ = 0.0;
     if (recurring) {
       ++reverse_cycles_;
       // 【型を変える】舵は reverse_steer_max で飽和しているので、ゲインを上げても
@@ -650,9 +676,23 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 前進脱出が毎回停止状態から10km/h上限で加速するため forward_sec 内に
     // stuck解除速度(1.0m/s)へ届かず、進んでいる最中に引き戻されて延々と切り返しを
     // 繰り返していた（前方が空いていても発生する。3台走行で22サイクルを実測）。
+    // 【逆走を「進捗」と数えない・2026-08-06 実測で追加】
+    // moved は変位の *大きさ* だけで向きを見ていない。コース向きから 90度以上
+    // ずれたまま走っても「進めている」と判定され、前進が continue され続ける。
+    // 実測(ブロックハーネス 20260806-224429): 脱出中の車体向きはコース向きから
+    // 中央 120度ずれ、55%の時間で90度超のまま、弧長で 66m→23m と **63m 逆走**した。
+    // 向きが壊れているなら、それは進捗ではなく切り返しをやり直すべき状態。
     const double moved = std::hypot(ego_x - forward_start_x_, ego_y - forward_start_y_);
+    const double e_psi_fwd = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+    const bool wrong_way = std::abs(e_psi_fwd) > kWrongWayHeading;
+    if (wrong_way) {
+      static rclcpp::Clock ww_clock(RCL_STEADY_TIME);
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ww_clock, 1000,
+                           "🔄 コース向きから%.0f度ずれている。前進%.1fmは進捗と見なさず切り返す",
+                           std::abs(e_psi_fwd) * 180.0 / M_PI, moved);
+    }
     phase_elapsed_ = 0.0;
-    if (moved < forward_progress_m) {
+    if (moved < forward_progress_m || wrong_way) {
       in_reverse_phase_ = true;
       has_reverse_start_yaw_ = false;
       ++reverse_cycles_;
@@ -700,6 +740,20 @@ BT::NodeStatus EscapeManeuverAction::tick()
       RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), swept_clock, 1000,
                            "↪️ 後退の回頭を打ち切り: 既に%.0f度回った(上限%.0f度)ので直進で下がる",
                            swept * 180.0 / M_PI, kMaxReverseYaw * 180.0 / M_PI);
+    }
+    // 【向きが壊れたら型より復帰を優先する・2026-08-06 実測で追加】
+    // 上の swept はフェーズ内の回頭量なので、episode をまたぐと基準ごと消える。
+    // 型1/3 は舵を反転させる（flip=-1）ため、コース向きから外れる方向へ回し続ける
+    // ことがある。実測で車体向きが中央120度ずれて63m逆走した。
+    // コース向きからのずれが大きいときは、型を無視して向きを戻す向きに切る。
+    // 後退のヨーレートは前進と逆符号なので、前進相当 kHeadingRecoverGain*e_psi の
+    // 符号を反転したものが「向きを戻す舵」になる。
+    if (std::abs(e_psi) > kHeadingRecoverLimit) {
+      steer = std::clamp(-kHeadingRecoverGain * e_psi, -reverse_steer_max, reverse_steer_max);
+      static rclcpp::Clock hr_clock(RCL_STEADY_TIME);
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), hr_clock, 1000,
+                           "↩️ コース向きから%.0f度ずれ。型%dを無視して向きを戻す舵 %.2frad で下がる",
+                           std::abs(e_psi) * 180.0 / M_PI, escape_pattern_, steer);
     }
     if (reverse_cycles_ >= 2 && std::abs(steer) < 0.15) {
       // 何度も失敗していて、なお操舵がほぼ0なら向きを変えられていない。
@@ -787,7 +841,39 @@ BT::NodeStatus EscapeManeuverAction::tick()
         room_right = std::min(room_right, ego_lat - rival_lat - kEscapeRivalWidth);
       }
     }
-    side = (room_left >= room_right) ? 1.0 : -1.0;
+    // 【一度決めた側を保持する・2026-08-06 実測で追加】
+    // ここは長らく毎tickの単純比較だった。左右の空きは1tickの投影値なので細かく
+    // 揺れ、実測では判定61回中10回(17%)で左右が反転し、最短 1.0秒 で逆へ切り替えて
+    // いた（本番 autoware(29).log / ブロックハーネスとも同じ割合）。しかも判定の
+    // 12〜21% は **左右とも空きがマイナス**＝どちらも通れない状態で、その大小を
+    // 比べているだけだった。1秒ごとに逆へ舵を切れば車は左右に振れて前へ出ない。
+    // 側は episode ごとに固定し、反対側が kSideSwitchMarginM 以上広い状態が
+    // kSideSwitchHoldSec 続いたときだけ乗り換える。
+    constexpr double kSideSwitchMarginM = 1.0;
+    constexpr double kSideSwitchHoldSec = 1.0;
+    const double raw_side = (room_left >= room_right) ? 1.0 : -1.0;
+    if (std::abs(latched_side_) < 1e-3) {
+      latched_side_ = raw_side;
+      side_switch_elapsed_ = 0.0;
+    } else if (raw_side != latched_side_) {
+      const double better =
+        (raw_side > 0.0) ? (room_left - room_right) : (room_right - room_left);
+      if (better >= kSideSwitchMarginM) {
+        side_switch_elapsed_ += dt;
+        if (side_switch_elapsed_ >= kSideSwitchHoldSec) {
+          RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                      "🧭 脱出方向を %s へ変更（反対側が %.2fm 広い状態が %.1f秒続いた）",
+                      raw_side >= 0.0 ? "左" : "右", better, side_switch_elapsed_);
+          latched_side_ = raw_side;
+          side_switch_elapsed_ = 0.0;
+        }
+      } else {
+        side_switch_elapsed_ = 0.0;
+      }
+    } else {
+      side_switch_elapsed_ = 0.0;
+    }
+    side = latched_side_;
     static rclcpp::Clock side_clock(RCL_STEADY_TIME);
     RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), side_clock, 1000,
                          "🧭 脱出方向=%s (左の空き%.2fm / 右の空き%.2fm, ego_lat=%.2fm)",
@@ -1402,7 +1488,9 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
                                run, need_run, entry, max_entry_m,
                                dist_to_straight, next_run, maneuver_length_eff,
                                ego_v, rival_speed, low_speed_pass, kappa_ahead);
-          return BT::NodeStatus::FAILURE;
+          if (!overtake_committed(config().blackboard, committed_offset_magnitude_)) {
+            return BT::NodeStatus::FAILURE;
+          }
         }
         if (!in_straight_entry) {
           static rclcpp::Clock setup_clock(RCL_STEADY_TIME);
@@ -1500,7 +1588,9 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
                              "(必要%.2fm, side=%s, allowed=%.2fm, front_lat=%.2fm)",
                              separation, min_overtake_clearance,
                              side_sign_ >= 0.0 ? "左" : "右", allowed_for_side, front_lat);
-        return BT::NodeStatus::FAILURE;
+        if (!overtake_committed(config().blackboard, committed_offset_magnitude_)) {
+          return BT::NodeStatus::FAILURE;
+        }
       }
       offset_magnitude = allowed_for_side;
       committed_offset_magnitude_ = allowed_for_side;  // 着手後もこの丸めを保持する

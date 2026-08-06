@@ -571,6 +571,22 @@ void BtNavigatorNode::init_behavior_tree()
                    this->declare_parameter<double>("overtake_commit_hold", 0.0));
   blackboard_->set("param_overtake_commit_min",
                    this->declare_parameter<double>("overtake_commit_min", 1.0));
+  // 着手後は追従へ落とさない（＝速度を相手に合わせて落とさない）。0 で従来どおり。
+  blackboard_->set("param_overtake_no_yield",
+                   this->declare_parameter<double>("overtake_no_yield", 0.0));
+  // 復帰を独立ノード(stuck_recovery)へ一本化するとき 1。こちらの脱出を完全に降ろす。
+  // 0 で従来どおり（既定）。詳細は condition_nodes.cpp の IsStuck::tick 冒頭。
+  blackboard_->set("param_use_external_recovery",
+                   this->declare_parameter<double>("use_external_recovery", 0.0));
+  // 【減速を早く緩くする・2026-08-06 実測】上位チームは相手の 15.7m 手前から減速を
+  // 始めるのに対し、我々は 6.5〜9.6m まで詰めてから落としていた（減速開始時の車間、
+  // race27:6.5 / race26:9.6 / 上位28:15.7m）。詰めてから止まるとそのまま0m/sになり
+  // スタック検知(0.3m/s・1.5秒)に入る。実際 race26 ではスタック検知の80%が
+  // 前方2.9mの状態だった。早く緩く合わせれば止まらずに済む。
+  blackboard_->set("param_follow_target_gap",
+                   this->declare_parameter<double>("follow_target_gap", 9.0));
+  blackboard_->set("param_follow_gap_gain",
+                   this->declare_parameter<double>("follow_gap_gain", 0.6));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
@@ -604,6 +620,7 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("front_vehicle_lateral", 0.0);
   blackboard_->set("front_vehicle_lateral_rel", 0.0);
   blackboard_->set("front_vehicle_closing_speed", 0.0);
+  blackboard_->set("front_vehicle_still_sec", 0.0);
   // セーフティ判定専用（複数台封鎖対応、詳細は update_front_vehicle 参照）
   blackboard_->set("blocking_vehicle_valid", false);
   blackboard_->set("blocking_vehicle_gap", std::numeric_limits<double>::max());
@@ -613,6 +630,7 @@ void BtNavigatorNode::init_behavior_tree()
   // スタート窓（詳細はヘッダの start_distance_m_ のコメント）。odometry が来る前でも
   // 参照されうるので、ここで true にしておく。
   blackboard_->set("in_start_window", true);
+  blackboard_->set("race_moving_started", false);
   blackboard_->set("ego_speed", 0.0);
   blackboard_->set("ego_speed_signed", 0.0);
   blackboard_->set("ego_lateral_from_base", 0.0);
@@ -735,6 +753,20 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     }
     last_x_ = x; last_y_ = y; has_last_xy_ = true;
     blackboard_->set("in_start_window", !start_window_done_ && !legacy_before_0801_);
+    // 【一度でも走り出したか・2026-08-06 追加】
+    // 「前の車も止まっているなら待たずに脱出する」の安全弁に使う。グリッドでは
+    // 号砲まで全車が止まっているので、それだけを根拠にすると発進直後に後退する。
+    // ⚠️ in_start_window は安全弁に使えない。あれは *走行距離* 60m で閉じるので、
+    // 序盤で詰まると閉じない（実測 autoware(29).log: 窓が閉じたのは t=355秒。
+    // 2回の長い停止 t=26 と t=198 は走行 38m / 44.7m で両方とも窓の中だった）。
+    // 号砲後に一度でも速度が出ていれば、そこから先の停止はグリッドではない。
+    constexpr double kRaceMovingSpeed = 2.0;
+    if (!race_moving_started_ && std::hypot(vx, vy) > kRaceMovingSpeed) {
+      race_moving_started_ = true;
+      RCLCPP_INFO(this->get_logger(), "🏁 発進を確認（%.1fm/s）。以後の停止はグリッドではない",
+                  std::hypot(vx, vy));
+    }
+    blackboard_->set("race_moving_started", race_moving_started_);
   }
   // 【符号付きの前後方向速度】IsStuck の解除判定専用。ego_speed は hypot で絶対値に
   // なっているため、後退中も「速く動いている」と評価されてしまう。実測ではこれが原因で、
@@ -865,6 +897,7 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double best_lateral = 0.0;
   double best_lateral_rel = 0.0;
   double best_closing = 0.0;
+  double best_still_sec = 0.0;
 
   // 【自車の姿勢基準で測る相対横距離のための前計算・2026-07-31】
   // front_vehicle_lateral は「相手の位置での参照線からの横距離」、ego_lateral_from_base は
@@ -993,6 +1026,27 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     }
     rival_prev_samples_[v.vehicle_id] = RivalSample{now, vx_pos, vy_pos};
 
+    // 【止まり続けている時間の推定・2026-08-06 本番敗北から追加】
+    // 上の有限差分（veh_vx/veh_vy）は1tickぶんなので「止まっている」の判定には
+    // 使えない。基準点から kStillMoveM 以上動いたときだけ基準点を打ち直し、
+    // 打ち直しからの経過時間を止まり続けている時間とする。
+    constexpr double kStillMoveM = 0.5;
+    double veh_still_sec = 0.0;
+    {
+      auto it_still = rival_stillness_.find(v.vehicle_id);
+      if (it_still == rival_stillness_.end()) {
+        rival_stillness_[v.vehicle_id] = RivalStillness{now, vx_pos, vy_pos};
+      } else {
+        auto & st = it_still->second;
+        if (std::hypot(vx_pos - st.anchor_x, vy_pos - st.anchor_y) > kStillMoveM) {
+          st = RivalStillness{now, vx_pos, vy_pos};
+        } else {
+          const double el = (now - st.anchor_stamp).seconds();
+          if (el > 0.0 && el < 600.0) { veh_still_sec = el; }
+        }
+      }
+    }
+
     // 軌道接線方向へ射影
     size_t j = vidx;
     if (j + 1 >= pts.size() && j > 0) { j -= 1; }
@@ -1013,6 +1067,7 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       best_lateral = lateral;
       best_lateral_rel = lateral_rel;
       best_closing = closing_speed;
+      best_still_sec = veh_still_sec;
     }
 
     // セーフティ上のブロッカー（自車の現在の横位置と重なっている車の中で最至近の1台）
@@ -1095,9 +1150,11 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     blackboard_->set("front_vehicle_lateral", best_lateral);
     blackboard_->set("front_vehicle_lateral_rel", best_lateral_rel);
     blackboard_->set("front_vehicle_closing_speed", best_closing);
+    blackboard_->set("front_vehicle_still_sec", best_still_sec);
   } else if (++front_vehicle_miss_streak_ > kMissToleranceTicks) {
     blackboard_->set("front_vehicle_valid", false);
     blackboard_->set("front_vehicle_gap", std::numeric_limits<double>::max());
+    blackboard_->set("front_vehicle_still_sec", 0.0);
   }
   // else: デバウンス中。前回検知した front_vehicle_* を書き換えずに残す。
 

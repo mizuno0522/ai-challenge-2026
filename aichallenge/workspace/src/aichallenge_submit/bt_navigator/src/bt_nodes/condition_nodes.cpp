@@ -17,6 +17,9 @@ constexpr double kBlockedLateralM = 1.6;
 constexpr double kBlockedPatienceSec = 5.0;
 // 前方車を理由に脱出を打ち切ったあと、再発動を抑える時間[s]。
 constexpr double kEscapeSuppressSec = 10.0;
+// 前方車がこの時間以上その場から動いていないなら、待たずに脱出する[s]。
+// 相手も詰まっているので「待てばどく」が成立しない。2026-08-06 実測で追加。
+constexpr double kFrontStillNoWaitSec = 3.0;
 
 
 namespace
@@ -212,6 +215,18 @@ IsStuck::IsStuck(const std::string & name, const BT::NodeConfig & config)
 
 BT::NodeStatus IsStuck::tick()
 {
+  // 【復帰を独立ノードへ一本化する・2026-08-06】
+  // stuck_recovery ノード（+ control_selector の「復帰は絶対優先」）を使うときは、
+  // こちら側の脱出を完全に降ろす。復帰を2箇所に持つと競合して楔が悪化する
+  // （reference.launch.xml のコメント: 1位が「スタック88秒ループの一因」と記録）。
+  //
+  // 独立ノード側は単体試験(scripts/recovery_isolated.py)で 5/5 成功・最長5.3秒。
+  // 対してこちらの脱出は実レースで最長27秒・143秒抜けられない例があった。
+  // ⚠️ use_external_recovery <= 0 なら従来どおり（既定）。
+  if (get_blackboard_double(config().blackboard, "param_use_external_recovery", 0.0) > 0.5) {
+    return BT::NodeStatus::FAILURE;
+  }
+
   double ego_speed = 0.0;
   config().blackboard->get("ego_speed", ego_speed);
   // 解除判定にだけ使う符号付き前後速度。後退を「回復」と誤認しないため。
@@ -340,8 +355,31 @@ BT::NodeStatus IsStuck::tick()
         get_blackboard_double(config().blackboard, "param_escape_blocked_min_room", 0.0);
       const bool can_go_around = (need_room > 0.0) && (room_side >= need_room);
 
+      // 【止まっている車を理由に待ってはいけない・2026-08-06 本番敗北で追加】
+      // 打ち切りの根拠は「前の車が居るならそこを掘っても進めない、待てばどく」
+      // だったが、**どくかどうかを確かめていなかった**。相手も止まっていれば
+      // 待っても永遠にどかない。
+      // 実測(autoware(29).log, 20時提出版で敗北): 打ち切り14回、そのうち前方車距離が
+      // 0.91m×3回・1.82m×3回・2.85m×2回と**完全に同じ値**＝相手も自分も固まっていた。
+      // s=74m(T2)で 100秒 と 142秒 その場に留まり、合計242秒を空費。その間に
+      // d3は231m、d2は666m走っており、詰まっていたのはこちらだけだった。
+      // 後退は129回指令したが完了16回・中央値0.54mで、3m下がりきった回は0。
+      // 相手が動いているなら待つ、止まっているなら掘る。
+      // ⚠️ グリッドは除外する。号砲まで全車が止まっているので、ここを素通しすると
+      // 「前の車が動いていない」が必ず成立し、**発進直後に後退**する（2026-08-02 に
+      // 直したのと同じ失敗）。並んでいるだけの停止は詰まりではない。
+      // ⚠️ ここで in_start_window を使ってはいけない。あの窓は *走行距離* 60m で
+      // 閉じるので、序盤で詰まると閉じない。実測(autoware(29).log)では窓が閉じたのは
+      // t=355秒で、142秒と100秒の停止は走行 44.7m / 38.0m と両方とも窓の中だった。
+      // つまり窓で条件を切ると、**この修正が要る場面でだけ無効**になる。
+      bool moving_started = false;
+      config().blackboard->get("race_moving_started", moving_started);
+      const double fv_still =
+        get_blackboard_double(config().blackboard, "front_vehicle_still_sec", 0.0);
+      const bool front_is_stuck_too = (fv_still >= kFrontStillNoWaitSec) && moving_started;
+
       if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
-          std::abs(fv_lat) <= kBlockedLateralM && !can_go_around)
+          std::abs(fv_lat) <= kBlockedLateralM && !can_go_around && !front_is_stuck_too)
       {
         RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
                     "🛑 前方 %.2fm に車が居るので脱出を打ち切る（掘っても進めない）。"
@@ -355,6 +393,13 @@ BT::NodeStatus IsStuck::tick()
         return BT::NodeStatus::FAILURE;
       }
       if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+          std::abs(fv_lat) <= kBlockedLateralM && front_is_stuck_too)
+      {
+        static rclcpp::Clock stuck_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), stuck_clock, 2000,
+                    "⛏️ 前方 %.2fm の車も %.1f秒 動いていない。待っても どかないので脱出する",
+                    fv_gap, fv_still);
+      } else if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
           std::abs(fv_lat) <= kBlockedLateralM && can_go_around)
       {
         static rclcpp::Clock around_clock(RCL_STEADY_TIME);

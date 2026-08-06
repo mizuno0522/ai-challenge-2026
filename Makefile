@@ -140,6 +140,14 @@ overtake-ab: simulator
 	@# d2 でも MPC と PP の両方が起動し、**相手も同じハイブリッドで走る**。
 	@# 実測（run 20260802-155402）では d2 が平均2.12m/s・1.54周しか走れておらず、
 	@# こちらが105秒つっかえていたのはその相手を追っていたため。
+	@# 【相手役は判断層を積まない・2026-08-06 実測で修正】
+	@# USE_BT_NAVIGATOR=false で bt_navigator を積まない純粋な追従車にする。積んでいると
+	@# ゴースト経路を与えても相手が自分でスタック判定して後退を始め、経路をなぞらなくなる
+	@# （実測: 経路は全点走路内・最小1.02mと健全なのに、スタック検知15回・脱出1339tickで0周）。
+	@# ⚠️ このとき PP_TRAJECTORY は planned にすること。bt_navigator が居ないと
+	@# raw_trajectory を出す者が居なくなり、Pure Pursuit が "trajectory is not available"
+	@# のまま一歩も動かない（実測）。軌道生成は bt_navigator の有無で publish 先を
+	@# 変える作りになっている（reference.launch.xml の if/unless）。
 	@# 【USE_STUCK_RECOVERY は true でなければならない・2026-08-04 実測で修正】
 	@# ここは長らく false だった。相手役は Pure Pursuit のみで MPC を積まないので、
 	@# bt_navigator が後退を要求しても **実行する者が居ない**（後退は mpc_controller が
@@ -150,7 +158,7 @@ overtake-ab: simulator
 	@# RIVAL_SIMPLE=true で d2 を「一定速度でラインをなぞるだけの Pure Pursuit」に
 	@# する（bt_navigator も MPC も積まない）。再現性が上がるぶん、相手の追い越しは
 	@# 起きなくなるので、レース性を見たいときは false に戻すこと。
-	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=raw HYBRID_PP=false USE_STUCK_RECOVERY=true USE_MPPI=false GHOST_RACELINE=$(RIVAL_GHOST) 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz env -u GHOST_RACELINE docker compose -p $$p up -d autoware; 	  fi; 	done
+	@for p in 1 2; do 	  if [ "$$p" = "2" ] && [ "$(RIVAL_SIMPLE)" = "true" ]; then 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz 	      CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=planned HYBRID_PP=false USE_STUCK_RECOVERY=true USE_BT_NAVIGATOR=false USE_MPPI=false GHOST_RACELINE=$(RIVAL_GHOST) 	      PP_HARD_SPEED_LIMIT=$$(python3 -c "print($(RIVAL_VMAX)/3.6)") 	      docker compose -p $$p up -d autoware; 	  else 	    LOG_DIR=$(LOG_DIR) ROS_DOMAIN_ID=$$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz env -u GHOST_RACELINE docker compose -p $$p up -d autoware; 	  fi; 	done
 	@echo "waiting for d2's controller to come up..."
 	@# 【必ずタイムアウトさせる・2026-08-01】ここは d2 の追従器にライバル速度を設定する
 	@# 手順だが、until ループに上限が無かった。CONTROL_METHOD=pure_pursuit にすると

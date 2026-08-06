@@ -16,7 +16,14 @@
        MPC: it watches /v2x/vehicle_positions and republishes the base trajectory with a
        lateral offset when a rival is ahead. Its tuned configs and the mincurv base line
        exist for citycircuit only, so other tracks keep the plain raceline path. -->
-  <arg name="use_bt_navigator" default="$(eval &quot;'true' if '$(var track)' == 'citycircuit' else 'false'&quot;)"/>
+  <!-- 【検証ハーネス用に環境変数で切れるようにする・2026-08-06】
+       ゴースト相手（実走ログの経路を再生する対戦相手）に bt_navigator が載っていると、
+       相手が自分でスタック判定して後退を始め、経路をなぞらなくなる。実測では
+       ゴースト経路自体は健全（全点が走路内・最小1.02m・点間隔1.00m均一）なのに、
+       d2 がスタック検知15回・脱出1339tick で0周に終わった。
+       USE_BT_NAVIGATOR=false を渡した側だけ、判断層を積まない純粋な追従車になる。
+       ⚠️ 未設定なら従来どおり（citycircuit では true）。自車側では絶対に false にしない。 -->
+  <arg name="use_bt_navigator" default="$(eval &quot;'false' if '$(env USE_BT_NAVIGATOR true)' == 'false' else ('true' if '$(var track)' == 'citycircuit' else 'false')&quot;)"/>
   <!-- 追い越しパラメータの切り替え。既定はレース用。Safety Gate を回すときだけ
        dry_aggressive.yaml を指定する（両者の想定シーンの違いは下の node のコメント参照）。 -->
   <arg name="bt_navigator_params"

@@ -61,6 +61,9 @@ x-autoware-base: &autoware-base
     - PP_STEER_RATE=${PP_STEER_RATE:-0.7}
     # ゴースト相手: クラウド実走から抽出した対戦相手の走行ラインを追わせる
     - GHOST_RACELINE=${GHOST_RACELINE:-}
+    # 検証ハーネス用。相手役だけ判断層(bt_navigator)を積まない純粋な追従車にする。
+    # 既定 true＝従来どおり。自車側では絶対に false にしないこと。
+    - USE_BT_NAVIGATOR=${USE_BT_NAVIGATOR:-true}
     # collision_guard: 前方車距離に比例した速度上限。0で無効（既定）
     - CG_GAIN=${CG_GAIN:-0.0}
     - CG_MIN=${CG_MIN:-1.0}
