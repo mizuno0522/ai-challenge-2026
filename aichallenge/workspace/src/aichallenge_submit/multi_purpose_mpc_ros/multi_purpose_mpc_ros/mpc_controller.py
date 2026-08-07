@@ -1728,12 +1728,24 @@ class MPCController(Node):
             if new_referece_path is not None:
                 # A freshly constructed ReferencePath has path_constraints=None, and
                 # MPC.__init__ only populates it for the path that existed back then.
-                # MPC._init_problem() indexes into it whenever obstacle avoidance is off
-                # (the normal config here), so it has to be repopulated on every rebuild
-                # or the controller dies with "'NoneType' object is not subscriptable".
-                if not self._mpc.use_obstacle_avoidance:
-                    new_referece_path.update_simple_path_constraints(
-                        self._mpc.N, self._car.safety_margin)
+                # MPC._init_problem() indexes into it on every tick, so it has to be
+                # repopulated on every rebuild or the controller dies with
+                # "'NoneType' object is not subscriptable".
+                #
+                # 【条件を外した・2026-08-07 実測で修正】ここは長らく
+                # `if not self._mpc.use_obstacle_avoidance:` で囲まれていた。当時は
+                # 障害物回避ONのとき占有格子のレイキャストがコリドーを作っていたので
+                # 静的値が不要だったためである。その経路(update_path_constraints)を
+                # 削除し、コリドーは**常に**この静的値から始めて他車ぶんを引く方式に
+                # したので、囲みは誤りになった。
+                # 外し忘れた結果、use_obstacle_avoidance=true にした追い越しA/Bで
+                # mpc_controller が 'NoneType' object is not subscriptable で即死し、
+                # 車が1mも進まなかった（実測 run 20260807-204320: 総進行 -1m、0周）。
+                # ⚠️ MPC.__init__ と update_N 側の同じ囲みは外してあったが、**ここだけ
+                #    残っていた**。経路は update_by_topic で毎回作り直されるので、
+                #    起動直後だけ動いて経路が差し替わった瞬間に落ちる。
+                new_referece_path.update_simple_path_constraints(
+                    self._mpc.N, self._car.safety_margin)
                 self._car.reference_path = new_referece_path
                 # Keep self._reference_path pointing at the path actually being driven.
                 # It used to keep referencing the original CSV-built path, so the
