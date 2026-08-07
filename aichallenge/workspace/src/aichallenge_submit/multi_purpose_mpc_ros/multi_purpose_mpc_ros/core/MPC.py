@@ -120,6 +120,29 @@ class MPC:
         self._slack_peak = 0.0
         self._slack_used_ticks = 0
         self._slack_total_ticks = 0
+        # 【内訳の計測・2026-08-08】exexution_stats の "control" は get_control() を
+        # まとめて1つで測っており、**中で何に時間を使っているかが分からなかった**。
+        # 実測(race47)では control が中央値22.4ms／ある区間は平均122.6ms・最大232.3ms
+        # と10倍に跳ねるのに、原因が QP の構築か求解か再試行かを切り分けられない。
+        # get_control() は
+        #     前処理(get_current_waypoint/t2s) -> _init_problem(QPを組む) -> solve()
+        #     -> 解が不健全なら _init_problem+solve を最大5回やり直す
+        # という構造で、最悪 6回ぶんの構築と求解が1tickに入る。ここを分けて数える。
+        # 単位は秒。tick ごとに reset_timing() で 0 に戻し、消費側が読み取る。
+        self._t = {"pre": 0.0, "init": 0.0, "solve": 0.0, "relax": 0.0,
+                   "setup": 0.0, "lin": 0.0, "asm": 0.0, "post": 0.0}
+        self._n_init = 0      # このtickで QP を組んだ回数
+        self._n_solve = 0     # このtickで QP を解いた回数
+        # osqp の疎構造の再利用（_setup_or_update 参照）。
+        self._osqp_shape = None
+        self._osqp_P_ptr = None
+        self._osqp_P_idx = None
+        self._osqp_A_ptr = None
+        self._osqp_A_idx = None
+        # 疎行列の定数部分のキャッシュ（_init_problem 参照）。N をキーにする。
+        self._asm_cache = {}
+        self._n_setup = 0     # 記号解析からやり直した回数（累積）
+        self._n_update = 0    # 値だけ更新した回数（累積）
         # 既存の初期化
         self.current_prediction = None
         self.infeasibility_counter = 0
@@ -254,6 +277,72 @@ class MPC:
     def update_QN(self, QN: np.ndarray):
         self.QN = QN
 
+    def _setup_or_update(self, P, q, A, l, u):
+        """QP をソルバへ渡す。疎構造が同じなら setup をやり直さず値だけ更新する。
+
+        【なぜ・2026-08-08 実測】ここは毎tick `osqp.OSQP()` を作り直して `setup()` を
+        呼んでいた。setup は疎構造の記号解析と行列分解を含むので重く、実走の内訳で
+        「QPを組む 7.3〜8.5ms / QPを解く 0.4〜3.8ms」＝**組むほうが5〜8倍高い**という
+        逆転が起きていた。さらに解が不健全なときの再試行ループが同じ構築を最大5回
+        繰り返し、最悪 141ms（1tickでQPを6回構築）に達していた。
+
+        行列の**値**は毎tick変わるが**疎構造は変わらない**（circular=true で N 固定）。
+        OSQP は値だけの更新 update(Px=, Ax=, q=, l=, u=) を持ち、記号解析を再利用する。
+
+        ⚠️ scipy は明示的な0を落とすことがあり、そうなると疎構造が変わる。
+        indices/indptr を毎回照合し、少しでも違えば安全側に倒して setup し直す。
+        照合は O(nnz) の numpy 比較で、setup の数百分の一のコスト。
+        """
+        Pc = P.tocsc()
+        Ac = A.tocsc()
+        same = (
+            self._osqp_shape == (Pc.shape, Ac.shape)
+            and np.array_equal(Pc.indptr, self._osqp_P_ptr)
+            and np.array_equal(Pc.indices, self._osqp_P_idx)
+            and np.array_equal(Ac.indptr, self._osqp_A_ptr)
+            and np.array_equal(Ac.indices, self._osqp_A_idx)
+        )
+        if not same:
+            self.optimizer = osqp.OSQP()
+            self.optimizer.setup(P=Pc, q=q, A=Ac, l=l, u=u, verbose=False)
+            self._osqp_shape = (Pc.shape, Ac.shape)
+            self._osqp_P_ptr, self._osqp_P_idx = Pc.indptr.copy(), Pc.indices.copy()
+            self._osqp_A_ptr, self._osqp_A_idx = Ac.indptr.copy(), Ac.indices.copy()
+            self._n_setup += 1
+        else:
+            self.optimizer.update(q=q, l=l, u=u)
+            self.optimizer.update(Px=Pc.data, Ax=Ac.data)
+            self._n_update += 1
+
+    def reset_timing(self):
+        """tick の先頭で内訳の計測を0に戻す。"""
+        for k in self._t:
+            self._t[k] = 0.0
+        self._n_init = 0
+        self._n_solve = 0
+
+    def timing_snapshot(self):
+        """内訳[ms]と回数を返す。消費側（mpc_controller）がログに出す。"""
+        out = {k: v * 1e3 for k, v in self._t.items()}
+        out["n_init"] = self._n_init
+        out["n_solve"] = self._n_solve
+        out["n_setup"] = self._n_setup
+        out["n_update"] = self._n_update
+        return out
+
+    def _timed_init_problem(self, N, safety_margin, bucket="init"):
+        t0 = time.perf_counter()
+        self._init_problem(N, safety_margin)
+        self._t[bucket] += time.perf_counter() - t0
+        self._n_init += 1
+
+    def _timed_solve(self, bucket="solve"):
+        t0 = time.perf_counter()
+        dec = self.optimizer.solve()
+        self._t[bucket] += time.perf_counter() - t0
+        self._n_solve += 1
+        return dec
+
     def _init_problem(self, N, safety_margin):
         """
         Initialize optimization problem for current time step with steering rate constraints.
@@ -334,6 +423,7 @@ class MPC:
         kappa_ref_arr = np.zeros(N)
 
         # Iterate over horizon
+        _t_lin = time.perf_counter()
         for n in range(N):
             # Get waypoint information
             current_waypoint = self.model.reference_path.get_waypoint(self.model.wp_id + n)
@@ -489,26 +579,44 @@ class MPC:
         xr[self.nx::self.nx] = np.clip(
             self.e_y_center_blend * (lb + ub) / 2.0 + bias, lb, ub)
 
+        self._t["lin"] += time.perf_counter() - _t_lin
+        _t_asm = time.perf_counter()
+
+        # 【定数部分をキャッシュする・2026-08-08 実測で追加】
+        # ここは疎行列の組み立てで、実走の内訳では **通常tickの70〜80%（6〜8ms）** を
+        # 占めていた（線形化ループは1.0〜1.3ms、求解は0.6〜2.0ms）。
+        # ところが下記のうち N と nx,nu だけで決まるものは **毎tick同じ値**である:
+        #   ・kron(eye(N+1), -eye(nx))            … 等式制約の -I 部分
+        #   ・eye(nx_N + nu_N)                    … 状態と入力の箱制約
+        #   ・steering_rate_matrix                … ±1 を固定位置に置くだけ
+        # tick ごとに変わるのは A（線形化した状態遷移）と B（入力行列）だけ。
+        # N をキーにして使い回す（circular=false のとき N は縮みうるので辞書で持つ）。
+        # ⚠️ n_rate_constraints は下の境界ベクトル（lineq_rate/uineq_rate）でも使うので、
+        #    キャッシュの有無に関わらず必ず定義すること。
+        n_rate_constraints = N - 1
+        cache = self._asm_cache.get(N)
+        if cache is None:
+            steering_rate_matrix = np.zeros((n_rate_constraints, nx_N + nu_N))
+            for i in range(n_rate_constraints):
+                # 連続する制御入力間の差分に対する係数を設定
+                steering_rate_matrix[i, nx_N + self.nu*i + 1] = -1  # 現在のステア角
+                steering_rate_matrix[i, nx_N + self.nu*(i+1) + 1] = 1  # 次のステア角
+            cache = {
+                "kron": sparse.kron(sparse.eye(N + 1), -sparse.eye(self.nx)).tocsc(),
+                "A_ineq": sparse.vstack([
+                    sparse.eye(nx_N + nu_N),                     # 状態と入力の基本的な制約
+                    sparse.csc_matrix(steering_rate_matrix),     # ステアリングレート制約
+                ], format='csc'),
+            }
+            self._asm_cache[N] = cache
+
         # Get equality matrix
-        Ax = sparse.kron(sparse.eye(N + 1), -sparse.eye(self.nx)) + sparse.csc_matrix(A)
+        Ax = cache["kron"] + sparse.csc_matrix(A)
         Bu = sparse.csc_matrix(B)
         Aeq = sparse.hstack([Ax, Bu])
 
-        # ステアリングレート制約の行列を構築
-        n_rate_constraints = N - 1
-        steering_rate_matrix = np.zeros((n_rate_constraints, nx_N + nu_N))
-
-        # ステアリングレート制約の行列を設定
-        for i in range(n_rate_constraints):
-            # 連続する制御入力間の差分に対する係数を設定
-            steering_rate_matrix[i, nx_N + self.nu*i + 1] = -1  # 現在のステア角
-            steering_rate_matrix[i, nx_N + self.nu*(i+1) + 1] = 1  # 次のステア角
-
-        # 制約行列の結合
-        A_inequality = sparse.vstack([
-            sparse.eye(nx_N + nu_N),  # 状態と入力の基本的な制約
-            sparse.csc_matrix(steering_rate_matrix)  # ステアリングレート制約
-        ])
+        # 制約行列の結合（定数）
+        A_inequality = cache["A_ineq"]
 
         # 完全な制約行列
         A_full = sparse.vstack([Aeq, A_inequality], format='csc')
@@ -603,8 +711,12 @@ class MPC:
             q = np.hstack([q, np.full(n_slack, self.slack_q_scale * q_e_y)])
 
         # オプティマイザの設定
-        self.optimizer = osqp.OSQP()
-        self.optimizer.setup(P=P, q=q, A=A_full, l=l, u=u, verbose=False)
+        # 【構築と setup を分けて測る・2026-08-08】ここより上が「行列を組む」、
+        # 下が「osqp の記号解析と分解」。どちらが重いかで打ち手が変わる。
+        self._t["asm"] += time.perf_counter() - _t_asm
+        _t_setup = time.perf_counter()
+        self._setup_or_update(P, q, A_full, l, u)
+        self._t["setup"] += time.perf_counter() - _t_setup
 
     def get_control(self) -> Tuple[np.ndarray, float]:
         """
@@ -612,6 +724,9 @@ class MPC:
         """
         nx = self.nx
         nu = self.nu
+
+        self.reset_timing()
+        _t_pre = time.perf_counter()
 
         self.model.get_current_waypoint()
 
@@ -621,8 +736,9 @@ class MPC:
         self.model.spatial_state = self.model.t2s(
             reference_state=self.model.temporal_state,
             reference_waypoint=self.model.current_waypoint)
+        self._t["pre"] += time.perf_counter() - _t_pre
 
-        self._init_problem(N, self.model.safety_margin)
+        self._timed_init_problem(N, self.model.safety_margin, 'init')
 
         # 【制御ブロックを末尾からではなく明示的に切り出す・2026-08-03】
         # 決定変数の並びは z = [x : nx*(N+1)][u : nu*N][s : N]。スラックを有効に
@@ -636,7 +752,7 @@ class MPC:
         s_ofs = u_ofs + N * nu
 
         try:
-            dec = self.optimizer.solve()
+            dec = self._timed_solve('solve')
             control_signals = np.array(dec.x[u_ofs:u_ofs + N*nu])
             use_control_signals = control_signals[1::2]
 
@@ -676,8 +792,8 @@ class MPC:
             if not self._solution_is_sane(control_signals) or not np.all(use_control_signals):
                 for i in range(1, 6):
                     relaxed_safety_margin = self.model.safety_margin * ((5-i) / 5.0)
-                    self._init_problem(N, relaxed_safety_margin)
-                    dec = self.optimizer.solve()
+                    self._timed_init_problem(N, relaxed_safety_margin, 'relax')
+                    dec = self._timed_solve('relax')
                     control_signals = np.array(dec.x[u_ofs:u_ofs + N*nu])
                     use_control_signals = control_signals[1::2]
 

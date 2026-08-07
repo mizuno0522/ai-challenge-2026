@@ -1957,6 +1957,11 @@ class MPCController(Node):
         with self._stats.time_block("control"):
             u, max_delta = self._mpc.get_control()
 
+        # 【内訳を出す・2026-08-08】"control" 一括では QP の構築・求解・再試行の
+        # どれが重いのか分からず、N やソルバ設定を振っても何が効いたか判定できない。
+        # get_control() が積んだ内訳を吸い上げ、窓ごとの平均と最悪を出す。
+        self._accumulate_mpc_timing()
+
         self._update_ref_vel_from_configulator()
 
         # override by brake command if control is disabled
@@ -1976,6 +1981,46 @@ class MPCController(Node):
 
         # Publish control command and log states
         self._publish_and_log(now, t, u, acc, bug_acc_enabled, is_colliding)
+
+    def _accumulate_mpc_timing(self) -> None:
+        """get_control() の内訳[ms]を窓で集計してログに出す。
+
+        出力例:
+            ⏱️ MPC内訳(100tick) 合計 平均22.4/最悪232.3ms |
+               pre 0.4/1.1  init 8.1/19.2  solve 12.6/41.0  relax 1.3/180.5 |
+               QP構築 1.02回/tick 求解 1.02回/tick | 再試行が起きたtick 3.0%
+        `relax` が大きければ再試行ループ（最大5回の組み直し＋求解）が犯人、
+        `init` が大きければ QP の構築、`solve` が大きければソルバそのもの。
+        """
+        snap = self._mpc.timing_snapshot()
+        if not hasattr(self, "_mpc_timing_win"):
+            self._mpc_timing_win = []
+        self._mpc_timing_win.append(snap)
+        if len(self._mpc_timing_win) < 100:
+            return
+        w = self._mpc_timing_win
+        self._mpc_timing_win = []
+        # ⚠️ lin/asm/setup は _init_problem の中で積んでいる内訳、relax は
+        #    「再試行に費やした _init_problem+solve の合計」で **同じ時間を含む**。
+        #    合計に両方を足すと二重計上になるので、合計は内訳側だけで取り、
+        #    relax は「そのうち再試行由来がどれだけか」の注記として別に出す。
+        keys = ("pre", "lin", "asm", "setup", "solve")
+        tot = [sum(s[k] for k in keys) for s in w]
+        parts = "  ".join(
+            "%s %.1f/%.1f" % (k, sum(s[k] for s in w) / len(w), max(s[k] for s in w))
+            for k in keys)
+        parts += "  (うち再試行 %.1f/%.1f)" % (
+            sum(s["relax"] for s in w) / len(w), max(s["relax"] for s in w))
+        n_relax = sum(1 for s in w if s["relax"] > 0.0)
+        self.get_logger().info(
+            "⏱️ MPC内訳(%dtick) 合計 平均%.1f/最悪%.1fms | %s | "
+            "QP構築 %.2f回/tick 求解 %.2f回/tick | 再試行が起きたtick %.1f%% | "
+            "記号解析 %d回 / 値更新 %d回（累積）"
+            % (len(w), sum(tot) / len(w), max(tot), parts,
+               sum(s["n_init"] for s in w) / len(w),
+               sum(s["n_solve"] for s in w) / len(w),
+               100.0 * n_relax / len(w),
+               w[-1]["n_setup"], w[-1]["n_update"]))
 
     def run(self) -> None:
         self._wait_until_clock_received()
