@@ -21,6 +21,10 @@
 - `log-design.md` — `/output` 配下へログを集約する設計（compose / `run_evaluation.bash` の出力レイアウト）。
 - `makefile-target-naming.md` — Makefile ターゲットの `<service>-<command>` 命名ガイドライン。
 - `mpc-integration.md` — `multi_purpose_mpc_ros` のインテグレーション設計。
+- `measurement-harnesses.md` — 走行を測る4つの手段（eval / 他車の再生 / 封鎖 / 事後解析）と、**結果を無効にする条件**（制御周期30Hz、dev と eval の非互換、時刻軸の罠）。解析スクリプト一覧つき。
+- `vehicle-geometry.md` — 車体寸法の真値と、層ごとの手置きマージン。コリドーの生成側と利用側が守るべき契約（値がずれると走路幅を捨てる）。
+- `racing-line.md` — レースラインの2形式と参照4箇所、差し替え手順と再ビルドの必須範囲、`reopt_line.py` の使い方、現行ライン `t48` の経緯と実測コスト。
+- `traffic-behavior.md` — 他車が居るときに走る層の構成、実測された欠陥5件とその修正、否決された案、残っている本丸。
 
 ## docs/guide/ 一覧
 
