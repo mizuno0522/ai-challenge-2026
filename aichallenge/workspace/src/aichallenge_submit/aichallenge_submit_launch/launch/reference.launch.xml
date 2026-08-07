@@ -47,7 +47,7 @@
        launch 全体が起動しない（2026-08-02 実測: d1/d2 とも一度も走らなかった）。
        トラック分岐を let で先に解決し、env はその既定値として外側で使う。 -->
   <let name="track_raceline_file"
-       value="$(eval &quot;'traj_mincurv_opt2_final_ver3.csv' if '$(var track)' == 'citycircuit' else '$(var track)/raceline_awsim_30km_from_garage.csv'&quot;)"/>
+       value="$(eval &quot;'traj_mincurv_t48_final_ver3.csv' if '$(var track)' == 'citycircuit' else '$(var track)/raceline_awsim_30km_from_garage.csv'&quot;)"/>
   <!-- ⚠️ docker-compose の ${GHOST_RACELINE:-} は変数を **空で必ずセット** するので、
        $(env NAME default) は既定値に落ちない。空文字だと軌道生成が
        「Failed to load new CSV file: .../data/」で死に、自車が一度も動かなかった
@@ -242,9 +242,11 @@
              MUST be regenerated whenever base_raceline_file changes: ub/lb are the room
              measured *from the line being offset*, so a corridor belonging to a different
              line clamps against the wrong geometry. corridor_opt.csv goes with
-             traj_mincurv_opt; corridor.csv goes with the original traj_mincurv. -->
+             traj_mincurv_opt; corridor.csv goes with the original traj_mincurv;
+             corridor_t48.csv goes with traj_mincurv_t48 (2026-08-07, T4/T8 を壁から
+             離した版)。make_corridor.py で再生成すること。 -->
         <param name="corridor_csv"
-               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/corridor_opt2.csv"/>
+               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/corridor_t48.csv"/>
         <!-- 【collision_guard・2026-08-03】前方車までの距離に比例した速度上限。
              0 で無効（既定）。連勝中の提出構成を変えないため明示的に有効化する。
              勝っているチームの collision_guard_node と同じ考え方で、実測では

@@ -32,7 +32,39 @@ reference_path:
   # 最小半径 2.92→3.49m / 最小速度 21.3→23.3km/h。壁までのクリアランスは旧ラインと同じ
   # 1.79m を維持し、必要な操舵レートはむしろ低下（p99 0.60→0.44 rad/s、上限0.70）。
   # 【reference.launch.xml の base_raceline_file と必ず同じラインにすること】
-  csv_path: "env/final_ver3/traj_mincurv_opt2.csv"
+  #
+  # 2026-08-07: opt2 -> t48。race43 の敗因は T4/T8 での単独の壁衝突4件で、そこだけ
+  # 壁から離した版。opt2 は全周ほぼ 1.79-1.85m の壁余裕で走っており、衝突は
+  # いずれも実クリアランス 1.0-1.6m・v=5.2-6.4m/s で起きていた（相手は18m以上先）:
+  #     t=130.6 T8 s=277 v=6.11 clr1.39m / t=228.5 T8 s=279 v=6.37 clr1.57m
+  #     t=270.4 T4 s=186 v=5.20 clr1.39m / t=409.9 T8 s=268 v=6.29 clr1.02m
+  # T4/T8 だけが「左→ハード右」のS字で、そこで追従誤差が余裕を食い潰す。勝った d2 は
+  # 同じ右コーナーを 2m 外側（横偏差 +1.2〜+2.2m）から ~5m/s で回っていた。
+  # aichallenge/utils/reopt_line.py で s=160-195 と s=258-305 だけを動かして再生成:
+  #     python3 reopt_line.py --floor 2.15 --taper 20 --length 100 \
+  #         --window 160:195 --window 258:305 --out env/final_ver3/traj_mincurv_t48.csv
+  #     窓の外は1点も動かしていない（実測 0.0e+00 m）。1周 342.67->343.65m。
+  #     衝突4地点の壁余裕: s=186 2.21->2.29 / s=268 2.07->2.32 /
+  #                        s=277 1.92->2.23 / s=279 1.81->2.15 m
+  # corridor も同じラインから作り直すこと（corridor_t48.csv、make_corridor.py）。
+  #
+  # 【コストは実測で +4.79秒・eval 3本】
+  #     opt2            240.09s ペナルティ0   (run 20260807-212210)
+  #     floor2.30/taper12  248.84s ペナルティ0   (run 20260807-224058)  +8.75s
+  #     floor2.15/taper20  244.88s ペナルティ0   (run 20260807-225215)  +4.79s  ← 採用
+  #   クリアランスを T8 で 0.15m 譲るだけでコストがほぼ半減したので後者を採る。
+  #   このコストは v_ref の低下ではない。aichallenge/utils/mpc_kappa.py で
+  #   ReferencePath と同じ手順（resolution0.6 で打ち直し + smoothing2 + 3点方位差）で
+  #   測ると T8 の v_ref は 9.60m/s のまま。壁から離すと S字の曲率が上がり
+  #   **追従そのものが重くなる**のが正体。ラインを触るときは CSV の kappa 列でも
+  #   350点の幾何でもなく mpc_kappa.py の値で見ること
+  #   （v_ref を保てる上限は kappa = ay_max/v_max^2 = 18/9.6^2 = 0.195）。
+  #
+  # ⚠️ **eval ではこの変更の利益は測れない**。1台構成では壁衝突が起きないので
+  #   opt2 も t48 もペナルティ0になる。コストだけが見えて利益が見えないので、
+  #   eval の数字だけで否決しないこと。race43 での衝突1件あたりのロスは
+  #   （停止から5m/s復帰まで）12.0 / 12.0 / 14.9 / 74.5秒 = 合計113.4秒だった。
+  csv_path: "env/final_ver3/traj_mincurv_t48.csv"
   resolution: 0.6
   smoothing_distance: 2
   max_width: 6.0

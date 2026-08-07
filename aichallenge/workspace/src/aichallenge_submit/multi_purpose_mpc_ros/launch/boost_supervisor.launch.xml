@@ -8,7 +8,7 @@
        traj_mincurv_opt.csv を指していた頃は、boost_windows_s の s が実際に走る線の
        s と最大1.6m/全長で4.2m ずれていた。 -->
   <arg name="trajectory_csv"
-       default="$(eval &quot;'env/final_ver3/traj_mincurv_opt2.csv' if '$(var track)' == 'citycircuit' else 'env/' + '$(var track)' + '/traj_mincurv.csv'&quot;)"/>
+       default="$(eval &quot;'env/final_ver3/traj_mincurv_t48.csv' if '$(var track)' == 'citycircuit' else 'env/' + '$(var track)' + '/traj_mincurv.csv'&quot;)"/>
   <!-- Whether a rival is close ahead is decided by bt_navigator, which publishes
        /bt_navigator/boost_permitted. Set this to false only when bt_navigator is not
        running, otherwise the boost can never fire (see BoostSupervisor's docstring). -->
