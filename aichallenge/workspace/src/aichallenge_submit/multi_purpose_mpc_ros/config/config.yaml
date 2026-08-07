@@ -37,10 +37,6 @@ reference_path:
   smoothing_distance: 2
   max_width: 6.0
   circular: true
-  use_path_constraints_topic: false
-  use_border_cells_topic: false
-  # use_path_constraints_topic: true
-  # use_border_cells_topic: true
 
 bicycle_model:
   length: 1.087
@@ -78,6 +74,32 @@ mpc:
   # 0.0 に戻す。再挑戦するなら 0.1 以下から、かつ「外側の余地が実測であること」を
   # 条件に入れること（占有格子の実測は /localization/free_space で配っている）。
   low_speed_widen: 0.0
+  # 【ギャップ追従・2026-08-07】他車を膨張させて避けるのではなく「通れる隙間」を探し、
+  # そこへ入る幅だけ横に動く構成。⚠️ 既定値はどれも無効側にしてある（＝現行構成と
+  # 1bit も変わらない）。A/B を取ってから上げること。
+  #
+  # search_band: 横方向の探索を、いまの e_y を中心にした ±この値[m] に閉じ込める。
+  #   0.0 = 無効。コリドー全幅（実測4.5〜9m）を毎tick探索する現状だと、xr[e_y] の目標が
+  #   走路中心(e_y_center_blend=1.0)に置かれているぶん「1ホライズン先で中心へ戻る」
+  #   計画を毎tick立て直す。帯を入れると1ホライズン(N*resolution = 20*0.6 = 12m)内での
+  #   横移動量に上限が付き、いま居る位置を保つ方向に働く。
+  #   帯は毎tick e_y に貼り直されるので、複数tickをまたげば車はどこへでも行ける。
+  #   ⚠️ これは use_obstacle_avoidance に依存せず効く（静的コリドーにも掛かる）。
+  #      つまり清走の挙動も変わる。[[lateral_target_is_corridor_center]] のとおり
+  #      横方向の目標を触ると壁ペナルティが 4→19件 に化けた前科があるので、
+  #      有効化するなら壁ペナルティ件数を必ず見ること。試すなら 1.0 から。
+  search_band: 0.0
+  # 帯とコリドーの共通部分がこの幅[m]を切るステップは帯を諦める（脱出中など、
+  # 車がコリドーの外に居ると共通部分が空になり QP が実行不能になるため）。
+  search_band_min_width: 0.2
+  # rival_margin_scale: 他車の縁に対してだけ safety_margin へ掛ける倍率。
+  #   1.0 = 壁と同じ余裕を引く。他車は既に vehicle_radius=0.5m の円なので、そこへ
+  #   さらに safety_margin=0.906m を引くと片側1.41mを占める。コース幅（実測4.5〜9m）で
+  #   2台並ぶと通れる隙間が代数的に潰れる。壁は静的で位置が完全に既知なので据え置き、
+  #   円として既に大きさを持っている他車側だけ絞る。0.3 なら 0.5 + 0.27 = 0.77m。
+  #   ⚠️ 効くのは use_obstacle_avoidance=true のときだけ（false なら他車をコリドーに
+  #      反映しないので、この値は読まれない）。
+  rival_margin_scale: 1.0
   # A/B tested 2026-07-27 at v_max=30/ay_max=9.5: N=20 beat N=12 on both lap time
   # (322.90s vs 324.80s over 6 laps) and solver robustness (0 vs 9 safety-margin
   # relaxations). Do not lower without re-running the comparison.

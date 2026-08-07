@@ -40,11 +40,9 @@ install(PROGRAMS
   scripts/stuck_recovery
   scripts/mppi_controller
   scripts/control_selector
-  scripts/path_constraints_provider.bash
   scripts/mpc_controller
   scripts/mpc_simulation
   scripts/obstacle_parser.py
-  scripts/path_constraints_provider
   scripts/publish_initialpose
   scripts/publish_initialpose_gnss
   scripts/reference_path_visualizer

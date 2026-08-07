@@ -17,7 +17,7 @@ PREDICTION = '#BA4A00'
 
 class MPC:
     def __init__(self, model, N, Q, R, QN, StateConstraints, InputConstraints,
-                 ay_max, max_steering_rate, wp_id_offset, use_obstacle_avoidance, use_path_constraints_topic, use_max_kappa_pred=True):
+                 ay_max, max_steering_rate, wp_id_offset, use_obstacle_avoidance, use_max_kappa_pred=True):
         """
         Constructor for the Model Predictive Controller.
         :param model: bicycle model object to be controlled
@@ -30,7 +30,6 @@ class MPC:
         :param ay_max: maximum allowed lateral acceleration in curves
         :param wp_id_offset: offset for waypoint id to consider control delay
         :param use_obstacle_avoidance: flag to enable obstacle avoidance
-        :param use_path_constraints_topic: flag to use path constraints from topic
         :param max_steering_rate: maximum allowed steering rate in rad/s
         """
         # 既存の初期化パラメータ
@@ -40,7 +39,6 @@ class MPC:
         self.QN = QN
         self.wp_id_offset = wp_id_offset
         self.use_obstacle_avoidance = use_obstacle_avoidance
-        self.use_path_constraints_topic = use_path_constraints_topic
         self.model = model
         self.nx = self.model.n_states
         self.nu = 2
@@ -87,6 +85,33 @@ class MPC:
         #   倍率 4  → 分岐点 2.0m（コリドー半幅相当。ほぼ実行不能時のみ）
         #   倍率 10 → 事実上「解けないときだけ」＝本来のスラックの使い方
         self.slack_q_scale = 0.0
+        # 【探索幅の制限（ギャップ追従）・2026-08-07】横方向の探索を、いまの e_y を
+        # 中心にした ±search_band[m] の帯に閉じ込める。0.0 で無効＝従来と完全に同一。
+        #
+        # なぜ要るか: コリドー [lb, ub] はコース幅そのもの（実測 4.5〜9m）で、MPC は
+        # 毎tick その全幅を横方向の探索空間として持っている。xr[e_y] の目標が
+        # e_y_center_blend=1.0 で「走路中心」に置かれているため、車がレースラインで
+        # 中心から 2m 外れている場面では **12m 先までに 2m 横移動する**計画を毎tick
+        # 立て直すことになる。他車が居る場面ではこれが「大回りして避ける」挙動になり、
+        # 隙間を抜けるのではなく隙間を諦める方向に働く。
+        #
+        # 帯は毎tick いまの e_y に貼り直されるので、車が横へ移動できなくなるわけでは
+        # ない（後退ホライズンなので tick ごとに中心がついてくる）。1ホライズン内での
+        # 横移動量に上限を課すだけで、効果は「ふらつかずに今いる隙間を保つ」。
+        self.search_band = 0.0
+        # 帯とコリドーの共通部分がこの幅[m]を下回るステップは、帯を諦めて元の
+        # コリドーに戻す。車がコリドーの縁より外に居る（脱出中・接触直後など）と
+        # 共通部分が空になり、そのまま渡すと QP が実行不能になるため。
+        self.search_band_min_width = 0.2
+        # 【他車の縁だけ余裕を絞る・2026-08-07】隙間の縁が他車由来のとき safety_margin に
+        # 掛ける倍率。1.0（既定）で従来と完全に同一。理由は
+        # reference_path.subtract_obstacles() の docstring 参照。
+        # ⚠️ 倍率にしてあるので、get_control() の実行不能時リトライで safety_margin を
+        #    5段階に緩める処理が他車側にも比例して効く。
+        self.rival_margin_scale = 1.0
+        # 他車の予測位置 [(cx, cy, r), ...]。mpc_controller が V2X 受信のたびに差し替える。
+        # 空なら subtract_obstacles は呼ばれず、コリドーは静的値のまま＝従来と同一。
+        self._rivals = []
         # 箱制約側をどれだけ外へ逃がすか[m]（＝違反の許容上限の外枠）。
         self.slack_hard_extra = 0.6
         # 1ステップあたりの違反量の上限[m]。
@@ -102,10 +127,15 @@ class MPC:
         self.current_control = np.zeros((self.nu*self.N))
         self.optimizer = osqp.OSQP()
 
-        if not self.use_obstacle_avoidance:
-            self.model.reference_path.update_simple_path_constraints(
-                N,
-                self.model.safety_margin)
+        # 【常に前計算する・2026-08-07】ここは以前 `if not use_obstacle_avoidance` で
+        # 囲まれていた。障害物回避を使う構成では毎tickレイキャストするので静的値が
+        # 不要だったため。その経路（update_path_constraints）を削除し、コリドーは
+        # **常に**この静的値から始めて他車ぶんを引く方式にしたので、囲みを外す。
+        # ⚠️ 外し忘れると use_obstacle_avoidance=true で path_constraints が空のまま
+        #    _init_problem の添字参照が落ちる。
+        self.model.reference_path.update_simple_path_constraints(
+            N,
+            self.model.safety_margin)
 
     def update_v_max(self, v_max: float):
         self.input_constraints['umax'][0] = v_max
@@ -166,6 +196,23 @@ class MPC:
         if kappa_th is not None:
             self.widen_kappa_th = max(0.0, float(kappa_th))
 
+    def update_search_band(self, band: float = None, min_width: float = None):
+        if band is not None:
+            self.search_band = max(0.0, float(band))
+        if min_width is not None:
+            self.search_band_min_width = max(0.0, float(min_width))
+
+    def update_rival_margin_scale(self, scale: float):
+        self.rival_margin_scale = float(np.clip(scale, 0.0, 1.0))
+
+    def update_rivals(self, rivals):
+        """他車の予測位置を差し替える。rivals: [(cx, cy, radius), ...]
+
+        ⚠️ 参照を持つだけ。呼び出し側は毎回新しいリストを渡すこと（in-place で
+        書き換えると制御ループの途中で中身が変わる）。
+        """
+        self._rivals = rivals or []
+
     def update_N(self, N: int):
         """ホライズン長を走行中に変更する。
 
@@ -193,10 +240,10 @@ class MPC:
         # __init__ で当時の N を使って生成されている。N だけ差し替えると
         #   ValueError: could not broadcast input array from shape (20,) into shape (30,)
         # で _init_problem の xmin_dyn[self.nx::self.nx] = lb が落ちる（実測）。
-        # 障害物回避を使う構成では別経路で毎tick更新されるため、ここでは触らない。
-        if not self.use_obstacle_avoidance:
-            self.model.reference_path.update_simple_path_constraints(
-                N, self.model.safety_margin)
+        # 【常に作り直す・2026-08-07】旧レイキャスト経路を削除し、コリドーは常に
+        # この静的値から始まるようになったので use_obstacle_avoidance で分岐しない。
+        self.model.reference_path.update_simple_path_constraints(
+            N, self.model.safety_margin)
 
     def update_Q(self, Q: np.ndarray):
         self.Q = Q
@@ -316,26 +363,40 @@ class MPC:
             umax_dyn[self.nu*n] = min(vmax_dyn, umax_dyn[self.nu*n])
 
         # Update path constraints
-        if self.use_obstacle_avoidance and not self.use_path_constraints_topic:
-            ub, lb, _ = self.model.reference_path.update_path_constraints(
-                self.model.wp_id + 1,
-                [self.model.temporal_state.x, self.model.temporal_state.y, self.model.temporal_state.psi],
-                N, self.model.length, self.model.width, safety_margin)
-        else:
-            ref_wp_id = (self.model.wp_id + 1) % len(self.model.reference_path.path_constraints[0])
-            ub = self.model.reference_path.path_constraints[0][ref_wp_id]
-            lb = self.model.reference_path.path_constraints[1][ref_wp_id]
-            self.model.reference_path.border_cells.current_wp_id = ref_wp_id
+        # 【ギャップ追従・2026-08-07】コリドーは常に「起動時に前計算した静的な壁」から
+        # 始め、他車が居ればそのぶんを解析的に引く。
+        # 占有格子を毎tickレイキャストする update_path_constraints() は削除した
+        # （壁については静的値と同じ答えを19倍の費用で出しており、かつ隙間が2本に
+        #  割れると他車を含むコリドーを返す欠陥があった。core/reference_path.py の
+        #  subtract_obstacles() の docstring に実測値）。
+        ref_wp_id = (self.model.wp_id + 1) % len(self.model.reference_path.path_constraints[0])
+        # ⚠️ copy が要る。path_constraints は前計算した配列そのもので、下の margin 調整も
+        #    subtract_obstacles も書き換えを行う。ビューのまま渡すと**キャッシュを破壊**し、
+        #    以後そのwaypointのコリドーが永久にずれる。
+        ub = np.array(self.model.reference_path.path_constraints[0][ref_wp_id], dtype=float)
+        lb = np.array(self.model.reference_path.path_constraints[1][ref_wp_id], dtype=float)
+        self.model.reference_path.border_cells.current_wp_id = ref_wp_id
 
-            # Update safety margin if provided as argument and different from current value
-            if self.model.safety_margin != safety_margin:
-                safety_margin_diff = safety_margin - self.model.safety_margin
-                ub -= safety_margin_diff
-                lb += safety_margin_diff
+        # Update safety margin if provided as argument and different from current value
+        if self.model.safety_margin != safety_margin:
+            safety_margin_diff = safety_margin - self.model.safety_margin
+            ub -= safety_margin_diff
+            lb += safety_margin_diff
 
-                infeasible_index = ub < lb
-                ub[infeasible_index] = 0.0
-                lb[infeasible_index] = 0.0
+            infeasible_index = ub < lb
+            ub[infeasible_index] = 0.0
+            lb[infeasible_index] = 0.0
+
+        # 他車ぶんを引く。V2X から円のまま受け取っているので格子は要らない。
+        if self.use_obstacle_avoidance and self._rivals:
+            if self.search_band > 0.0:
+                e_y_now = float(self.model.spatial_state.e_y)
+                band = (e_y_now - self.search_band, e_y_now + self.search_band)
+            else:
+                band = None
+            ub, lb = self.model.reference_path.subtract_obstacles(
+                ref_wp_id, len(ub), ub, lb, self._rivals,
+                safety_margin, self.rival_margin_scale, band)
 
         # 【長さをNに揃える・2026-07-28】path_constraints は生成時の N の長さで作られた
         # 配列であり、N を走行中に変更できるようにしたことで「今の N」とずれうる。
@@ -355,6 +416,25 @@ class MPC:
             return np.append(arr, np.full(N - len(arr), pad))
         ub = _fit_to_horizon(ub)
         lb = _fit_to_horizon(lb)
+
+        # 【探索幅の制限（ギャップ追従）・2026-08-07】
+        # コリドーを、いまの e_y を中心にした ±search_band の帯と交差させる。
+        # ⚠️ search_band = 0.0（既定）なら何もしない＝従来と完全に同一。
+        # ⚠️ ここは xmin_dyn/xmax_dyn への代入より **前** でなければならない。
+        #    後段の xr[e_y]（追従目標）もスラックの soft_lb/soft_ub も、この lb/ub から
+        #    作られる。目標だけ帯の外に残ると「行けない場所を狙う」QP になる。
+        # ⚠️ 帯は毎tick いまの e_y に貼り直される。1ホライズン(N*resolution=12m)内での
+        #    横移動量を縛るだけで、複数tickをまたげば車はどこへでも行ける。
+        if self.search_band > 0.0:
+            e_y_now = float(self.model.spatial_state.e_y)
+            band_lb = np.maximum(lb, e_y_now - self.search_band)
+            band_ub = np.minimum(ub, e_y_now + self.search_band)
+            # 共通部分が潰れるのは、車がコリドーの縁より外に居るとき（脱出中・接触直後）。
+            # そのステップだけ帯を諦めてコリドーに戻す。安全側が勝つべき場面なので、
+            # 帯を優先して QP を実行不能にしてはいけない。
+            keep = (band_ub - band_lb) >= self.search_band_min_width
+            lb = np.where(keep, band_lb, lb)
+            ub = np.where(keep, band_ub, ub)
 
         # Update dynamic state constraints
         xmin_dyn[0] = xmax_dyn[0] = self.model.spatial_state.e_y

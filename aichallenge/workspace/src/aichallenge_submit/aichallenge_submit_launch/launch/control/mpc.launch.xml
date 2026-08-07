@@ -53,6 +53,19 @@
     <param name="slack_err_gain" value="$(env MPC_SLACK_ERR_GAIN 2.0)" type="float"/>
     <param name="slack_hard_extra" value="$(env MPC_SLACK_EXTRA 0.6)" type="float"/>
     <param name="slack_max" value="$(env MPC_SLACK_MAX 0.6)" type="float"/>
+    <!-- 【ギャップ追従・2026-08-07】既定は無効＝現行構成と1bitも変わらない。
+         掃引用に env で上げられるようにしてある。
+         MPC_SEARCH_BAND: 横方向の探索を ±この値[m] に絞る（0.0=無効）。清走にも効く。
+         MPC_RIVAL_MARGIN_SCALE: 他車由来の縁だけ safety_margin を絞る（1.0=無効）。
+           ⚠️ use_obstacle_avoidance=false の間は読まれない。 -->
+    <param name="search_band" value="$(env MPC_SEARCH_BAND 0.0)" type="float"/>
+    <param name="search_band_min_width" value="$(env MPC_SEARCH_BAND_MIN 0.2)" type="float"/>
+    <param name="rival_margin_scale" value="$(env MPC_RIVAL_MARGIN_SCALE 1.0)" type="float"/>
+    <!-- 【free_space 用の焼き込み・2026-08-07】他車を占有格子へ焼くか。コリドーはもう
+         格子を見ないので、これは /localization/free_space の中身だけを決める。
+         既定 false（壁のみ）。⚠️ bt_navigator の use_measured_free_space（既定 0.0）と
+         対で上げること。片方だけでは意味がない。 -->
+    <param name="free_space_includes_rivals" value="$(env MPC_FREE_SPACE_RIVALS false)"/>
   </node>
 
   <group if="$(var use_mppi)">

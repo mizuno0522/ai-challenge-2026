@@ -298,8 +298,19 @@
     <include file="$(find-pkg-share aichallenge_submit_launch)/launch/control/mpc.launch.xml">
       <arg name="use_sim_time" value="$(var use_sim_time)"/>
       <arg name="track" value="$(var track)"/>
-      <!-- Avoidance is bt_navigator's lateral offset. MPC's own grid-map search adds
-           solve latency and can stall the vehicle, so keep it explicitly off. -->
+      <!-- 【ギャップ追従・2026-08-07】true にすると MPC が他車をコリドーに反映する。
+           静的コリドー（起動時に前計算した壁）から、V2X で受けた他車の円を法線軸へ
+           射影して引き、通れる隙間を1本選ぶ。core/reference_path.py の
+           subtract_obstacles() を参照。
+
+           以前ここを false にしていた理由は「占有格子の探索が solve latency を足して
+           車を止める」で、それは正しかった。その実装 (update_path_constraints) は
+           削除済みで、置き換えた解析版は実測 max 0.62ms（旧実装は最悪 16.3ms、
+           制御周期 40Hz = 25ms/tick）。性能上の理由はもう無い。
+
+           ⚠️ ただし挙動は変わる。他車が居る場面でコリドーが狭くなるので、
+           make overtake-ab で A/B を取ってから true にすること。
+           ⚠️ 制御周期(race_report.py)を必ず確認してから結果を信じること。 -->
       <arg name="use_obstacle_avoidance" value="false"/>
       <arg name="use_mppi" value="$(var use_mppi)"/>
       <arg name="vehicle_id" value="$(var vehicle_id)"/>

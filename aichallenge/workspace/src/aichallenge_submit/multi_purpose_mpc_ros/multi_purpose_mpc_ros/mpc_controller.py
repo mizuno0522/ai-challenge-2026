@@ -49,7 +49,7 @@ from multi_purpose_mpc_ros.common import convert_to_namedtuple, file_exists, bui
 from multi_purpose_mpc_ros.simulation_logger import SimulationLogger
 from multi_purpose_mpc_ros.obstacle_manager import ObstacleManager
 from multi_purpose_mpc_ros.exexution_stats import ExecutionStats
-from multi_purpose_mpc_ros_msgs.msg import AckermannControlBoostCommand, PathConstraints, BorderCells
+from multi_purpose_mpc_ros_msgs.msg import AckermannControlBoostCommand
 from multi_purpose_mpc_ros.tools.reference_velocity_configulator import ReferenceVelocityConfigulator
 
 
@@ -59,6 +59,12 @@ WIDEN_PARAMS = {
     "widen_v_lo": "v_lo",
     "widen_v_hi": "v_hi",
     "widen_kappa_th": "kappa_th",
+}
+
+# 横方向の探索幅の制限: ROS パラメータ名 -> MPC.update_search_band() の引数名
+SEARCH_BAND_PARAMS = {
+    "search_band": "band",
+    "search_band_min_width": "min_width",
 }
 
 RED = ColorRGBA(r=1.0, g=0.0, b=0.0, a=1.0)
@@ -232,12 +238,20 @@ class MPCController(Node):
         # declare parameters
         self.declare_parameter("use_boost_acceleration", False)
         self.declare_parameter("use_obstacle_avoidance", False)
+        # 【free_space 用の焼き込み・2026-08-07】他車を占有格子へ焼くかどうか。
+        # コリドーはもう格子を見ないので、これは /localization/free_space の中身だけを
+        # 決める。既定 False（＝壁のみ）。V2Xメッセージあたり 2.14ms かかるうえ、
+        # 受け手の bt_navigator は use_measured_free_space が既定 0.0 で使っていない。
+        # 詳細は _update_obstacles() の docstring。**bt_navigator 側と対で上げること。**
+        self.declare_parameter("free_space_includes_rivals", False)
         self.declare_parameter("use_stats", False)
 
         # get parameters
         self.use_sim_time = self.get_parameter("use_sim_time").get_parameter_value().bool_value
         self.USE_BUG_ACC = self.get_parameter("use_boost_acceleration").get_parameter_value().bool_value
         self.USE_OBSTACLE_AVOIDANCE = self.get_parameter("use_obstacle_avoidance").get_parameter_value().bool_value
+        self.FREE_SPACE_INCLUDES_RIVALS = self.get_parameter(
+            "free_space_includes_rivals").get_parameter_value().bool_value
         self.use_stats = self.get_parameter("use_stats").get_parameter_value().bool_value
 
         self._config_path = config_path
@@ -387,6 +401,19 @@ class MPCController(Node):
                 "widen_v_hi", float(getattr(mpc_cfg, "widen_v_hi", 5.0)))
             self.declare_parameter(
                 "widen_kappa_th", float(getattr(mpc_cfg, "widen_kappa_th", 0.06)))
+            # 【探索幅の制限（ギャップ追従）・2026-08-07】横方向の探索を、いまの e_y を
+            # 中心にした ±search_band[m] に閉じ込める。0.0 = 無効（既定）。
+            # 詳細は core/MPC.py の "探索幅の制限（ギャップ追従）"。
+            self.declare_parameter(
+                "search_band", float(getattr(mpc_cfg, "search_band", 0.0)))
+            self.declare_parameter(
+                "search_band_min_width",
+                float(getattr(mpc_cfg, "search_band_min_width", 0.2)))
+            # 【他車の縁だけ余裕を絞る・2026-08-07】隙間の縁が他車由来のときに
+            # safety_margin へ掛ける倍率。1.0 = 無効（既定、従来と完全に同一）。
+            # 詳細は core/reference_path.py の subtract_obstacles()。
+            self.declare_parameter(
+                "rival_margin_scale", float(getattr(mpc_cfg, "rival_margin_scale", 1.0)))
             # ⚠️ ここで self._mpc を触ってはいけない。この関数は __init__ の早い段階で
             # 走り、_mpc が作られるのはもっと後（create_mpc）。seed は create_mpc 側で行う。
             # 【追い越しモード・2026-08-02】
@@ -608,6 +635,17 @@ class MPCController(Node):
                         **{WIDEN_PARAMS[param.name]: float(param.value)})
                     self.get_logger().warn(f"{param.name} was updated to '{param.value}'")
 
+                elif (param.name in SEARCH_BAND_PARAMS
+                      and param.type_ == Parameter.Type.DOUBLE):
+                    self._mpc.update_search_band(
+                        **{SEARCH_BAND_PARAMS[param.name]: float(param.value)})
+                    self.get_logger().warn(f"{param.name} was updated to '{param.value}'")
+
+                elif (param.name == "rival_margin_scale"
+                      and param.type_ == Parameter.Type.DOUBLE):
+                    self._mpc.update_rival_margin_scale(float(param.value))
+                    self.get_logger().warn(f"rival_margin_scale was updated to '{param.value}'")
+
                 elif param.name == "wp_id_offset" and param.type_ == Parameter.Type.INTEGER:
                     mpc_cfg.wp_id_offset = param.value
                     self._mpc.update_wp_id_offset(param.value)
@@ -647,6 +685,11 @@ class MPCController(Node):
         self._mpc.update_low_speed_widen(
             **{arg: float(self.get_parameter(name).value)
                for name, arg in WIDEN_PARAMS.items()})
+        self._mpc.update_search_band(
+            **{arg: float(self.get_parameter(name).value)
+               for name, arg in SEARCH_BAND_PARAMS.items()})
+        self._mpc.update_rival_margin_scale(
+            float(self.get_parameter("rival_margin_scale").value))
         self.add_on_set_parameters_callback(param_cb)
 
     def _initialize(self) -> None:
@@ -719,7 +762,6 @@ class MPCController(Node):
                 scaled_steer_rate_max,
                 mpc_cfg.wp_id_offset,
                 self.USE_OBSTACLE_AVOIDANCE,
-                self._cfg.reference_path.use_path_constraints_topic,
                 mpc_cfg.use_max_kappa_pred)
 
             # ⚠️ スラックの値をここで読んではいけない。この関数は _initialize() から
@@ -740,6 +782,12 @@ class MPCController(Node):
                 v_lo=float(getattr(cfg_mpc, "widen_v_lo", 2.0)),
                 v_hi=float(getattr(cfg_mpc, "widen_v_hi", 5.0)),
                 kappa_th=float(getattr(cfg_mpc, "widen_kappa_th", 0.06)))
+            # 横方向の探索幅の制限。⚠️ 上と同じ理由で get_parameter は使えない。
+            mpc.update_search_band(
+                band=float(getattr(cfg_mpc, "search_band", 0.0)),
+                min_width=float(getattr(cfg_mpc, "search_band_min_width", 0.2)))
+            mpc.update_rival_margin_scale(
+                float(getattr(cfg_mpc, "rival_margin_scale", 1.0)))
 
             return mpc_cfg, mpc
 
@@ -816,8 +864,16 @@ class MPCController(Node):
         self._path_constraints = None
 
         # Obstacles
-        if self.USE_OBSTACLE_AVOIDANCE:
-            self._static_obstacles: List[Obstacle] = create_obstacles()
+        # 【常に用意する・2026-08-07】ここは以前 USE_OBSTACLE_AVOIDANCE で囲まれていた。
+        # V2X の購読を常時化した（_setup_pub_sub 参照）ので、コールバックが参照する
+        # トラッカー・半径・時刻サンプルは**フラグに関係なく**存在しなければならない。
+        # 囲んだままだと、フラグ false のときに _v2x_callback が AttributeError で落ちる。
+        # 占有格子への焼き込み(_update_obstacles)だけは従来どおりフラグ配下に残す。
+        if True:
+            # CSV 由来の静的障害物。コリドー(subtract_obstacles)は V2X の円しか見ないので、
+            # これを使うのは格子へ焼く経路＝free_space だけ。現行 config は csv_path="" で空。
+            self._static_obstacles: List[Obstacle] = (
+                create_obstacles() if self.FREE_SPACE_INCLUDES_RIVALS else [])
             self._dynamic_obstacles: List[Obstacle] = []
             self._obstacles_updated = bool(self._static_obstacles)
             v2x_cfg = self._cfg.v2x_obstacle_avoidance  # type: ignore
@@ -959,20 +1015,15 @@ class MPCController(Node):
             self._condition_sub = self.create_subscription(
                 Int32, "/aichallenge/pitstop/condition", self._condition_callback, 1)
 
-        if self.USE_OBSTACLE_AVOIDANCE:
-            if self._cfg.reference_path.use_path_constraints_topic: # type: ignore
-                self._path_constraints_sub = self.create_subscription(
-                    PathConstraints, "/path_constraints_provider/path_constraints", self._path_constraints_callback, 1)
-
-            if self._cfg.reference_path.use_border_cells_topic: # type: ignore
-                self._border_cells_sub = self.create_subscription(
-                    BorderCells, "/path_constraints_provider/border_cells", self._border_cells_callback, 1)
-
-            self._v2x_sub = self.create_subscription(
-                V2XVehiclePositionArray,
-                "/v2x/vehicle_positions",
-                self._v2x_callback,
-                1)
+        # 【ギャップ追従・2026-08-07】他車の位置は常に購読する。
+        # コールバックはトラッカー更新と円のリスト化だけで、占有格子には焼かない
+        # （焼き込みは削除した update_path_constraints 用だった）。
+        # 実際にコリドーへ反映するかは MPC 側の use_obstacle_avoidance が決める。
+        self._v2x_sub = self.create_subscription(
+            V2XVehiclePositionArray,
+            "/v2x/vehicle_positions",
+            self._v2x_callback,
+            1)
 
     # 【発散の検出専用・閾値は桁で取る】
     # ⚠️2026-08-02: ここを「物理的に妥当な範囲」(舵角1.0rad)にしたところ、
@@ -1145,10 +1196,6 @@ class MPCController(Node):
             self.get_logger().info("Control mode request received")
             self._enable_control = True
 
-    def _path_constraints_callback(self, msg: PathConstraints):
-        self._reference_path.set_path_constraints(
-            msg.upper_bounds, msg.lower_bounds, msg.rows, msg.cols)
-
     def _v2x_callback(self, msg: V2XVehiclePositionArray) -> None:
         # 【相手の読めなさを測る・2026-08-03】
         # レースは計算どおりにならない。相手が動く以上、コリドー違反の代償を
@@ -1203,6 +1250,16 @@ class MPCController(Node):
             predictions, self._v2x_vehicle_radius)
         self._obstacles_updated = True
 
+        # 【ギャップ追従・2026-08-07】MPC へ他車を **円のまま** 渡す。
+        # 占有格子に焼いてレイキャストで縁を読み直す工程は削除した。
+        # コリドー近傍に絞るのは従来どおり（遠くの車で隙間を潰さないため）。
+        # ⚠️ 毎回新しいリストを渡すこと。MPC は参照を保持するので、使い回して
+        #    in-place で書き換えると制御ループの途中で中身が変わる。
+        mpc = getattr(self, "_mpc", None)
+        if mpc is not None:
+            kept = self._filter_obstacles_to_corridor(self._dynamic_obstacles)
+            mpc.update_rivals([(ob.cx, ob.cy, ob.radius) for ob in kept])
+
     def _filter_obstacles_to_corridor(self, obstacles: List[Obstacle]) -> List[Obstacle]:
         if not obstacles or self._waypoint_xy.size == 0:
             return obstacles
@@ -1214,10 +1271,6 @@ class MPCController(Node):
             if np.min(np.einsum('ij,ij->i', dxy, dxy)) <= thr_sq:
                 kept.append(ob)
         return kept
-
-    def _border_cells_callback(self, msg: BorderCells):
-        self._reference_path.set_border_cells(
-            msg.dynamic_upper_bounds, msg.dynamic_lower_bounds, msg.rows, msg.cols)
 
     def _on_executed_command(self, msg) -> None:
         """車両へ実際に出ている指令へ内部状態を合わせる。
@@ -1547,10 +1600,6 @@ class MPCController(Node):
         if self._cfg.reference_path.update_by_topic:
             self._wait_until_message_received(lambda: self._trajectory, 'trajectory', timeout)
 
-    def _wait_until_path_constraints_received(self, timeout: float = 30.) -> None:
-        if self.USE_OBSTACLE_AVOIDANCE and self._cfg.reference_path.use_path_constraints_topic: # type: ignore
-            self._wait_until_message_received(lambda: self._reference_path.path_constraints, 'path constraints', timeout)
-
     def _publish_mpc_pred_marker(self, x_pred, y_pred):
         pred_marker_array = MarkerArray()
         m_base = Marker()
@@ -1696,10 +1745,13 @@ class MPCController(Node):
     def _publish_free_space(self, pose) -> None:
         """車体を中心に放射状のレイを飛ばし、塞がれるまでの距離[m]を配る。
 
-        占有格子は 1=空き / 0=占有 で、_update_obstacles() が他車を焼き込んだ後の
-        状態なので、壁と他車の両方に当たる。ループで回すと 8本×160点の w2m 呼び出しが
+        占有格子は 1=空き / 0=占有。ループで回すと 8本×160点の w2m 呼び出しが
         毎tick入って制御周期を削るため、全点を一括で添字に落として最初の occupied を
         探す（制御周期は壁ペナルティを作る隠れ変数なので、ここは削れない）。
+
+        ⚠️ **他車が含まれるのは free_space_includes_rivals が true のときだけ**。
+        既定では壁しか当たらない。理由と、受け手 bt_navigator 側の対になる設定に
+        ついては _update_obstacles() の docstring を読むこと。
         """
         if self._map is None or self._loop % self.FREE_SPACE_EVERY_N != 0:
             return
@@ -1725,12 +1777,43 @@ class MPCController(Node):
         self._free_space_pub.publish(msg)
 
     def _update_obstacles(self) -> None:
-        if self.USE_OBSTACLE_AVOIDANCE and self._obstacles_updated:
+        """他車を占有格子へ焼き込む。**用途は /localization/free_space だけ**。
+
+        【use_obstacle_avoidance から切り離した・2026-08-07】
+        以前ここは use_obstacle_avoidance 配下にあった。当時はコリドーが占有格子の
+        レイキャスト (update_path_constraints) から作られており、焼き込みが必須だった
+        ためである。その経路は削除し、コリドーは他車の円を法線軸へ射影して引く方式
+        (ReferencePath.subtract_obstacles) になったので、**コリドーはもう格子を見ない**。
+
+        残る消費者は _publish_free_space() が配る /localization/free_space のみ。
+        ところがその受け手である bt_navigator は、実質これを使っていない:
+
+          - bt_navigator の脱出方向は action_nodes.cpp で room_left/room_right から
+            決まるが、測定値を採用するのは param `use_measured_free_space` > 0.5 の
+            ときだけで、**既定は 0.0**（racing.yaml に記載もない）。
+          - したがって参照線ベースの投影が使われ続ける。bt_navigator 自身のコメントが
+            「物理的に広い側を当てられたのは 47%(41/87) ＝コイン投げと同じ」と実測を
+            記録している。実走ログの「左の空き97.70m / 右の空き97.70m」がその値で、
+            格子版は FREE_SPACE_MAX_M=8.0 が上限なので別物だと分かる。
+
+        つまり焼き込みは、二重に無効化された経路のために **V2X メッセージあたり
+        2.14ms**（reset_map + add_obstacles、実測60円）を払っていた。制御周期は
+        壁ペナルティを作る隠れ変数なので、既定では焼かない。
+
+        有効にするときは **bt_navigator の use_measured_free_space と対で**上げること。
+        片方だけ上げても意味がない（焼かなければ free_space は壁だけ、使わなければ
+        焼いても捨てられる）。
+
+        ⚠️ reset_dynamic_constraints() の呼び出しはここから外した。あれが更新する
+        wp.ub_sm / wp.lb_sm は削除した update_path_constraints() が tick をまたいで
+        使っていたラッチで、**いまはどこからも読まれない**（wp.dynamic_border_cells も
+        matplotlib の show() だけ）。
+        """
+        if self.FREE_SPACE_INCLUDES_RIVALS and self._obstacles_updated:
             self._obstacles_updated = False
             self._map.reset_map()
             filtered_dynamic = self._filter_obstacles_to_corridor(self._dynamic_obstacles)
             self._map.add_obstacles(self._static_obstacles + filtered_dynamic)
-            self._reference_path.reset_dynamic_constraints()
 
     def _is_colliding(self, now) -> bool:
         if self._last_colliding_time is None:
@@ -1886,7 +1969,6 @@ class MPCController(Node):
         self._wait_until_clock_received()
         self._wait_until_odom_received()
         self._wait_until_trajectory_received()
-        self._wait_until_path_constraints_received()
 
         # initialize car states
         pose = odom_to_pose_2d(self._odom) # type: ignore

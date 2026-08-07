@@ -18,10 +18,6 @@ PATH_CONSTRAINTS = '#F5B041'
 OBSTACLE = '#2E4053'
 
 
-def dist(x1, y1, x2, y2):
-    return np.sqrt((x1 - x2)**2 + (y1 - y2)**2)
-
-
 def calculate_area(vertices):
     """
     Calculate the area of a quadrilateral given its four vertices using the Shoelace formula.
@@ -89,17 +85,6 @@ def calculate_intersection(p1, p2, p3, p4):
 
     return (x_intersection, y_intersection)
 
-def has_collision_in_line(map, p0, p1):
-    p0m = map.w2m(p0[0], p0[1])
-    p1m = map.w2m(p1[0], p1[1])
-    x_list, y_list, _ = line_aa(p0m[0], p0m[1], p1m[0], p1m[1])
-
-    occupied_indices = map.data[y_list, x_list] == 0
-    if np.any(occupied_indices):
-        return True
-    else:
-        return False
-
 ############
 # Waypoint #
 ############
@@ -160,6 +145,11 @@ class BorderCells:
         self.dynamic_lower_bounds = []
 
 class ReferencePath:
+    # subtract_obstacles() が「通れる」とみなす隙間の最小幅[m]。
+    # 余裕を引いたあとの値なので、これは車体中心が動ける幅であって車幅ではない。
+    # 旧レイキャスト実装の min_segment_length と同じ値にしてある。
+    MIN_GAP_WIDTH = 0.1
+
     def __init__(self, map, wp_x, wp_y, resolution, smoothing_distance,
                  max_width, circular, width_source=None):
         """
@@ -241,10 +231,25 @@ class ReferencePath:
         self.border_cells.dynamic_lower_bounds = np.array(dynamic_lower_bounds).reshape(n_rows, n_cols, 2)
 
     def reset_dynamic_constraints(self):
+        """他車の焼き込みが更新されるたびに、全waypointの動的な余地を静的値へ戻す。
+
+        【deepcopy を外した・2026-08-07 実測】ここは本物の地図(351 waypoints)で
+        **1回 2.58ms** かかっていた。V2X が来るたびに走るので、制御周期(40Hz=25ms/tick)
+        に対して無視できない。中身は copy.deepcopy の再帰で、プロファイルでは
+        1回の呼び出しあたり deepcopy が 3159 回・numpy スカラの __deepcopy__ が 702 回。
+
+        deepcopy は不要である:
+          - ub / lb はスカラ。float() で足りる。
+          - static_border_cells は ((x,y),(x,y)) のタプル。dynamic_border_cells は
+            add_constraint と平滑化ループのどちらでも **代入で丸ごと差し替えられる**
+            だけで、要素を書き換える箇所が無い（1005行・1255行）。したがって
+            浅いタプルを作れば十分で、再帰的に複製する理由が無い。
+        """
         for wp in self.waypoints:
-            wp.dynamic_border_cells = copy.deepcopy(wp.static_border_cells)
-            wp.ub_sm = copy.deepcopy(wp.ub)
-            wp.lb_sm = copy.deepcopy(wp.lb)
+            sbc = wp.static_border_cells
+            wp.dynamic_border_cells = (tuple(sbc[0]), tuple(sbc[1]))
+            wp.ub_sm = float(wp.ub)
+            wp.lb_sm = float(wp.lb)
 
     def _adopt_width_from(self, source: 'ReferencePath', max_width: float) -> None:
         """Take corridor bounds from an already-measured path instead of raycasting.
@@ -721,105 +726,60 @@ class ReferencePath:
         #     obstacle.show(ax=ax)
 
 
-    def _compute_free_segments(self, wp, min_width):
-        """
-        Compute free path segments.
-        :param wp: waypoint object
-        :param min_width: minimum width of valid segment
-        :return: segment candidates as list of tuples (ub_cell, lb_cell)
-        """
-
-        # Candidate segments
-        free_segments = []
-
-        # Get waypoint's border cells in map coordinates
-        ub_p = self.map.w2m(wp.static_border_cells[0][0],
-                            wp.static_border_cells[0][1])
-        lb_p = self.map.w2m(wp.static_border_cells[1][0],
-                            wp.static_border_cells[1][1])
-
-        # Compute path from left border cell to right border cell
-        x_list, y_list, _ = line_aa(ub_p[0], ub_p[1], lb_p[0], lb_p[1])
-
-        # Initialize upper and lower bound of drivable area to
-        # upper bound of path
-        ub_o, lb_o = ub_p, ub_p
-
-        # Assume occupied path
-        free_cells = False
-
-        # cache to avoid multiple access to self.map.data
-        map_data = self.map.data
-
-        # Iterate over path from left border to right border
-        for x, y in zip(x_list[1:], y_list[1:]):
-            cell_value = map_data[y, x]
-            # If cell is free, update lower bound
-            if cell_value == 1:
-                # Free cell detected
-                free_cells = True
-                lb_o = (x, y)
-            # If cell is occupied or end of path, end segment. Add segment
-            # to list of candidates. Then, reset upper and lower bound to
-            # current cell.
-            if (cell_value == 0 or (x, y) == lb_p) and free_cells:
-                # Set lower bound to border cell of segment
-                lb_o = (x, y)
-                # Transform upper and lower bound cells to world coordinates
-                ub_o = self.map.m2w(ub_o[0], ub_o[1])
-                lb_o = self.map.m2w(lb_o[0], lb_o[1])
-                # If segment larger than threshold, add to candidates
-                if ((ub_o[0]-lb_o[0])**2 + (ub_o[1]-lb_o[1])**2) > min_width**2:
-                    free_segments.append((ub_o, lb_o))
-                # Start new segment
-                ub_o = (x, y)
-                free_cells = False
-            elif cell_value == 0 and not free_cells:
-                ub_o = (x, y)
-                lb_o = (x, y)
-
-        return free_segments
-
     def update_simple_path_constraints(self, N, safety_margin):
-        upper_bounds = []
-        lower_bounds = []
-        dynamic_upper_bounds = []
-        dynamic_lower_bounds = []
+        """全waypointぶんのコリドー行列を作り直す。
 
-        for wp_id in range(self.n_waypoints-1):
-            for n in range(N):
-                wp = self.get_waypoint(wp_id+n)
+        【67.5ms -> ベクトル化・2026-08-07 実測】ここは二重ループで
+        (n_waypoints-1) x N = 351x20 = 7020 要素を1つずつ計算しており、本物のコースで
+        **1回 67.5ms** かかっていた。しかも mpc_controller._update_reference_path_from_topic()
+        から **bt_navigator が経路を publish するたび毎回** 呼ばれる（update_by_topic: true）。
+        制御周期は 40Hz = 25ms/tick なので、これ1つで tick を丸ごと飛ばす。
+        制御周期は壁ペナルティを作る隠れ変数（[[control_rate_is_the_hidden_variable]]）で、
+        実測でも制御周期が 25〜40Hz の間で暴れていた。
 
-                # Subtract safety margin
-                ub_sm = wp.ub - safety_margin
-                lb_sm = wp.lb + safety_margin
+        本質は「無駄な再計算」である。行 wp_id は waypoint wp_id..wp_id+N-1 の値を並べた
+        だけで、各 waypoint の値は wp_id に依存しない。つまりこの行列は **長さ
+        n_waypoints のベクトルのスライディングウィンドウ**であり、同じ値を N 回ずつ
+        計算し直していた。waypoint ごとに1回だけ計算して、あとは添字で並べ替えればよい。
 
-                # Check feasibility of the path after subtracting safety margin
-                if ub_sm < lb_sm:
-                    ub_sm = 0.0
-                    lb_sm = 0.0
+        ⚠️ 出力は元の実装と **ビット単位で一致** させること（コリドーは全ての挙動の土台で、
+        ここが 1cm ずれるとレース結果が変わる）。scripts/gap_verify.py の試験0が
+        旧実装との一致を assert している。
+        """
+        n_wp = self.n_waypoints
 
-                # wp.ub_sm = ub_sm
-                # wp.lb_sm = lb_sm
+        # waypoint ごとの値を1回だけ計算する
+        psi = np.fromiter((wp.psi for wp in self.waypoints), float, n_wp)
+        x = np.fromiter((wp.x for wp in self.waypoints), float, n_wp)
+        y = np.fromiter((wp.y for wp in self.waypoints), float, n_wp)
+        ub_sm = np.fromiter((wp.ub for wp in self.waypoints), float, n_wp) - safety_margin
+        lb_sm = np.fromiter((wp.lb for wp in self.waypoints), float, n_wp) + safety_margin
+        # 余裕を引いた結果が反転したら通れない。元実装と同じく両方 0 にする。
+        infeasible = ub_sm < lb_sm
+        ub_sm[infeasible] = 0.0
+        lb_sm[infeasible] = 0.0
 
-                # Compute absolute angle of bound cell
-                angle_ub = wrap_to_pi(math.pi / 2 + wp.psi)
-                angle_lb = wrap_to_pi(-math.pi / 2 + wp.psi)
-                # Compute cell on bound for computed distance ub_sm and lb_sm
-                ub_sm_ls = wp.x + ub_sm * np.cos(angle_ub), wp.y + ub_sm * np.sin(
-                        angle_ub)
-                lb_sm_ls = wp.x - lb_sm * np.cos(angle_lb), wp.y - lb_sm * np.sin(
-                        angle_lb)
+        # 境界セルの座標。元実装は wrap_to_pi(±pi/2 + psi) の cos/sin を使っているが、
+        # cos/sin は 2pi 周期なので wrap_to_pi は結果に影響しない。展開すると
+        #   cos(psi+pi/2) = -sin(psi),  sin(psi+pi/2) =  cos(psi)
+        #   cos(psi-pi/2) =  sin(psi),  sin(psi-pi/2) = -cos(psi)
+        # となり、上下とも (x - d*sin(psi), y + d*cos(psi)) の同じ形になる
+        # （lb_sm は通常負なので、同じ式で反対側に落ちる）。
+        s, c = np.sin(psi), np.cos(psi)
+        ub_pt = np.stack([x - ub_sm * s, y + ub_sm * c], axis=1)   # (n_wp, 2)
+        lb_pt = np.stack([x - lb_sm * s, y + lb_sm * c], axis=1)
 
-                upper_bounds.append(ub_sm)
-                lower_bounds.append(lb_sm)
-                dynamic_upper_bounds.append(ub_sm_ls)
-                dynamic_lower_bounds.append(lb_sm_ls)
+        # 行 wp_id = waypoint wp_id..wp_id+N-1。get_waypoint() の折り返しを再現する:
+        # 円環なら mod、そうでなければ最後の waypoint で頭打ち。
+        idx = np.arange(n_wp - 1)[:, None] + np.arange(N)[None, :]
+        if self.circular:
+            idx = np.where(idx >= n_wp, idx % n_wp, idx)
+        else:
+            idx = np.minimum(idx, n_wp - 1)
 
-        self.set_path_constraints(
-            upper_bounds, lower_bounds, self.n_waypoints - 1, N)
-        self.set_border_cells(
-            dynamic_upper_bounds, dynamic_lower_bounds, self.n_waypoints - 1, N)
+        self.path_constraints = [ub_sm[idx], lb_sm[idx]]
+        self.border_cells.dynamic_upper_bounds = ub_pt[idx]
+        self.border_cells.dynamic_lower_bounds = lb_pt[idx]
 
     def update_simple_path_constraints_horizon(self, wp_id, N, safety_margin):
         # container for constraints and border cells
@@ -861,327 +821,102 @@ class ReferencePath:
 
         return np.array(upper_bounds), np.array(lower_bounds)
 
-    def update_path_constraints(self, wp_id, pose, N, model_length, model_width, safety_margin):
+    def subtract_obstacles(self, wp_id, N, ub, lb, obstacles, safety_margin,
+                           rival_margin_scale=1.0, band=None):
+        """静的コリドー [lb, ub] から他車ぶんを引き、通れる隙間を1本選んで返す。
+
+        【ギャップ追従・2026-08-07】占有格子のレイキャスト版 update_path_constraints()（削除済）
+        を置き換えたもの。実測（scripts/gap_verify.py で再現可）:
+
+          - 他車が居なければ、レイキャスト版と静的コリドーは同じ答えを出していた。
+            ub/lb の差は中央値 1cm・最大 15.7cm で全部レイキャスト版が狭くなる向き
+            （＝格子 0.1m の量子化誤差）。にもかかわらず 0.18ms 対 3.32ms で **19倍**。
+            つまりレイキャストは壁について何も新しいことを見つけていなかった。
+          - 隙間が2本に割れると 16.3ms。制御周期 40Hz = 25ms/tick をほぼ食う。
+            原因は隙間の組合せを itertools.product で全展開していたこと。
+          - さらにレイキャスト版には欠陥があり、走路中央を塞がれると 488ステップ中
+            86件(17.6%)で **他車を含むコリドー**を返していた。うち85件は
+            「隙間が safety_margin ぶん取れない → 回避を諦めて静的境界へ戻る」分岐。
+            左に 2.95m の通れる隙間があるのに全幅へ戻る、という壊れ方だった。
+
+        なぜ格子が要らないか: 他車は V2X から円 (cx, cy, r) として来る。レイキャスト版は
+        その円を 0.1m セルへ焼き、横断線をラスタライズして縁を読み直していた。円という
+        情報を捨ててから復元しているだけで、しかも「どの占有セルがどの車か」を失うので
+        隙間の繋がりを product で推測し直す必要が生じていた。ここでは円のまま
+        waypoint の法線軸へ射影して区間を引く。O(N × 他車数) で済む。
+
+        :param ub, lb: 静的コリドー（update_simple_path_constraints が前計算した値）
+        :param obstacles: [(cx, cy, r), ...] V2X の予測位置。空なら ub/lb をそのまま返す
+        :param safety_margin: 壁に対する余裕。他車には rival_margin_scale を掛けた値を使う
+        :param band: (lo, hi) いまの e_y を中心とした許容帯。隙間の選択に使う。
+                     None なら最大幅の隙間を選ぶ
+        :return: (ub, lb) いずれも長さ N の ndarray
         """
-        Compute upper and lower bounds of the drivable area orthogonal to
-        the given waypoint.
-        """
+        ub = np.asarray(ub, dtype=float).copy()
+        lb = np.asarray(lb, dtype=float).copy()
+        if not obstacles:
+            return ub, lb
 
-        # min_width = model_width / np.sqrt(2)
-        # min_width = model_width
-        # min_width = 2.0 * safety_margin
-        min_width = model_width
-        # min_segment_length = model_width / 4.0
-        min_segment_length = 0.1
+        rival_margin = safety_margin * rival_margin_scale
+        rx = np.fromiter((o[0] for o in obstacles), float, len(obstacles))
+        ry = np.fromiter((o[1] for o in obstacles), float, len(obstacles))
+        rr = np.fromiter((o[2] for o in obstacles), float, len(obstacles))
 
-        # container for constraints and border cells
-        ub_hor = []
-        lb_hor = []
-        border_cells_hor = []
-        border_cells_hor_sm = []
-
-        def compute_bound(wp, ls):
-            # Check sign of bound
-            angle = np.mod(np.arctan2(ls[1] - wp.y, ls[0] - wp.x)
-                                  - wp.psi + math.pi, 2 * math.pi) - math.pi
-            sign = np.sign(angle)
-
-            # Compute bound
-            bound = sign * np.sqrt(
-                    (ls[0] - wp.x) ** 2 + (ls[1] - wp.y) ** 2)
-
-            return bound
-
-        def add_constraint(wp, ub_ls, lb_ls):
-            # Compute upper and lower bound of largest drivable area
-            ub = compute_bound(wp, ub_ls)
-            lb = compute_bound(wp, lb_ls)
-
-            segment_length = ub - lb
-            segment_length_sm = segment_length - 2.0 * safety_margin
-
-            # Check feasibility of the path
-            # segment_lengthから両側のsafety_marginを引いた値がmin_segment_lengthより小さい場合は、
-            # border_cellsで囲まれる領域の隙間が狭すぎて障害物回避が困難なため、
-            # 回避を諦めてwaypointのstaticなupper boundとlower boundを代わりに使用する
-            if segment_length_sm < min_segment_length:
-                (ub, lb) = (wp.ub, wp.lb)
-
-            # Subtract safety margin
-            ub_sm = ub - safety_margin
-            lb_sm = lb + safety_margin
-
-            if wp.ub_sm < ub_sm:
-              ub_sm = wp.ub_sm
-            if wp.lb_sm > lb_sm:
-              lb_sm = wp.lb_sm
-
-            # Check feasibility of the path after subtracting safety margin
-            if ub_sm < lb_sm:
-                # 一つ前のifの判定でboundsは正常になっているはずなので、こちらの判定に入る場合は何らかの実装上の異常がある
-                logging.getLogger(__name__).warning("!!!! Infeasible path detected !!!!")
-                ub_sm = 0.0
-                lb_sm = 0.0
-
-            # Compute absolute angle of bound cell
-            angle_ub = wrap_to_pi(math.pi / 2 + wp.psi)
-            angle_lb = wrap_to_pi(-math.pi / 2 + wp.psi)
-            # Compute cell on bound for computed distance ub_sm and lb_sm
-            ub_sm_ls = wp.x + ub_sm * np.cos(angle_ub), wp.y + ub_sm * np.sin(
-                    angle_ub)
-            lb_sm_ls = wp.x - lb_sm * np.cos(angle_lb), wp.y - lb_sm * np.sin(
-                    angle_lb)
-            bound_cells_sm = (ub_sm_ls, lb_sm_ls)
-            self.select_free_segs.append([ub_sm_ls, lb_sm_ls])
-
-            # Compute cell on bound for computed distance ub and lb
-            ub_ls = wp.x + ub * np.cos(angle_ub), wp.y + ub * np.sin(
-                angle_ub)
-            lb_ls = wp.x - lb * np.cos(angle_lb), wp.y - lb * np.sin(
-                angle_lb)
-            bound_cells = (ub_ls, lb_ls)
-
-            # Append results
-            ub_hor.append(ub_sm)
-            lb_hor.append(lb_sm)
-            border_cells_hor.append(list(bound_cells))
-            border_cells_hor_sm.append(list(bound_cells_sm))
-
-            # Assign dynamic border cells to waypoints
-            wp.dynamic_border_cells = bound_cells_sm
-            wp.ub_sm = ub_sm
-            wp.lb_sm = lb_sm
-
-        self.rect_points = []
-        self.upper_cols = []
-        self.lower_cols = []
-        self.free_segs = []
-        self.select_free_segs = []
-
-        # self.COUNT += 1
-        # show = False
-        # if self.COUNT == 100:
-        #     show = True
-        #     self.COUNT = 0
-
-        # compute free segments for each waypoints in horizon
-        free_segments_hor = []
         for n in range(N):
-            wp = self.get_waypoint(wp_id+n)
-            free_segments = self._compute_free_segments(wp, min_width)
-            free_segments_hor.append(free_segments)
-            self.free_segs.extend(free_segments)
+            lo, hi = lb[n], ub[n]
+            if hi <= lo:
+                continue
 
-        # Iterate over horizon
-        n = 0
-        while n < N:
+            wp = self.get_waypoint(wp_id + n)
+            c, s = math.cos(wp.psi), math.sin(wp.psi)
+            dx, dy = rx - wp.x, ry - wp.y
+            ds = dx * c + dy * s        # 縦（進行方向）
+            # 横断線が円を切る弦の半幅。ds が半径を超える車はこの断面に居ない。
+            h2 = rr * rr - ds * ds
+            hit = h2 > 0.0
+            if not np.any(hit):
+                continue
+            dn = (-dx * s + dy * c)[hit]   # 横（左が正）
+            half = np.sqrt(h2[hit]) + rival_margin
 
-            # get corresponding waypoint
-            wp = self.get_waypoint(wp_id+n)
+            # 塞がれた区間を静的コリドーから引く
+            gaps = [(lo, hi)]
+            for b0, b1 in zip(dn - half, dn + half):
+                nxt = []
+                for g0, g1 in gaps:
+                    if b1 <= g0 or b0 >= g1:
+                        nxt.append((g0, g1))
+                        continue
+                    if b0 > g0:
+                        nxt.append((g0, b0))
+                    if b1 < g1:
+                        nxt.append((b1, g1))
+                gaps = nxt
+                if not gaps:
+                    break
 
-            # Get list of free segments
-            free_segments = free_segments_hor[n]
+            if not gaps:
+                # 他車が断面を完全に覆っている。**どこにも安全な点が無い**ので、
+                # コリドーを静的な中点へ潰して「ここは前へ出るな」と伝えるしかない。
+                # ⚠️ ここで静的境界へ戻してはいけない。それが旧実装の欠陥（走路中央を
+                #    塞がれた場面の17.6%で他車を含むコリドーを返していた）。潰せば MPC は
+                #    横に逃げ場が無いことを知り、減速側（bt_navigator の追従層）が働く。
+                lb[n] = ub[n] = 0.5 * (lo + hi)
+                continue
 
-            # Iterate over free segments for current waypoint
-            if len(free_segments) >= 2:
-                free_segments_indices = [[idx for idx in range(len(free_segments))]]
-                for i in range(n+1, n+5):
-                    if i >= N:
-                        break
-                    free_segments = free_segments_hor[i]
-                    if len(free_segments) == 0:
-                      break
-                    else:
-                      free_segments_indices.append([idx for idx in range(len(free_segments))])
-
-                free_segments_indices_combinations = itertools.product(*free_segments_indices)
-                # if show:
-                #     print(f"n :{n}, free_segments_indices: {free_segments_indices}")
-
-                def calculate_combination_total_segment_length(index_combination, ub_pw, lb_pw):
-                    total_segment_length = 0.0
-
-                    for i, segment_index in enumerate(index_combination):
-                        ub_fs, lb_fs = free_segments_hor[n+i][segment_index]
-
-                        mean_prev = (np.array(ub_pw) + np.array(lb_pw)) / 2.
-                        mean_fs = (np.array(ub_fs) + np.array(lb_fs)) / 2.
-
-                        if has_collision_in_line(self.map, mean_prev, mean_fs):
-                            self.upper_cols.append([[mean_prev[0], mean_fs[0]], [mean_prev[1], mean_fs[1]]])
-                            return -1000000.0 # penalty because has collision!
-
-                        total_segment_length += dist(ub_fs[0], ub_fs[1], lb_fs[0], lb_fs[1])
-                        ub_pw = ub_fs
-                        lb_pw = lb_fs
-
-                    return total_segment_length
-
-                combination_segment_length = []
-                combination_indices = []
-                for combination in free_segments_indices_combinations:
-                    if n > 0:
-                        ub_pw, lb_pw = border_cells_hor[n-1]
-                    else:
-                        if pose is not None:
-                            ub_pw, lb_pw =  [pose[0], pose[1]], [pose[0], pose[1]]
-                        else:
-                            ub_pw, lb_pw =  [wp.x, wp.y], [wp.x, wp.y]
-
-                    total_segment_length = calculate_combination_total_segment_length(combination, ub_pw, lb_pw)
-                    combination_segment_length.append(total_segment_length)
-                    combination_indices.append(combination)
-
-                max_area = max(combination_segment_length)
-                max_area_index = combination_segment_length.index(max_area)
-                max_area_combination_indices = combination_indices[max_area_index]
-
-                # if show:
-                #     print(f"max_area_combination_indices: {max_area_combination_indices}")
-                #     print(f"n: {n}, combination_segment_length: {combination_segment_length}, combination_indices: {combination_indices}")
-
-                for i in max_area_combination_indices:
-                    wp = self.get_waypoint(wp_id+n)
-                    ub_ls, lb_ls = free_segments_hor[n][i]
-                    add_constraint(wp, ub_ls, lb_ls)
-                    n += 1
-
-            # Select free segment in case of only one candidate
-            elif len(free_segments) == 1:
-                ub_ls, lb_ls = free_segments[0]
-                add_constraint(wp, ub_ls, lb_ls)
-                n += 1  # increment waypoint index
-
-            # Set waypoint coordinates as bound cells if no feasible
-            # segment available
+            # 【MIN_GAP_WIDTH でここを捨ててはいけない・2026-08-07】
+            # 当初この直前で幅 < MIN_GAP_WIDTH の隙間を捨て、全滅したら静的コリドーの
+            # 中点へ潰していた。**その中点は他車の内側でありうる**（走路中央を1台に
+            # 塞がれた場合がまさにそれ）。旧実装を否定した理由と同じ壊れ方なので、
+            # 隙間は捨てず「一番ましな隙間」を必ず選び、狭すぎるときだけその**隙間の**
+            # 中点へ潰す。こうすれば潰した点は必ず他車と他車の**あいだ**に落ちる。
+            if band is not None:
+                b0, b1 = band
+                g = max(gaps, key=lambda g: min(g[1], b1) - max(g[0], b0))
             else:
-                logging.getLogger(__name__).warning(
-                    f"No feasible free segment found! wp_id: {wp_id}, n: {n}")
-                ub_ls, lb_ls = (wp.x, wp.y), (wp.x, wp.y)
-
-                # left_angle = np.mod(wp.psi + math.pi / 2 + math.pi,
-                #                  2 * math.pi) - math.pi
-                # right_angle = np.mod(wp.psi - math.pi / 2 + math.pi,
-                #                    2 * math.pi) - math.pi
-
-                # ub_ls = (wp.x + min_width * np.cos(left_angle),
-                #          wp.y + min_width * np.sin(left_angle))
-                # lb_ls = (wp.x + min_width * np.cos(right_angle),
-                #          wp.y + min_width * np.sin(right_angle))
-
-                add_constraint(wp, ub_ls, lb_ls)
-
-                n += 1  # increment waypoint index
-
-        # return np.array(ub_hor), np.array(lb_hor), np.array(border_cells_hor_sm)
-
-        self.modified_ub = []
-        self.modified_lb = []
-
-        # safety_marginを考慮したborder_cellsを滑らかにする
-        # border_cells_smの連続する点を直線で結び、前後の直線がなす角がしきい値より大きい場合、
-        # 間の点を一つ飛ばして直線を引きなおすようにborder_cells_smを更新する
-        ANGLE_TH = np.deg2rad(45.0)
-        SEARCH_HORIZON = 3 # >=1
-
-        for n in reversed(range(SEARCH_HORIZON, N-SEARCH_HORIZON+1)):
-            mid_index = n
-            waypoint_mid = self.get_waypoint(wp_id+n)
-            wp_mid = (waypoint_mid.x, waypoint_mid.y)
-            new_border_cells_hor_sm_mid = [border_cells_hor_sm[mid_index][0], border_cells_hor_sm[mid_index][1]]
-            new_bound_sm = [waypoint_mid.ub_sm, waypoint_mid.lb_sm]
-            # スムージングが ub<lb を作った場合に巻き戻すための原値スナップショット
-            orig_ub_hor_mid = ub_hor[mid_index]
-            orig_lb_hor_mid = lb_hor[mid_index]
-            orig_border_cells_mid = [border_cells_hor_sm[mid_index][0], border_cells_hor_sm[mid_index][1]]
-            orig_bound_sm = [waypoint_mid.ub_sm, waypoint_mid.lb_sm]
-
-            before_indeices = []
-            after_indices = []
-            for i in range(1, SEARCH_HORIZON+1):
-                before_index = mid_index - i
-                after_index = mid_index + i
-                if before_index >= 0:
-                    before_indeices.append(before_index)
-                if after_index < N:
-                    after_indices.append(after_index)
-            # print(f"n: {n}, before_indeices: {before_indeices}, after_indices: {after_indices}")
-            border_cell_indices_combinations = list(itertools.product(before_indeices, after_indices))
-            # print(f"n: {n}, border_cell_indices_combinations: {border_cell_indices_combinations}")
-
-            def validate_intersection(old_bound, new_bound, new_bound_cell, border_cell_after, bound_sign):
-                # boundが安全寄りになっている場合のみ更新を許可
-                if bound_sign * new_bound > bound_sign * old_bound:
-                    # print(f"n: {n} has invalid bound! old: {old_bound}, new: {new_bound}")
-                    return False
-
-                # 更新後のbound cellが障害物に被っていないか確認
-                t_x, t_y = self.map.w2m(new_bound_cell[0], new_bound_cell[1])
-                if self._is_obstacle_occupied(t_x, t_y):
-                    # print(f"n: {n} has collision!")
-                    return False
-                # if has_collision_in_line(self.map, border_cell_after, new_bound_cell):
-                #     # print(f"n: {n} has collision!")
-                #     return False
-
-                return True
-
-            for dir in ['upper', 'lower']:
-                index = 0 if dir == 'upper' else 1
-                bound_sign = 1 if dir == 'upper' else -1
-                bound_hor = ub_hor if dir == 'upper' else lb_hor
-                bound_mid = waypoint_mid.ub_sm if bound_sign == 1 else waypoint_mid.lb_sm
-                border_cell_mid = border_cells_hor_sm[mid_index][index]
-
-                def try_update_border_cell_for_safety(border_cell_before, border_cell_after, is_nearest_pair: bool):
-                    angle = calculate_angle(border_cell_before, border_cell_mid, border_cell_after)
-
-                    if np.abs(angle) < ANGLE_TH:
-                        return True if is_nearest_pair else False
-
-                    # 前後のborder_cellを結んだ直線と、間のwpとborder_cellを結んだ直線の交点を求める
-                    new_border_cell_mid = calculate_intersection(wp_mid, border_cell_mid, border_cell_before, border_cell_after)
-                    if new_border_cell_mid is None:
-                        return False
-                    if not (np.isfinite(new_border_cell_mid[0]) and np.isfinite(new_border_cell_mid[1])):
-                        return False
-
-                    # 前記直線の交点とwaypoint_midの距離を計算
-                    new_bound_mid = compute_bound(waypoint_mid, new_border_cell_mid)
-                    if not np.isfinite(new_bound_mid):
-                        return False
-
-                    # 交点が安全寄りで、干渉なしであれば更新する
-                    if not validate_intersection(bound_mid, new_bound_mid, new_border_cell_mid, border_cell_after, bound_sign):
-                        return False
-
-                    # self.modified_ub.append([ub0, new_ub1])
-                    # self.modified_ub.append([new_ub1, ub2])
-                    bound_hor[mid_index] = new_bound_mid
-                    new_border_cells_hor_sm_mid[index] = new_border_cell_mid
-                    new_bound_sm[index] = new_bound_mid
-
-                    return True
-
-                for i, (before_index, after_index) in enumerate(border_cell_indices_combinations):
-                    is_nearest_pair = (i == 0)
-                    if try_update_border_cell_for_safety(border_cells_hor_sm[before_index][index], border_cells_hor_sm[after_index][index], is_nearest_pair):
-                        break
-
-            # 上下境界を独立に safer-side へ寄せた結果 ub<lb のクロスオーバが
-            # 生じた場合は OSQP が infeasible になり MPC ノードごと落ちる。
-            # スムージングは「あれば嬉しい最適化」なので、安全のため原値に巻き戻す。
-            if new_bound_sm[0] < new_bound_sm[1]:
-                ub_hor[mid_index] = orig_ub_hor_mid
-                lb_hor[mid_index] = orig_lb_hor_mid
-                new_border_cells_hor_sm_mid = orig_border_cells_mid
-                new_bound_sm = orig_bound_sm
-
-            # update border cells (border_cells_horは以降使用しないので更新不要)
-            border_cells_hor_sm[mid_index] = new_border_cells_hor_sm_mid
-            waypoint_mid.dynamic_border_cells = tuple(new_border_cells_hor_sm_mid)
-            waypoint_mid.ub_sm = new_bound_sm[0]
-            waypoint_mid.lb_sm = new_bound_sm[1]
-
-        return np.array(ub_hor), np.array(lb_hor), np.array(border_cells_hor_sm)
-
+                g = max(gaps, key=lambda g: g[1] - g[0])
+            if g[1] - g[0] < self.MIN_GAP_WIDTH:
+                lb[n] = ub[n] = 0.5 * (g[0] + g[1])
+            else:
+                lb[n], ub[n] = g
+        return ub, lb
