@@ -52,6 +52,12 @@ constexpr double kAbsMinGapM = 1.0;
 // 打ち切った後、再び着手を許すまでの時間[s]。この間は FollowLayer が
 // 相手のリアに車間を保って追従する（＝諦めて後ろにつく）。
 constexpr double kGiveupCooldownSec = 5.0;
+// 打ち切り由来の見送りを「停止中だから」で早期解除してよくなるまでに、
+// 打ち切った地点から動くべき距離[m]の既定値。ほぼ車体長ぶん。
+// 動いていなければ幾何は同じなので、やり直しても同じ15秒を捨てるだけ。
+// 実測（race34/35 の打ち切り20回）では早期解除までの移動は1m未満だった。
+// racing.yaml の overtake_retry_move_m で上書きでき、0 で従来動作に戻る。
+constexpr double kRetryMoveMDefault = 3.0;
 // 後退フェーズの上限[s]。AWSIM の後退は 1.39m/s で頭打ちなので、4.0s ≒ 5.6m。
 // これ以上下がると後方の車や壁に当たる危険が上回る。
 constexpr double kMaxReverseSec = 4.0;
@@ -529,6 +535,38 @@ BT::NodeStatus EmergencyStopAction::tick()
     ? 0.0
     : std::max(0.0, brake_gain * (gap - hard_stop_gap));
 
+  // 【相手が走っているなら止まらない・2026-08-07 本番実測で追加】
+  // 上の式は車間だけで目標速度を決めており、**相手の速度を一切見ていない**。
+  // 相手と同じ速度で走れば車間は縮まないので、相手の速度を下回る必要はどこにもない。
+  // 実測（🛑 の発火 race34 13行 / race35 36行）:
+  //   race34: 8/13行 が相手より0.5m/s以上遅い指令。捨てた速度 中央3.51m/s
+  //           （自車4.01 → 指令0.79）
+  //   race35: 16/36行。最悪の例は gap=1.79m 自車0.00m/s **相手6.63m/s** で HARD STOP
+  //           ＝相手はもう6.6m/sで走り去っているのに、こちらは制御ごと切って停止
+  // 止めた代償は [[stopping_costs_15_seconds]] のとおり 0→5m/s に10秒超。
+  // 上位チームは離散的な緊急停止を持たず、障害物距離に比例して速度を絞る1ノードだけで
+  // 6周441.79秒・ペナルティ0を出している（[[opponent_collision_guard]]）。
+  //
+  // 相手より emergency_open_rate だけ遅い速度を下限にする。
+  // ⚠️ この下限は必ず相手の速度**未満**なので、車間が縮む向きには一切働かない。
+  //    ＝「緊急停止を緩める」のではなく「止まる必要がない場面で止まらない」。
+  // ⚠️ 相手が止まっている（rival≈0）なら下限も0になり、従来どおり止まる。
+  // ⚠️ 2026-08-07 に否決した緩和は「後方の車をブロッカーから外す」ことで、
+  //    危険な相手を見なくする変更だった（壁1→10件）。これは別物で、
+  //    見る対象も判定も変えず、目標速度の下限だけを足している。
+  const double emergency_open_rate =
+    get_bb_double(config().blackboard, "param_emergency_open_rate", 1.5);
+  double blk_closing = 0.0;
+  config().blackboard->get("blocking_vehicle_closing_speed", blk_closing);
+  const double ego_v_now = std::hypot(
+    ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+  const double blk_rival_speed = std::max(0.0, ego_v_now - blk_closing);
+  double emergency_floor = 0.0;
+  if (emergency_open_rate > 0.0) {
+    emergency_floor = std::max(0.0, blk_rival_speed - emergency_open_rate);
+    v_target = std::max(v_target, emergency_floor);
+  }
+
   // 【完全停止にスラックを入れる・2026-08-02 実測で追加】
   // hard_stop_gap の内側では無条件に 0 を焼き込むので、**前走車が止まっていると
   // 車間は永久に開かず、こちらも永久に止まったまま**になる。緊急停止は
@@ -564,6 +602,33 @@ BT::NodeStatus EmergencyStopAction::tick()
     }
   }
 
+  // 完全停止が要るときだけ mpc_controller の専用停止経路を叩く。ここを常時立てると
+  // 上の段階的な速度指令が意味を失い（_enable_control=false は軌道を無視して
+  // a_min で止めきる）、元の急停止に戻ってしまう。
+  // ⚠️ 判定は軌道へ速度を焼き込む **前** に行うこと。後ろに置くと
+  // need_hard_stop で v_target を 0 に戻しても軌道には反映されない。
+  // 【下限が持ち上げたならハードストップも踏まない・2026-08-07】
+  // このフラグは mpc_controller の _enable_control=false（軌道を無視して a_min で
+  // 止め切る）経路を叩くので、立てた瞬間に上の v_target は意味を失う。
+  // 相手が走っていて下限が効いている場面でここを立てると、下限を足した意味が消える。
+  //
+  // 【ただし車間が縮んでいる間は必ず止める・2026-08-07 ローカル実測で追加】
+  // 下限だけでは足りない場面をログで見つけた（run 20260807-074037）:
+  //     gap=0.00m -> v_target=3.47m/s (相手=4.97m/s)
+  // gap は max(0, s_rel) なので 0.00m は「真横に並んでいる」。そこで下限が
+  // 3.47m/s を通していた。相手の速度推定は V2X の位置差分由来で、同じログに
+  // 相手=10.88m/s（プラントの上限8.2m/s超）という明らかな異常値も出ている。
+  // 推定が外れたときに至近距離で加速するのは割に合わない。
+  // **車間が実際に縮んでいる(closing>0)なら、下限に関係なく従来どおり止める。**
+  // 逆に「相手が走り去っている」場面（closing<=0）では下限がそのまま効く。
+  // これで狙い（gap=1.79m 自車0.00 相手6.63m/s で止まっていた例）は残り、
+  // 至近で加速する経路だけが閉じる。
+  const bool closing_in = (blk_closing > 0.1);
+  const bool need_hard_stop =
+    (gap <= hard_stop_gap) && (closing_in || v_target < 0.05);
+  if (need_hard_stop) { v_target = 0.0; }
+  config().blackboard->set("emergency_stop_active", need_hard_stop);
+
   const float v_target_f = static_cast<float>(v_target);
   for (auto & p : stop_traj.points) {
     if (p.longitudinal_velocity_mps > v_target_f) {
@@ -571,13 +636,8 @@ BT::NodeStatus EmergencyStopAction::tick()
     }
     p.acceleration_mps2 = 0.0f;
   }
+  config().blackboard->set("traj_source", std::string("🛑EmergencyStop"));
   config().blackboard->set("output_trajectory", stop_traj);
-
-  // 完全停止が要るときだけ mpc_controller の専用停止経路を叩く。ここを常時立てると
-  // 上の段階的な速度指令が意味を失い（_enable_control=false は軌道を無視して
-  // a_min で止めきる）、元の急停止に戻ってしまう。
-  const bool need_hard_stop = (gap <= hard_stop_gap);
-  config().blackboard->set("emergency_stop_active", need_hard_stop);
 
   // THROTTLEマクロに渡すClockは呼び出しを跨いで生存させる必要がある。
   // *rclcpp::Clock::make_shared() のような毎tick生成の一時オブジェクトは、
@@ -586,8 +646,9 @@ BT::NodeStatus EmergencyStopAction::tick()
   RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
                        throttle_clock, 500,
                        "🛑 EmergencyStop: gap=%.2fm -> v_target=%.2fm/s%s "
-                       "(holding lateral offset %.2fm).",
-                       gap, v_target, need_hard_stop ? " [HARD STOP]" : "", applied_offset);
+                       "(相手=%.2fm/s 開放下限=%.2fm/s, holding lateral offset %.2fm).",
+                       gap, v_target, need_hard_stop ? " [HARD STOP]" : "",
+                       blk_rival_speed, emergency_floor, applied_offset);
   return BT::NodeStatus::SUCCESS;
 }
 
@@ -825,6 +886,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
     config().blackboard->set("escape_direction", -1.0);
     // 後退中の軌道は使われない（mpc_controllerがMPCごと迂回する）が、下流が空の
     // トピックを見ないようベース軌道をそのまま流しておく。
+    config().blackboard->set("traj_source", std::string("🆘Escape(制動)"));
     config().blackboard->set("output_trajectory", *base_traj_ptr);
     static rclcpp::Clock reverse_clock(RCL_STEADY_TIME);
     RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
@@ -1017,6 +1079,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
       p.longitudinal_velocity_mps = speed_cap_mps;
     }
   }
+  config().blackboard->set("traj_source", std::string("🆘Escape"));
   config().blackboard->set("output_trajectory", out);
 
   static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
@@ -1096,6 +1159,7 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
       *base_traj_ptr,
       ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
       ego_yaw, blend);
+    config().blackboard->set("traj_source", std::string("↩️Lane(復帰済)"));
     config().blackboard->set("output_trajectory", ret);
     static rclcpp::Clock ret_clock(RCL_STEADY_TIME);
     RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), ret_clock, 1000,
@@ -1106,6 +1170,7 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
 
   if (std::abs(applied) < 1e-3) {
     // 完全に復帰済み：ベース軌道をそのまま出力（通常レーン走行）
+    config().blackboard->set("traj_source", std::string("↩️Lane(素通し)"));
     config().blackboard->set("output_trajectory", *base_traj_ptr);
     return BT::NodeStatus::SUCCESS;
   }
@@ -1116,6 +1181,7 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
     applied, maneuver_length,
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y);
+  config().blackboard->set("traj_source", std::string("↩️Lane(オフセット)"));
   config().blackboard->set("output_trajectory", out);
 
   static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
@@ -1272,6 +1338,7 @@ BT::NodeStatus FollowVehicleAction::tick()
       p.longitudinal_velocity_mps = v_cmd_f;
     }
   }
+  config().blackboard->set("traj_source", std::string("🚗💨Follow"));
   config().blackboard->set("output_trajectory", out);
 
   static rclcpp::Clock follow_clock(RCL_STEADY_TIME);
@@ -1360,11 +1427,44 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     config().blackboard->get("overtake_viable", viable_now);
     const double ego_v_gate = std::hypot(
       ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
-    if (viable_now && ego_v_gate < kStallSpeedThreshold) {
+
+    // 【打ち切り直後は「止まっている」だけでは解除しない・2026-08-07 本番実測で追加】
+    // 上の脱出口は「相手も止まっていて待っても変わらない」場面のためのものだが、
+    // **15秒の打ち切り直後は必ず止まっている**（止まったから抜けなかった）ので
+    // 常に成立し、直前の行で立てたばかりの giveup_until_s_(5秒) をその場で消していた。
+    // 実測（race34/race35 の打ち切り20回）: 設計5.0秒に対し実際の見送りは
+    // 中央 1.0〜1.2秒・最短 0.1秒で、13回が早期解除。次の着手はその 0.5〜2.4秒後。
+    // その結果 T4 では「着手→15秒失敗→打ち切り→1秒で解除→同じ場所で再着手」を
+    // 3周し、1回の詰まりが 52.4秒になっていた（race35 の遅延251.8秒のうち
+    // T4 が103.7秒）。着手24回中20回(83%)が15秒で打ち切られている。
+    //
+    // 打ち切った地点から動いていなければ、同じ幾何をやり直しても結果は同じ。
+    // 「実際に状況が変わった」＝その地点から kRetryMoveM 動いたことを条件に足す。
+    // ⚠️ 打ち切り由来でない見送りには従来どおり無条件で効かせる（相手が止まって
+    // いるだけの本来の場面。[[rival_stopped_is_unhandled]] の脱出口を塞がない）。
+    // ⚠️ 5秒経てば下のブロックが解除するので、これは「早期解除の抑止」であって
+    // 追い越しを禁止するものではない。
+    const double retry_move_m = get_bb_double(
+      config().blackboard, "param_overtake_retry_move_m", kRetryMoveMDefault);
+    const double moved_m = std::hypot(
+      ego_odom_ptr->pose.pose.position.x - giveup_x_,
+      ego_odom_ptr->pose.pose.position.y - giveup_y_);
+    const bool moved_enough =
+      !giveup_from_timeout_ || retry_move_m <= 0.0 || (moved_m >= retry_move_m);
+
+    if (viable_now && ego_v_gate < kStallSpeedThreshold && moved_enough) {
       static rclcpp::Clock cancel_clock(RCL_STEADY_TIME);
       RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), cancel_clock, 2000,
-                           "▶️ 停止中で追い越し可能なので見送りを解除する");
+                           "▶️ 停止中で追い越し可能なので見送りを解除する%s",
+                           giveup_from_timeout_ ? "（打ち切り地点から移動済み）" : "");
       giveup_until_s_ = 0.0;
+      giveup_from_timeout_ = false;
+    } else if (viable_now && ego_v_gate < kStallSpeedThreshold) {
+      static rclcpp::Clock hold_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), hold_clock, 2000,
+                           "⏸️ 打ち切った地点から %.1fm しか動いていないので見送りを続ける"
+                           "（必要%.1fm, 残り%.1f秒）",
+                           moved_m, retry_move_m, giveup_until_s_ - now_s);
     }
   }
   if (giveup_until_s_ > 0.0 && now_s > 0.0) {
@@ -1379,6 +1479,7 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     // 戻さないと一度諦めただけでレースの残り全部が鈍い追い越しになる。
     if (now_s > giveup_until_s_ + kRetryDecaySec) {
       giveup_until_s_ = 0.0;
+      giveup_from_timeout_ = false;
       retry_length_scale_ = 1.0;
     }
   }
@@ -1720,6 +1821,7 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
           p.longitudinal_velocity_mps = v_safe_f;
         }
       }
+      config().blackboard->set("traj_source", std::string("🔄Overtake(制動)"));
       config().blackboard->set("output_trajectory", brake_traj);
       static rclcpp::Clock prep_clock(RCL_STEADY_TIME);
       RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), prep_clock, 500,
@@ -1802,6 +1904,11 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
       // 【諦めた状態を保持する】これが無いと次の tick で即座に再着手し、
       // 打ち切り→再着手→また打ち切り を繰り返して車を横に振り続ける。
       giveup_until_s_ = now_s + kGiveupCooldownSec;
+      // 「この見送りは打ち切り由来」と、打ち切った地点を覚えておく。
+      // 上の ▶️ 早期解除は、ここから kRetryMoveM 動くまで効かせない。
+      giveup_from_timeout_ = true;
+      giveup_x_ = ego_odom_ptr->pose.pose.position.x;
+      giveup_y_ = ego_odom_ptr->pose.pose.position.y;
       // 再挑戦は「より手前から緩やかに」。同じ横オフセットを長い距離で作れば
       // 必要な横加速度が下がり、コリドーからはみ出しにくくなる。
       retry_length_scale_ = std::min(retry_length_scale_ * 1.2, kMaxRetryLengthScale);
@@ -2011,6 +2118,7 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
       p.longitudinal_velocity_mps = static_cast<float>(speed_cap_mps);
     }
   }
+  config().blackboard->set("traj_source", std::string("🔄Overtake"));
   config().blackboard->set("output_trajectory", out);
   static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
   RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"),

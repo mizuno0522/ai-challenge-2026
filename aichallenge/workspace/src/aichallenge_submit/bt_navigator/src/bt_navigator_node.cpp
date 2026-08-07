@@ -604,6 +604,14 @@ void BtNavigatorNode::init_behavior_tree()
   // FollowVehicleAction::tick() のコメント。
   blackboard_->set("param_follow_open_rate",
                    this->declare_parameter<double>("follow_open_rate", 1.5));
+  // 【緊急停止も相手の速度を下回らない・2026-08-07】同じ性質の欠陥が SafetyLayer にも
+  // あった。詳細は EmergencyStopAction::tick() のコメント。0 で従来動作（必ず0まで落とす）。
+  blackboard_->set("param_emergency_open_rate",
+                   this->declare_parameter<double>("emergency_open_rate", 1.5));
+  // 【打ち切り直後の見送りを「停止中だから」で消さない・2026-08-07】
+  // 詳細は ExecuteOvertakeAction::tick() のコメント。0 で従来動作。
+  blackboard_->set("param_overtake_retry_move_m",
+                   this->declare_parameter<double>("overtake_retry_move_m", 3.0));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
@@ -2219,8 +2227,39 @@ void BtNavigatorNode::on_timer()
     if (!blackboard_->get("output_trajectory", output_traj)) {
       output_traj = *base_trajectory_;
     }
+    const float v_before = output_traj.points.empty() ? 0.0f
+      : std::max_element(output_traj.points.begin(), output_traj.points.end(),
+          [](const auto & a, const auto & b) {
+            return a.longitudinal_velocity_mps < b.longitudinal_velocity_mps;
+          })->longitudinal_velocity_mps;
     apply_collision_guard(output_traj);
     pub_mpc_trajectory_->publish(output_traj);
+
+    // 【最終的に誰が速度を決めたのかを1行で出す・2026-08-07 追加】
+    // output_trajectory を書くノードは9箇所あり、さらに apply_collision_guard が
+    // その上から丸める。これまで「止める経路が3つあるうち1つを塞ぎ忘れていた」
+    // 種類の欠陥を3回作っており（スタート窓の封鎖/TTC/target_gap、緊急停止の
+    // ハードストップ、見送りの早期解除）、いずれも**どの経路が効いたかログから
+    // 判らなかった**ことが発見を遅らせた。実際に publish した1本について、
+    // 出所・丸める前後の速度・実車速を出す。挙動は変えない。
+    const float v_after = output_traj.points.empty() ? 0.0f
+      : std::max_element(output_traj.points.begin(), output_traj.points.end(),
+          [](const auto & a, const auto & b) {
+            return a.longitudinal_velocity_mps < b.longitudinal_velocity_mps;
+          })->longitudinal_velocity_mps;
+    std::string src = "(既定)";
+    blackboard_->get("traj_source", src);
+    double ego_v_now = 0.0;
+    blackboard_->get("ego_speed", ego_v_now);
+    double gap_now = std::numeric_limits<double>::max();
+    blackboard_->get("blocking_vehicle_gap", gap_now);
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 500,
+      "📤 出力: 出所=%s v_traj=%.2f→%.2fm/s (collision_guard %s) 実車速=%.2fm/s "
+      "blocking_gap=%.2fm",
+      src.c_str(), v_before, v_after,
+      (v_after < v_before - 0.01) ? "が丸めた" : "は素通し",
+      ego_v_now, (gap_now > 900.0) ? -1.0 : gap_now);
   } else if (status == BT::NodeStatus::FAILURE) {
     RCLCPP_ERROR_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "Behavior Tree evaluation failed!");
     autoware_auto_planning_msgs::msg::Trajectory fallback = *base_trajectory_;
