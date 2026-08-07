@@ -58,7 +58,7 @@
          MPC_SEARCH_BAND: 横方向の探索を ±この値[m] に絞る（0.0=無効）。清走にも効く。
          MPC_RIVAL_MARGIN_SCALE: 他車由来の縁だけ safety_margin を絞る（1.0=無効）。
            ⚠️ use_obstacle_avoidance=false の間は読まれない。 -->
-    <param name="search_band" value="$(env MPC_SEARCH_BAND 0.0)" type="float"/>
+    <param name="search_band" value="$(env MPC_SEARCH_BAND 1.0)" type="float"/>
     <param name="search_band_min_width" value="$(env MPC_SEARCH_BAND_MIN 0.2)" type="float"/>
     <param name="rival_margin_scale" value="$(env MPC_RIVAL_MARGIN_SCALE 1.0)" type="float"/>
     <!-- 【free_space 用の焼き込み・2026-08-07】他車を占有格子へ焼くか。コリドーはもう

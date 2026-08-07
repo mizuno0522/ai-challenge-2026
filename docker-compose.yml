@@ -41,6 +41,13 @@ x-autoware-base: &autoware-base
     - USE_STUCK_RECOVERY=${USE_STUCK_RECOVERY:-false}
     # 清走=MPC / 追い越し中=PP のハイブリッド
     - HYBRID_PP=${HYBRID_PP:-false}
+    # 【ギャップ追従の A/B・2026-08-07】既定はいずれも無効側＝現行構成と同一。
+    # MPC が他車をコリドーへ反映するか（reference.launch.xml の use_obstacle_avoidance）
+    - MPC_USE_OBSTACLE_AVOIDANCE=${MPC_USE_OBSTACLE_AVOIDANCE:-false}
+    # 横方向の箱制約を、いまの e_y を中心に ±band[m] へ絞る。0.0 で無効
+    - MPC_SEARCH_BAND=${MPC_SEARCH_BAND:-1.0}
+    # 他車の縁にだけ掛ける safety_margin の倍率。1.0 で壁と同じ
+    - MPC_RIVAL_MARGIN_SCALE=${MPC_RIVAL_MARGIN_SCALE:-1.0}
     # Pure Pursuit の注視距離（速度依存の傾きと下限）
     - PP_LOOKAHEAD_GAIN=${PP_LOOKAHEAD_GAIN:-0.5}
     - PP_LOOKAHEAD_MIN=${PP_LOOKAHEAD_MIN:-3.5}

@@ -311,7 +311,10 @@
            ⚠️ ただし挙動は変わる。他車が居る場面でコリドーが狭くなるので、
            make overtake-ab で A/B を取ってから true にすること。
            ⚠️ 制御周期(race_report.py)を必ず確認してから結果を信じること。 -->
-      <arg name="use_obstacle_avoidance" value="false"/>
+      <!-- ⚠️ $(env NAME) は必ず既定値を付ける。付けないと変数の無い環境で
+           「environment variable does not exist」により launch 全体が起動しない
+           （2026-08-03 実測: 車が1周も走らず敗北）。 -->
+      <arg name="use_obstacle_avoidance" value="$(env MPC_USE_OBSTACLE_AVOIDANCE false)"/>
       <arg name="use_mppi" value="$(var use_mppi)"/>
       <arg name="vehicle_id" value="$(var vehicle_id)"/>
     </include>
