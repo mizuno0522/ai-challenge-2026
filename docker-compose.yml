@@ -39,6 +39,11 @@ x-autoware-base: &autoware-base
     - PP_TRAJECTORY=${PP_TRAJECTORY:-planned}
     # 復帰の独立ノード。PP 構成では必須（MPC 経由の後退が存在しないため）
     - USE_STUCK_RECOVERY=${USE_STUCK_RECOVERY:-false}
+    # 【層を減らす A/B・2026-08-08】bt_navigator は残したまま追い越し/脱出だけ落とす。
+    # 既定は true ＝ 現行構成と同一。⚠️ 空文字にしないこと（launch 側の
+    # $(env NAME true) は「変数が無い」ときしか既定値に落ちず、空文字はそのまま渡る）。
+    - ENABLE_OVERTAKE=${ENABLE_OVERTAKE:-true}
+    - ENABLE_STUCK_RECOVERY_BT=${ENABLE_STUCK_RECOVERY_BT:-true}
     # 清走=MPC / 追い越し中=PP のハイブリッド
     - HYBRID_PP=${HYBRID_PP:-false}
     # 【ギャップ追従の A/B・2026-08-07】既定はいずれも無効側＝現行構成と同一。

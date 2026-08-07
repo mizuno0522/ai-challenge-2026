@@ -142,6 +142,9 @@ private:
   // （3周完走以降の280秒の79%が同じコーナー、相手は中央8.16m先で塞がれてもいない）。
   // 一定時間つづき、かつ正味の前進が無ければ諦めて通常走行へ返す。
   double engaged_elapsed_ = 0.0;   // 脱出を続けている時間[s]
+  // 解除条件（前進が続いている時間）。一瞬 release を超えただけで
+  // 「抜けた」と誤判定しないための保持タイマー。
+  double release_elapsed_ = 0.0;
   double engage_x_ = 0.0;          // 脱出を始めた位置
   double engage_y_ = 0.0;
   bool has_engage_pos_ = false;

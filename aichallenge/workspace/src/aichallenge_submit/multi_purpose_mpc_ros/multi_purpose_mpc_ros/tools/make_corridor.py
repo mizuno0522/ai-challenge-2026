@@ -71,7 +71,15 @@ nlx, nly = -np.sin(tan), np.cos(tan)          # left normal
 # bt_navigator computes room = corridor_ub - corridor_margin, so add the margin
 # back on: the subtraction then lands exactly on the usable shift computed above,
 # and the file still reads as a distance from the line to the wall.
-BT_CORRIDOR_MARGIN = 0.91     # racing.yaml corridor_margin
+# 【0.91 -> 1.30・2026-08-08 実測で修正】racing.yaml の corridor_margin と同じ値でなければ
+# ならない。ここで足す値と bt_navigator が引く値がずれると、その差がそのまま走路幅の
+# 取りこぼしになる。実際 racing.yaml は 2026-08-01 に 0.91 -> 1.30 へ上げられていたのに
+# こちらが 0.91 のまま取り残されていた:
+#     生成:  ub = ray + 0.91
+#     使用:  room = ub - 1.30 = ray - 0.39
+# 片側 0.39m、左右で **0.78m の走路幅を毎周捨てていた**。ray() は「真のクリアランスが
+# MPC_SAFETY_MARGIN を割るまで何m寄れるか」なので、揃えれば room はちょうど ray に一致する。
+BT_CORRIDOR_MARGIN = 1.30     # racing.yaml corridor_margin と必ず一致させること
 ub = ray(x, y, nlx, nly) + BT_CORRIDOR_MARGIN
 lb = -(ray(x, y, -nlx, -nly) + BT_CORRIDOR_MARGIN)
 

@@ -221,6 +221,22 @@ IsStuck::IsStuck(const std::string & name, const BT::NodeConfig & config)
 
 BT::NodeStatus IsStuck::tick()
 {
+  // 【層を減らす A/B・2026-08-08】脱出層を丸ごと落とす。MainTree のゲート側でも
+  // このノードが使われているので、ここで FAILURE を返すと
+  //   ・RecoveryLayer が成立しない（＝後退も横逃げも起きない）
+  //   ・MainTree の Inverter(IsStuck) が SUCCESS になり SafetyLayer が常に生きる
+  // の両方が同時に成り立つ。上位チーム(race45)は escape_enable=false で後退0秒だった。
+  {
+    bool enable = true;
+    config().blackboard->get("param_enable_stuck_recovery", enable);
+    if (!enable) {
+      low_speed_elapsed_ = 0.0;
+      blocked_elapsed_ = 0.0;
+      engaged_ = false;
+      config().blackboard->set("stuck_active", false);
+      return BT::NodeStatus::FAILURE;
+    }
+  }
   // 【復帰を独立ノードへ一本化する・2026-08-06】
   // stuck_recovery ノード（+ control_selector の「復帰は絶対優先」）を使うときは、
   // こちら側の脱出を完全に降ろす。復帰を2箇所に持つと競合して楔が悪化する
@@ -425,7 +441,7 @@ BT::NodeStatus IsStuck::tick()
         get_blackboard_double(config().blackboard, "front_vehicle_still_sec", 0.0);
       const bool front_is_stuck_too = (fv_still >= kFrontStillNoWaitSec) && moving_started;
 
-      if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+      if (fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
           std::abs(fv_lat) <= kBlockedLateralM && !can_go_around && !front_is_stuck_too)
       {
         RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
@@ -439,14 +455,14 @@ BT::NodeStatus IsStuck::tick()
         config().blackboard->set("stuck_active", false);
         return BT::NodeStatus::FAILURE;
       }
-      if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+      if (fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
           std::abs(fv_lat) <= kBlockedLateralM && front_is_stuck_too)
       {
         static rclcpp::Clock stuck_clock(RCL_STEADY_TIME);
         RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), stuck_clock, 2000,
                     "⛏️ 前方 %.2fm の車も %.1f秒 動いていない。待っても どかないので脱出する",
                     fv_gap, fv_still);
-      } else if (fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
+      } else if (fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
           std::abs(fv_lat) <= kBlockedLateralM && can_go_around)
       {
         static rclcpp::Clock around_clock(RCL_STEADY_TIME);
@@ -458,16 +474,56 @@ BT::NodeStatus IsStuck::tick()
                     room_side);
       }
     }
-    if (ego_speed_signed > release_speed_threshold && heading_err < 0.8) {
+    // 【解除は「一瞬動いた」ではなく「本当に抜けた」で判定する・2026-08-08 実測で修正】
+    // 旧: ego_speed_signed が1tickでも release を超えたら即解除。
+    // 脱出の前進フェーズでは必ず一瞬これを超えるので、**線から外れて壁の脇に居る
+    // ままでも「抜けた」と判定して通常走行へ戻していた**。当然また刺さる。
+    // 実測(リプレイ run 20260808-064756): スタック検知17回、解除らしきログ19回、
+    // 連続する検知の間隔は中央値 11.1秒（最小1.0秒、10秒以内の再発3回）。
+    // 同じ場所で「脱出→抜けたつもり→また刺さる」を延々と繰り返している。
+    //
+    // 抜けた条件を2つにする:
+    //   (1) release を超える前進が kReleaseHoldSec 続いていること（一瞬を弾く）
+    //   (2) 発動地点から正味 kReleaseProgressM 動いていること（その場での揺れを弾く）
+    // (2) の engage_x_/engage_y_ は既に「諦め」判定のために記録してある値をそのまま使う。
+    constexpr double kReleaseHoldSec = 0.6;
+    constexpr double kReleaseProgressM = 3.0;
+    double moved_from_engage = 0.0;
+    {
+      nav_msgs::msg::Odometry::SharedPtr odom;
+      config().blackboard->get("current_odom", odom);
+      if (odom != nullptr && has_engage_pos_) {
+        moved_from_engage = std::hypot(odom->pose.pose.position.x - engage_x_,
+                                       odom->pose.pose.position.y - engage_y_);
+      }
+    }
+    const bool moving_out = (ego_speed_signed > release_speed_threshold) && (heading_err < 0.8);
+    if (moving_out && is_new_tree_tick) {
+      release_elapsed_ += dt;
+    } else if (!moving_out) {
+      release_elapsed_ = 0.0;
+    }
+    if (moving_out && release_elapsed_ >= kReleaseHoldSec &&
+        moved_from_engage >= kReleaseProgressM)
+    {
+      RCLCPP_INFO(rclcpp::get_logger("bt_navigator"),
+                  "✅ 脱出完了（前進%.2fm/s が%.1f秒継続、発動地点から%.2fm）",
+                  ego_speed_signed, release_elapsed_, moved_from_engage);
       engaged_ = false;
       low_speed_elapsed_ = 0.0;
       wrong_way_elapsed_ = 0.0;
+      release_elapsed_ = 0.0;
+      engaged_elapsed_ = 0.0;
+      has_engage_pos_ = false;
     } else {
       static rclcpp::Clock continue_clock(RCL_STEADY_TIME);
       RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
                            continue_clock, 500,
-                           "🧱 スタック脱出を継続中（前後速度=%.2fm/s < release=%.2fm/s）",
-                           ego_speed_signed, release_speed_threshold);
+                           "🧱 スタック脱出を継続中（前後速度=%.2fm/s / release=%.2fm/s, "
+                           "継続%.1f/%.1fs, 移動%.2f/%.1fm）",
+                           ego_speed_signed, release_speed_threshold,
+                           release_elapsed_, kReleaseHoldSec,
+                           moved_from_engage, kReleaseProgressM);
     }
   } else if (ego_speed < stuck_speed_threshold) {
     // 【前方車に詰まっているだけなら後退しない・2026-08-02 実測で追加】
@@ -479,15 +535,35 @@ BT::NodeStatus IsStuck::tick()
     // 提出構成で動いているこちらへ移植し忘れていた。**同じ決定が2箇所にある**。
     // ただし前方車が居るまま本当に刺さる場合もあるので、無限には待たない
     // （kBlockedPatienceSec を超えたら通常どおり検知する）。
+    //
+    // 【gap==0 でガードが外れる穴・2026-08-08 race44 で実測】
+    // 条件が fv_gap > 0.0 だったため、**相手が密着して gap がちょうど 0.00 に
+    // なった瞬間にこのガードが無効になっていた**。0.1〜6m 先の相手からは守るのに、
+    // 真正面で接している一番きわどい場面で守らない。race44 のスタック検知10回のうち
+    // 2回がこれで、どちらも「自分で緊急停止 → その停止時間をスタックとして計上 →
+    // 後退」だった（t=46.5 は ego_speed=0.05m/s が **6.1秒** 継続と報告している。
+    // 閾値は1.5秒なので、緊急停止で自分が止めていた時間をまるごと数えている）。
+    // gap は max(0, s_rel) なので負にはならず、>= 0.0 で「前方に居る」を素直に表す。
     bool fv_valid = false;
     double fv_gap = std::numeric_limits<double>::max();
     double fv_lat = 0.0;
     config().blackboard->get("front_vehicle_valid", fv_valid);
     config().blackboard->get("front_vehicle_gap", fv_gap);
     config().blackboard->get("front_vehicle_lateral", fv_lat);
+    // 【自分が意図して止めている間はスタックではない・2026-08-08】
+    // 緊急停止は「接触を避けるために自分で0を指令している」状態で、動けないことは
+    // 異常ではなく設計どおり。その時間を刺さった時間として数えると、緊急停止の
+    // 終わりに必ず後退が出る。前方車ガードと同じ我慢時間の予算に載せて、
+    // 本当に抜け出せないときだけ従来どおり検知する。
+    // ⚠️ 読むのは emergency_stop_active **_prev**。このノードは同じツリーtickの中で
+    // EmergencyStopAction より先に tick されるので、_prev でない方はこの時点で
+    // 必ず false に戻っている（bt_navigator_node.cpp の該当箇所を参照）。
+    bool emergency_stop_active = false;
+    config().blackboard->get("emergency_stop_active_prev", emergency_stop_active);
     const bool blocked_by_rival =
-      fv_valid && fv_gap > 0.0 && fv_gap <= kBlockedAheadM &&
-      std::abs(fv_lat) <= kBlockedLateralM;
+      (fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
+       std::abs(fv_lat) <= kBlockedLateralM) ||
+      emergency_stop_active;
     if (blocked_by_rival && is_new_tree_tick) {
       blocked_elapsed_ += dt;
     } else if (!blocked_by_rival) {
@@ -496,8 +572,9 @@ BT::NodeStatus IsStuck::tick()
     if (blocked_by_rival && blocked_elapsed_ < kBlockedPatienceSec) {
       static rclcpp::Clock blocked_clock(RCL_STEADY_TIME);
       RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), blocked_clock, 2000,
-                           "🚧 前方 %.2fm に車が居るため停止中（スタックとは判定しない, %.1fs）",
-                           fv_gap, blocked_elapsed_);
+                           "🚧 %s のため停止中（スタックとは判定しない, %.1fs/%.1fs）",
+                           emergency_stop_active ? "自分で緊急停止中" : "前方に車が居る",
+                           blocked_elapsed_, kBlockedPatienceSec);
       low_speed_elapsed_ = 0.0;
       config().blackboard->set("stuck_active", false);
       return BT::NodeStatus::FAILURE;

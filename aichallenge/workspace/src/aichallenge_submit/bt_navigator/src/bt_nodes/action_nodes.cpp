@@ -578,22 +578,41 @@ BT::NodeStatus EmergencyStopAction::tick()
   // 一定時間まったく動けず、かつ前走車も止まっている（＝待っても解決しない）なら、
   // 低速で押していく。0.8m/s なら当たっても軽く、相手を押し出せれば前へ進める。
   // ⚠️ 接近中（相手が動いている）には効かせない。そちらは待てば開く。
+  bool creep_engaged = false;
+  double creep_speed = 0.8;
   {
     double stop_slack_sec = 3.0;
-    double creep_speed = 0.8;
     getInput("stop_slack_sec", stop_slack_sec);
     getInput("creep_speed", creep_speed);
     const double now_s = get_bb_double(config().blackboard, "now_sec", 0.0);
     const double ego_v = std::hypot(
       ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
     const double closing = get_bb_double(config().blackboard, "front_vehicle_closing_speed", 0.0);
-    const bool frozen = (v_target < 0.05) && (ego_v < 0.3) && (closing < 0.3);
-    if (!frozen || now_s <= 0.0) {
+    // このノードは緊急停止の場面でしか tick されないので、間があいたら別のエピソード。
+    // 状態を持ち越すと、次の緊急停止でいきなりクリープが出てしまう。
+    if (last_tick_s_ > 0.0 && now_s - last_tick_s_ > 0.5) {
       frozen_since_s_ = 0.0;
+      creep_active_ = false;
+    }
+    last_tick_s_ = now_s;
+    // 【frozen の判定にクリープ中の自分を含めない・2026-08-08】
+    // クリープが効くと v_target=0.8 / ego_v が 0.3 を超え / closing が 0.3 を超えるので、
+    // 次の tick で frozen が false になり frozen_since_s_ が 0 に落ちる。すると
+    // またスラックの3秒待ちからやり直しになり、押し切る前に毎回リセットされる。
+    // 押している最中は「押し続けている」と見なして計測を保持する。
+    // ただしクリープ速度を明確に超えて走れているなら、それは本当に抜けた状態なので解除する。
+    const bool frozen = (v_target < 0.05) && (ego_v < 0.3) && (closing < 0.3);
+    const bool escaped = ego_v > creep_speed + 0.3;
+    const bool holding = !escaped && (frozen || creep_active_);
+    if (!holding || now_s <= 0.0) {
+      frozen_since_s_ = 0.0;
+      creep_active_ = false;
     } else if (frozen_since_s_ <= 0.0) {
       frozen_since_s_ = now_s;
     } else if (stop_slack_sec > 0.0 && now_s - frozen_since_s_ > stop_slack_sec) {
       v_target = creep_speed;
+      creep_engaged = true;
+      creep_active_ = true;
       static rclcpp::Clock creep_clock(RCL_STEADY_TIME);
       RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), creep_clock, 2000,
                            "🐌 緊急停止のスラック: %.1f秒動けないので %.1fm/s で押す "
@@ -623,7 +642,25 @@ BT::NodeStatus EmergencyStopAction::tick()
   // 逆に「相手が走り去っている」場面（closing<=0）では下限がそのまま効く。
   // これで狙い（gap=1.79m 自車0.00 相手6.63m/s で止まっていた例）は残り、
   // 至近で加速する経路だけが閉じる。
-  const bool closing_in = (blk_closing > 0.1);
+  // 【クリープが作った接近でクリープを殺さない・2026-08-08 race44 で実測】
+  // blk_closing は上で blk_rival_speed = max(0, ego_v_now - blk_closing) と使って
+  // いるとおり **自車速 - 相手速** そのもので、「車間が縮む速さ」を表す。つまり
+  // 止まっている相手へ 0.8m/s で押し出せば、その瞬間 blk_closing も 0.8 になり
+  // closing_in が立って need_hard_stop が v_target を 0 に戻す。**クリープが作った
+  // 接近でクリープ自身が禁止される**自己打ち消しのループになっていた。
+  // 実測(autoware(44).log, t=27.9 からの18.5秒):
+  //     43.6 🐌 スラック: 0.8m/s で押す
+  //     43.9 v_traj=0.80 実車速=0.02
+  //     44.5 v_traj=0.00 実車速=0.18   ← 動き出した瞬間に切られる
+  //     45.1 v_traj=0.80 / 45.7 v_traj=0.00 / 46.3 v_traj=0.80 ...
+  //   0<->0.8 の反転が7回、EmergencyStop 出力82件の43%が HARD STOP。車は
+  //   0.02〜0.18m/s を往復するだけで一度も脱出できず、そのまま下の②③へ落ちた。
+  // クリープ速度は「当たっても軽い」ように選んだ値（0.8m/s）なので、自分がその
+  // 速度で詰めているぶんは危険ではない。**相手がこちらへ近づいてくる分だけ**を
+  // ハードストップの根拠にする。相手が突っ込んでくれば blk_closing は
+  // creep_speed を超えるので、従来どおり止まる。
+  const double closing_threshold = creep_engaged ? (creep_speed + 0.1) : 0.1;
+  const bool closing_in = (blk_closing > closing_threshold);
   const bool need_hard_stop =
     (gap <= hard_stop_gap) && (closing_in || v_target < 0.05);
   if (need_hard_stop) { v_target = 0.0; }
@@ -919,6 +956,8 @@ BT::NodeStatus EscapeManeuverAction::tick()
   // MPCの目標が壁から離れる方向へ動き、自車は中心線へ引き戻される。固定で常に右へ
   // ずらしていた頃は、右の壁に当たったときにさらに右へ寄せてしまっていた。
   double side = escape_side;
+  // 相手が脱出の邪魔になる位置に居るか。居なければ下で参照線を目標にする。
+  bool rival_near_for_escape = false;
   if (std::abs(side) < 1e-3) {
     // 【空いている側へ逃げる・2026-07-29】以前は「自車が外れている側の逆」＝常に
     // 中心線へ戻る向きだった。コリドーは左右非対称（実測 ub 最大4.0m / lb 最小-2.4m）
@@ -956,6 +995,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
     config().blackboard->get("front_vehicle_valid", rival_valid);
     config().blackboard->get("front_vehicle_gap", rival_gap);
     config().blackboard->get("front_vehicle_lateral", rival_lat);
+    rival_near_for_escape = (rival_valid && rival_gap < kEscapeRivalRange);
     if (rival_valid && rival_gap < kEscapeRivalRange) {
       if (rival_lat > ego_lat) {
         room_left = std::min(room_left, rival_lat - ego_lat - kEscapeRivalWidth);
@@ -1001,9 +1041,30 @@ BT::NodeStatus EscapeManeuverAction::tick()
                          "🧭 脱出方向=%s (左の空き%.2fm / 右の空き%.2fm, ego_lat=%.2fm)",
                          side >= 0.0 ? "左" : "右", room_left, room_right, ego_lat);
   }
-  // 目標は必ずコリドー内に収める。escape_offset をそのまま出すと、既に壁際に
-  // 居るときに壁の向こう側を目標にしてしまう。
+  // 【周りに車が居ないなら参照線へ戻る・2026-08-08 実測で追加】
+  // 参照線は設計上どこでも壁から最低 1.79m（T4/T8 は 2.15〜2.30m）空いており、
+  // **周囲に車が居ないときは定義により最も安全な逃げ場**。ところがここは相手の
+  // 有無に関わらず必ず ±escape_offset だけ横へ振っていたので、せっかく余裕の
+  // 保証がある線を捨てて、脇へ寄る動きになっていた。
+  //
+  // race46 の脱出14件で「いま居る場所の壁余裕」と「参照線上に戻った場合」を
+  // 占有格子で比較した実測:
+  //     本当に詰まっている場面(現在<1.6m) 4件 … +1.21 / +1.77 / +2.57 / +2.85m
+  //     余裕がある場面(現在>2.0m)        10件 … -0.20 〜 +0.72m（ほぼ横ばい）
+  //   壁まで 0.45〜0.73m で刺さっていた t=388〜390 で、参照線は 3.30m 空いていた。
+  //   **危ないときほど利得が大きい**という、狙いどおりの形をしている。
+  //
+  // 低速で参照線を正確になぞるとイン壁に寄る問題（config.yaml の low_speed_widen
+  // 参照）とは別で、あちらは「線の上を走ると壁に寄る」、こちらは「線から外れて
+  // 刺さったときにどこを目指すか」。刺さった位置より線の上のほうが広い。
+  // 相手が近くに居るときは従来どおり、その相手を避ける側へ振る。
   double target_offset = (side >= 0.0 ? 1.0 : -1.0) * std::abs(escape_offset);
+  if (!rival_near_for_escape) {
+    target_offset = 0.0;
+    static rclcpp::Clock ref_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), ref_clock, 1000,
+                         "🧭 周りに車が居ないので参照線へ戻る（ego_lat=%.2fm）", ego_lat);
+  }
   {
     const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
     const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
@@ -1359,6 +1420,15 @@ ExecuteOvertakeAction::ExecuteOvertakeAction(const std::string & name, const BT:
 
 BT::NodeStatus ExecuteOvertakeAction::tick()
 {
+  // 【層を減らす A/B・2026-08-08】追い越し層を落とす。ここで FAILURE を返すと
+  // OvertakeLayer の Sequence が失敗し、DrivingLayer の Fallback が
+  // FollowLayer（前方車へ速度を合わせる）へ落ちる。他車検知も車間追従も
+  // 緊急停止も生きたままなので、use_bt_navigator=false とは別物。
+  {
+    bool enable = true;
+    config().blackboard->get("param_enable_overtake", enable);
+    if (!enable) { return BT::NodeStatus::FAILURE; }
+  }
   std::shared_ptr<Trajectory> base_traj_ptr;
   std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
   if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||

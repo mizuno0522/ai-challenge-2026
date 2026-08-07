@@ -93,6 +93,23 @@
        true にすると MPC と PP の両方を起動し、control_selector が切り替える。 -->
   <arg name="hybrid_pp" default="$(env HYBRID_PP false)"/>
 
+  <!-- 【層を減らす A/B・2026-08-08】bt_navigator は残したまま、追い越し状態機械と
+       脱出動作だけを個別に落とすためのスイッチ。use_bt_navigator=false は他車検知も
+       車間追従も緊急停止も全部消えてしまい、比較にならないので分けてある。
+       既定はいずれも true ＝ 現行構成と完全に同一。
+
+       なぜ要るか（race44 のゴースト再生で実測・2026-08-08）:
+       他車を「実体を持たない再生」にして物理的に接触も封鎖もできない条件にしても、
+       止まっていた時間の約88%がそのまま再現した（v<0.5 が本番94.1秒に対し82.7秒）。
+       1周目は40.6秒で走れているのに2〜4周目が116/157/107秒。つまり損失の大半は
+       相手に塞がれた結果ではなく、こちらの層が作っている。内訳は
+         🔄Overtake 182.3秒(32.4%) 平均4.12m/s / 🆘Escape 109.0秒(19.4%) 平均0.65〜0.98m/s
+         ↩️Lane(素通し) 103.3秒(18.3%) 平均6.72m/s ← 素通しの時だけ速い
+       上位チーム(race45)は追い越しを1回検討して見送っただけ・escape_enable=false で、
+       後退0秒・1秒以上の停止2回・6.18周（こちらは4.53周）だった。 -->
+  <arg name="enable_overtake" default="$(env ENABLE_OVERTAKE true)"/>
+  <arg name="enable_stuck_recovery_bt" default="$(env ENABLE_STUCK_RECOVERY_BT true)"/>
+
   <!-- Global parameters -->
   <group scoped="false">
     <include file="$(find-pkg-share global_parameter_loader)/launch/global_params.launch.py">
@@ -235,6 +252,9 @@
              なり、追い越しが原理的に成立しない（2026-07-28 実測、詳細は racing.yaml 冒頭）。
              Safety Gate を回すときは bt_navigator_params を dry_aggressive.yaml に戻すこと。 -->
         <param from="$(var bt_navigator_params)"/>
+        <!-- 層を減らす A/B のスイッチ。yaml の後に置いて上書きする。 -->
+        <param name="enable_overtake" value="$(var enable_overtake)"/>
+        <param name="enable_stuck_recovery" value="$(var enable_stuck_recovery_bt)"/>
         <!-- Own ID, used to drop ego from the V2X array. -->
         <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
         <!-- Measured drivable corridor of the reference line. Without it the avoidance

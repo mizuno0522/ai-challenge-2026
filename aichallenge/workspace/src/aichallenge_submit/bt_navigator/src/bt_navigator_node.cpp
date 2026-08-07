@@ -457,6 +457,18 @@ void BtNavigatorNode::init_behavior_tree()
   // 【スタック脱出（RecoveryLayer）】壁衝突等でego_speedが張り付いたことを検知し、
   //   後退なし（v_min=0固定のため）で横オフセット+低速前進による脱出を試みる。
   //   詳細はIsStuck/EscapeManeuverActionのヘッダーコメント参照。
+  // 【層を減らす A/B・2026-08-08】既定は true ＝ 現行構成と完全に同一。
+  // false にすると、そのノードが常に FAILURE を返して Fallback が下の層へ落ちる。
+  // 追い越しを切れば FollowLayer（前方車へ速度を合わせる）へ、脱出を切れば
+  // RecoveryLayer 自体が成立せず SafetyLayer/DrivingLayer だけで走る。
+  const bool enable_overtake = this->declare_parameter<bool>("enable_overtake", true);
+  const bool enable_stuck_recovery = this->declare_parameter<bool>("enable_stuck_recovery", true);
+  if (!enable_overtake) {
+    RCLCPP_WARN(this->get_logger(), "⚙️ 追い越し層を無効化した（enable_overtake=false）");
+  }
+  if (!enable_stuck_recovery) {
+    RCLCPP_WARN(this->get_logger(), "⚙️ 脱出層を無効化した（enable_stuck_recovery=false）");
+  }
   const double stuck_speed_threshold = this->declare_parameter<double>("stuck_speed_threshold", 0.3);
   const double stuck_duration = this->declare_parameter<double>("stuck_duration", 2.0);
   const double stuck_release_speed_threshold = this->declare_parameter<double>("stuck_release_speed_threshold", 1.0);
@@ -555,8 +567,16 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
+  // 【既定を 0.0 -> 1.0 へ・2026-08-08】脱出の左右判定に、参照線基準の投影ではなく
+  // mpc_controller が占有格子から車体基準で測った実測値を使う。
+  // race46 で 14件を占有格子の真値と突き合わせた結果（レース25の87件と同じ傾向）:
+  //     申告 左1.29/右0.91  実測 左2.35/右4.90   ← 逆の側を選ぶ
+  //     申告 左-1.83/右4.32 実測 左2.80/右8.00   ← 「壁の中」と言う場所に2.8mある
+  //   申告値の左右合計は常に 2.2〜2.6m で一定（＝コリドー幅から ego_lat を引いただけ）
+  //   なのに真値の合計は 6〜12m。物理的に広い側を当てられたのは 10/14 (71%)。
+  // 実測値の配信・購読・利用は既に実装済みで、既定が 0.0 で使われていなかっただけ。
   blackboard_->set("param_use_measured_free_space",
-                   this->declare_parameter<double>("use_measured_free_space", 0.0));
+                   this->declare_parameter<double>("use_measured_free_space", 1.0));
   // 前方に車が居て詰まったとき、片側にこれだけ空いていれば「待つ」をやめて避けて通る[m]。
   // 0 で無効（既定＝従来どおり待つ）。根拠は condition_nodes.cpp の「避けて通れるなら
   // 打ち切らない」コメント。
@@ -614,6 +634,8 @@ void BtNavigatorNode::init_behavior_tree()
                    this->declare_parameter<double>("overtake_retry_move_m", 3.0));
   blackboard_->set("param_corridor_margin", corridor_margin);
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
+  blackboard_->set("param_enable_overtake", enable_overtake);
+  blackboard_->set("param_enable_stuck_recovery", enable_stuck_recovery);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
   blackboard_->set("param_stuck_duration", stuck_duration);
   blackboard_->set("param_stuck_release_speed_threshold", stuck_release_speed_threshold);
@@ -672,6 +694,9 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("tick_seq", tick_seq_);
   // IsStuck が毎tick更新する（MainTreeのゲートとして必ず評価されるため）。
   blackboard_->set("stuck_active", false);
+  // 自分で緊急停止しているか。_prev は IsStuck が読む1tick前の値（tick 順の都合）。
+  blackboard_->set("emergency_stop_active", false);
+  blackboard_->set("emergency_stop_active_prev", false);
   // スタック episode の通し番号と、後退要求フラグ（EscapeManeuverAction が立てる）。
   blackboard_->set("stuck_episode", static_cast<uint64_t>(0));
   blackboard_->set("reverse_request", false);
@@ -2050,6 +2075,17 @@ void BtNavigatorNode::on_timer()
 
   // EmergencyStopAction が実際にtickされたかどうかをこのtickぶんだけ判定するため、
   // 毎tick一旦falseに戻す（EmergencyStopAction::tick()内でtrueへ上書きされる）。
+  //
+  // 【1tick前の値を残す・2026-08-08】
+  // ツリーは ReactiveFallback > ReactiveSequence[ Inverter(IsStuck), SafetyLayer ]
+  // という並びで、**IsStuck は EmergencyStopAction より先に tick される**。
+  // したがって IsStuck の中で emergency_stop_active を読むと、この行で false に
+  // 戻された直後の値しか見えず、「自分で緊急停止中かどうか」を判定できない。
+  // 直前の tick の値を別のキーに退避してから戻す。40Hz なら 25ms 前の値なので、
+  // 「いま緊急停止しているか」の判定には十分新しい。
+  bool prev_emergency_stop = false;
+  blackboard_->get("emergency_stop_active", prev_emergency_stop);
+  blackboard_->set("emergency_stop_active_prev", prev_emergency_stop);
   blackboard_->set("emergency_stop_active", false);
 
   // このツリーtickの識別子。IsStuck が二重に時間を進めないために使う。
