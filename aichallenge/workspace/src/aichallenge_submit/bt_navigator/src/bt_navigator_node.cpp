@@ -52,6 +52,16 @@ constexpr double kPurePursuitMinHoldSec = 0.8;        // 一度渡したら最�
 // 清走のラップには影響しない。張り付きの損失は1周40〜50秒、接触は10.2秒/件。
 constexpr double kMinSepFloorDefaultM = 1.32;
 
+// 【後方検知・2026-08-08】脱出の後退フェーズが後ろを見ずに下がるのを止めるための値。
+// kRearLateralM: 車体半幅0.650m（vehicle_info: 1.12+0.09+0.09=1.30m）に、下がりながら
+//   舵を切るぶんの余裕を足す。これを超えて横にずれている車の横は素通りできる。
+// kRearRangeM: 後退の最大距離は kMaxReverseSec × 1.39m/s ≒ 8m 弱なので、その範囲だけ見る。
+// 前走車とみなす最小の前方距離[m]（自車の姿勢基準）。これ以下は真横〜後ろ扱い。
+constexpr double kFrontMinLongM = 0.5;
+constexpr double kRearLateralM = 1.20;
+constexpr double kRearRangeM = 8.0;
+constexpr double kNoRearGapM = 99.0;   // 後方に誰も居ないときの gap
+
 
 // -----------------------------------------------------------------------------
 // コンストラクタ
@@ -447,6 +457,18 @@ void BtNavigatorNode::init_behavior_tree()
   // 「幅の寄与を頭打ちにしない」コメント。
   const double pass_room_score_cap =
     this->declare_parameter<double>("pass_room_score_cap", 1.8);
+  // 【止まらない・2026-08-08】巡航の最低速度[km/h]と緊急停止の禁止。
+  // 詳細は apply_min_cruise_speed のコメント。0 / false で従来動作。
+  const double min_cruise_speed_kmh =
+    this->declare_parameter<double>("min_cruise_speed_kmh", 15.0);
+  min_cruise_speed_mps_ = std::max(0.0, min_cruise_speed_kmh / 3.6);
+  forbid_emergency_stop_ =
+    this->declare_parameter<bool>("forbid_emergency_stop", true);
+  RCLCPP_WARN(this->get_logger(),
+              "🚦 最低速度 %.1fkm/h (%.2fm/s) / 緊急停止 %s（後退中も含む）",
+              min_cruise_speed_kmh, min_cruise_speed_mps_,
+              forbid_emergency_stop_ ? "禁止" : "許可");
+
   const double corridor_margin = this->declare_parameter<double>("corridor_margin", 0.8);
   // 【壁越しの他車を拾わない】他車はベース軌道への最近傍投影だけで判定しており、
   // 間に壁があるかは見ていない。占有格子の実測コリドー半幅は中央値2.50m/p5 1.99mなので、
@@ -672,6 +694,9 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("blocking_vehicle_valid", false);
   blackboard_->set("blocking_vehicle_gap", std::numeric_limits<double>::max());
   blackboard_->set("blocking_vehicle_closing_speed", 0.0);
+  // 後方車（脱出の後退可否に使う。詳細は update_front_vehicle 参照）
+  blackboard_->set("rear_vehicle_valid", false);
+  blackboard_->set("rear_vehicle_gap", kNoRearGapM);
   // 前方封鎖（密集した複数台）検知フラグ。詳細は update_front_vehicle / IsPathBlocked 参照
   blackboard_->set("path_blocked", false);
   // スタート窓（詳細はヘッダの start_distance_m_ のコメント）。odometry が来る前でも
@@ -971,6 +996,18 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double best_blocking_gap = std::numeric_limits<double>::max();
   double best_blocking_closing = 0.0;
 
+  // 【後方も見る・2026-08-08 実測で追加】ここは長らく前方(s_rel>0)しか集計して
+  // おらず、**後方は完全に盲目**だった。脱出の後退フェーズにも後方チェックが1つも
+  // 無いので、真後ろに車が居ても構わず下がる。
+  // race49(クラウド・敗戦)の実測: T8 で 211秒動けなかった間、d2 はずっと
+  //     t=295s 縦-1.9m 距離2.0m / t=305s 縦-1.9m 距離1.6m / t=330s 縦0.0m 距離1.6m
+  // と真後ろ〜真横に居た。そこへ 5.6m の後退を指令し続け、実車速は 0.01m/s。
+  // ログの blocking_gap は 46〜66m を表示していたが、それは前方の別の車で無関係。
+  // 弧長ではなく **自車の姿勢基準** で測る。後退できるかは進行方向の幾何の問題で、
+  // 参照線の弧長を経由すると曲率で符号がぶれる（上の lateral_rel のコメント参照）。
+  bool rear_found = false;
+  double best_rear_gap = std::numeric_limits<double>::max();
+
   // 前方封鎖（密集した複数台）検知用：前方にいる全車のsを集めておき、ループの後で
   // 隣接間隔を調べる。IsPathBlocked / path_blocked の詳細はヘッダーのコメント参照。
   std::vector<double> forward_s_list;
@@ -1011,6 +1048,22 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 「前方車が一瞬消えた」ように見えるのを防ぐ（下のミスストリークと二重の対策）。
     if (s_rel > kGridAheadMargin) {
       ++ahead_count;
+    }
+
+    // 後方の集計は「追い越し対象外」で捨てる前に済ませる。自車の姿勢基準で
+    // 前後(long_rel)と左右(lat_rel_pose)に分解し、真後ろに居る最至近の1台を採る。
+    {
+      const double long_rel_pose =
+        ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
+      const double lat_rel_pose =
+        -ego_sin * (vx_pos - ego_x) + ego_cos * (vy_pos - ego_y);
+      if (long_rel_pose < 0.0 && std::abs(lat_rel_pose) <= kRearLateralM) {
+        const double behind = -long_rel_pose;
+        if (behind <= kRearRangeM && behind < best_rear_gap) {
+          best_rear_gap = behind;
+          rear_found = true;
+        }
+      }
     }
 
     if (s_rel <= -1.0) {
@@ -1111,6 +1164,25 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     const double closing_speed = ego_speed - veh_tangential;  // 正なら自車が追いついている
 
     // 追い越し対象（前方かつ最至近の1台）
+    //
+    // 【真横の車を「前方0m」にしない・2026-08-08 実測で追加】
+    // 上の gap は std::max(0.0, s_rel) で下を丸めており、-1.0 < s_rel <= 0 の車
+    // ＝ **真横〜わずかに後ろ** の車が gap=0.00m の前走車として下流へ流れていた。
+    // gap=0 は下流のどの層から見ても最大限の警戒値なので、横に並んだだけで
+    //     🔥 前方 0.00m のライバルを捕捉
+    //     🚗💨 車間追従: gap=0.00m -> v_cmd=0.00m/s (最終防衛線で停止)
+    // となって完全停止する（実測 run 20260808-195316、スタート直後に発生し1周も
+    // できなかった）。そこから IsStuck -> 脱出 -> 後方が塞がって後退できない、と
+    // 連鎖する。真横の車に対して「追従」は定義できない。避けるかどうかは横方向の
+    // 判定（sep / corridor）の仕事なので、縦方向の追従対象からは外す。
+    //
+    // 判定は弧長ではなく自車の姿勢基準で行う（弧長は曲率で符号がぶれる）。
+    const double long_rel_for_front =
+      ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
+    if (long_rel_for_front <= kFrontMinLongM) {
+      continue;   // 真横または後ろ。前走車ではない
+    }
+
     if (gap < best_gap) {
       found = true;
       best_gap = gap;
@@ -1218,6 +1290,11 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     blackboard_->set("blocking_vehicle_gap", std::numeric_limits<double>::max());
   }
   // else: デバウンス中。前回検知した blocking_vehicle_* を書き換えずに残す。
+
+  // 後方は前方封鎖とは独立に、毎tick そのまま書く。デバウンスは入れない
+  // （「後ろに車が居る」を1tickでも取りこぼすと、その隙に後退を始めてしまう）。
+  blackboard_->set("rear_vehicle_valid", rear_found);
+  blackboard_->set("rear_vehicle_gap", rear_found ? best_rear_gap : kNoRearGapM);
 
   blackboard_->set("ego_lateral_from_base", ego_lateral);
   // 追い越しを禁止する区間の判定に使う（publish_applied_offset 参照）
@@ -1997,6 +2074,54 @@ void BtNavigatorNode::update_overtake_viability()
 // ここは**最終段で一律にかける1本の上限**で、層の抜けを塞ぐのが役目。
 //
 // ⚠️ 既定は無効。連勝中の提出構成を変えないため、環境変数で明示的に有効化する。
+// -----------------------------------------------------------------------------
+// 巡航の最低速度
+//
+// 【なぜ・2026-08-08】止まると復帰に10秒以上かかる（[[stopping_costs_15_seconds]]:
+// 全開でも実加速 0.36〜0.58m/s²）。一方で減速の機構は層ごとに独立して4つあり、
+// どれか1つでも0を出せば車は止まる。個々の層を直すたびに別の層が0を出す、という
+// 直し方を何度も繰り返してきたので、**最後に一箇所で下限を入れる**方式へ変える。
+//
+// 実測の根拠（上位チーム race50 との比較）:
+//     相手  opp項が生きている1745tick 平均 4.92m/s / v<0.5 は全体の 7.1%
+//     自分  race49 EmergencyStop 164.7秒(30.1%)・平均 0.09m/s / v<0.5 が 69.4%
+// 清走のラップは自分のほうが約9秒/周速く、差は全部ここで出ている。
+//
+// ⚠️ リカバリー中は適用しない。脱出は低速の前後動と後退そのものが手段なので、
+//    下限を入れると切り返しが成立しない。traj_source が 🆘Escape 系のとき、
+//    および後退要求が立っているときは素通しする。
+// ⚠️ 上げる方向にしか触らない。既に下限より速い点はそのまま（減速のみを許す）。
+void BtNavigatorNode::apply_min_cruise_speed(
+  autoware_auto_planning_msgs::msg::Trajectory & traj)
+{
+  if (min_cruise_speed_mps_ <= 0.0 || traj.points.empty()) { return; }
+
+  bool stuck_active = false, reverse_request = false;
+  blackboard_->get("stuck_active", stuck_active);
+  blackboard_->get("reverse_request", reverse_request);
+  std::string src;
+  blackboard_->get("traj_source", src);
+  const bool in_recovery =
+    stuck_active || reverse_request || (src.find("Escape") != std::string::npos);
+  if (in_recovery) { return; }
+
+  const float floor_mps = static_cast<float>(min_cruise_speed_mps_);
+  int raised = 0;
+  for (auto & p : traj.points) {
+    if (p.longitudinal_velocity_mps < floor_mps) {
+      p.longitudinal_velocity_mps = floor_mps;
+      ++raised;
+    }
+  }
+  if (raised > 0) {
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 2000,
+      "🚦 最低速度 %.1fkm/h を適用: %d/%zu 点を引き上げ (出所=%s)",
+      min_cruise_speed_mps_ * 3.6, raised, traj.points.size(),
+      src.empty() ? "(既定)" : src.c_str());
+  }
+}
+
 void BtNavigatorNode::apply_collision_guard(
   autoware_auto_planning_msgs::msg::Trajectory & traj)
 {
@@ -2311,6 +2436,7 @@ void BtNavigatorNode::on_timer()
             return a.longitudinal_velocity_mps < b.longitudinal_velocity_mps;
           })->longitudinal_velocity_mps;
     apply_collision_guard(output_traj);
+    apply_min_cruise_speed(output_traj);
     pub_mpc_trajectory_->publish(output_traj);
 
     // 【最終的に誰が速度を決めたのかを1行で出す・2026-08-07 追加】
@@ -2350,7 +2476,18 @@ void BtNavigatorNode::on_timer()
   // 落ちない。mpc_controller既存の専用停止経路(_enable_control)を確実に駆動する。
   bool emergency_stop_active = false;
   blackboard_->get("emergency_stop_active", emergency_stop_active);
-  if (emergency_stop_active) {
+  // 【緊急停止を禁止する・2026-08-08】forbid_emergency_stop=true では、後退中も
+  // 含めて **一度も** この停止要求を出さない。
+  //
+  // ⚠️ 止める経路は2つある。min_cruise_speed_kmh で軌道の速度に下限を入れても、
+  // **この停止要求だけで実車は止まる**（mpc_controller の _enable_control を落とす
+  // ため、軌道の速度は一切見られない）。片方だけ塞ぐと「速度指令は 4.2m/s なのに
+  // 実車速 0.0m/s」になり、ログ上は正常に見えるのに動かない。両方塞ぐこと。
+  //
+  // 根拠: 上位チーム(race50)は相手が居る 1745tick で平均 4.92m/s を維持し、
+  // v<0.5m/s は全体の 7.1% しかない。こちらは race49 で EmergencyStop が
+  // 164.7秒(30.1%)・平均 0.09m/s、v<0.5 が 69.4% だった。止まらないことが差。
+  if (emergency_stop_active && !forbid_emergency_stop_) {
     pub_stop_request_->publish(std_msgs::msg::Empty());
   } else {
     std_msgs::msg::Bool resume_msg;

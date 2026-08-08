@@ -153,6 +153,10 @@ private:
   // 2026-08-01 の変更（スタート窓/封鎖の横位置/着手条件）を一括で無効化する。
   // 交互A/Bで測り直すため。詳細は cpp の宣言箇所のコメント。
   bool legacy_before_0801_ = false;
+  // 巡航の最低速度[m/s]。0 で無効。リカバリー中は適用しない。
+  double min_cruise_speed_mps_ = 0.0;
+  // true なら停止要求(/control/mpc/stop_request 相当)を一度も出さない。後退中も含む。
+  bool forbid_emergency_stop_ = false;
   // 低速のまま前走車を抜けずにいる開始時刻[s]。0 は「張り付いていない」。
   // 続くほど要求分離を緩める（update_overtake_viability 参照）。
   double slack_since_s_ = 0.0;
@@ -272,6 +276,9 @@ private:
   void load_corridor(const std::string & path);
   // 前方車までの距離に比例して軌道の速度に上限をかける（最終段の一律の絞り）。
   void apply_collision_guard(autoware_auto_planning_msgs::msg::Trajectory & traj);
+  // 【止まらない・2026-08-08】軌道の速度に下限 min_cruise_speed_kmh を入れる。
+  // リカバリー中（スタック脱出・後退）は除く。詳細は .cpp 側のコメント。
+  void apply_min_cruise_speed(autoware_auto_planning_msgs::msg::Trajectory & traj);
   double collision_guard_gain_ = 0.0;      // 0 で無効
   // MPC のスラックの重みを決めて配る（相手の読めなさ ÷ この先のコース幅）。
   void publish_slack_weight(double ego_s, double closing);

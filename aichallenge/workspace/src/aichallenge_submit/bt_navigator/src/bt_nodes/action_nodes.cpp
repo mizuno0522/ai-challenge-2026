@@ -63,6 +63,9 @@ constexpr double kRetryMoveMDefault = 3.0;
 constexpr double kMaxReverseSec = 4.0;
 // AWSIM が後退に課す速度上限[m/s]（実測値）。ログの距離換算に使う。
 constexpr double kAwsimReverseSpeedCap = 1.39;
+// 後退してよい後方の空き[m]。kMaxReverseSec(4.0s) × 1.39m/s ≒ 5.6m 下がるので、
+// それに車体後端(base_link から 0.510m)と余裕を足した値。これを割っていたら後退しない。
+constexpr double kRearClearForReverseM = 6.5;
 // 脱出の失敗を引き継ぐ時間[s]。これ以内に再発したら「前回の続き」とみなす。
 // 脱出の失敗を引き継ぐ時間[s]。検知間隔より確実に長く取る（短いと強化が発動しない）。
 constexpr double kEscalationMemorySec = 60.0;
@@ -757,6 +760,25 @@ BT::NodeStatus EscapeManeuverAction::tick()
   uint64_t episode = 0;
   config().blackboard->get("stuck_episode", episode);
   const double now_s_esc = get_bb_double(config().blackboard, "now_sec", 0.0);
+
+  // 【後ろに車が居るなら下がらない・2026-08-08 実測で追加】
+  // ここは長らく後方を一切見ずに後退していた（bt_navigator_node.cpp 側も前方
+  // (s_rel>0)しか集計しておらず、後方は盲目だった）。
+  // race49(クラウド・敗戦)の実測: T8 で 211秒動けなかった間、d2 は
+  //     t=295s 縦-1.9m 距離2.0m / t=305s 縦-1.9m 距離1.6m / t=330s 縦0.0m 距離1.6m
+  // と真後ろ〜真横に居続けた。そこへ 5.6m の後退を指令し、実車速は 0.01m/s。
+  // 「後退→前進→後退」を cycle=2,3 と繰り返すだけで1周も進めなかった。
+  // ログの blocking_gap は 46〜66m を表示していたが、それは前方の別の車で無関係。
+  // 後ろが塞がっているときの逃げ道は後退ではないので、横オフセット前進だけに倒す。
+  bool rear_valid = false;
+  config().blackboard->get("rear_vehicle_valid", rear_valid);
+  const double rear_gap = get_bb_double(config().blackboard, "rear_vehicle_gap", 99.0);
+  const bool rear_blocked = rear_valid && rear_gap < kRearClearForReverseM;
+  if (rear_blocked) {
+    static rclcpp::Clock rear_clock(RCL_STEADY_TIME);
+    RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), rear_clock, 2000,
+                         "🚫 後方 %.1fm に車が居るので後退しない（横へ逃げる）", rear_gap);
+  }
   if (!has_episode_ || episode != last_episode_) {
     // 【失敗の記憶をエピソードをまたいで引き継ぐ・2026-08-02 実測で修正】
     // ここで無条件に reverse_cycles_ = 0 に戻していたため、**エスカレーション
@@ -768,7 +790,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
       (last_active_s_ > 0.0) && (now_s_esc - last_active_s_ < kEscalationMemorySec);
     last_episode_ = episode;
     has_episode_ = true;
-    in_reverse_phase_ = (reverse_sec > 0.0);
+    in_reverse_phase_ = (reverse_sec > 0.0) && !rear_blocked;
     phase_elapsed_ = 0.0;
     // 新しい episode では脱出方向の保持を解く（同じ episode の中だけ固定する）。
     latched_side_ = 0.0;
@@ -822,7 +844,9 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // （[[reverse-time-floor-20260730]]）、速度を上げても脱出は速くならない。
     // 距離だけが利く。同じ 2.1m を何度繰り返しても同じ場所へ戻るので、
     // 回数に応じて下がる距離を伸ばす。上限 kMaxReverseSec は後方の安全のため。
-    if (phase_elapsed_ >= reverse_sec_eff) {
+    // rear_blocked は後退中に車が近づいてきた場合にも効かせる（開始時だけ見ると、
+    // 下がっている最中に後ろへ回り込まれたときに止まれない）。
+    if (phase_elapsed_ >= reverse_sec_eff || rear_blocked) {
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;
