@@ -564,10 +564,19 @@ BT::NodeStatus IsStuck::tick()
       (fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
        std::abs(fv_lat) <= kBlockedLateralM) ||
       emergency_stop_active;
-    if (blocked_by_rival && is_new_tree_tick) {
+    // 【我慢時間は速度で切る。gap で切ってはいけない・2026-08-08 実測で修正】
+    // 以前は blocked_by_rival が一瞬でも切れると blocked_elapsed_ を 0 に戻していた。
+    // 前走車は 6m の窓(kBlockedAheadM)を出入りするので、**猶予が永久に切れないまま
+    // ガードがスタック計時をゼロに戻し続ける**飢餓ループになる。
+    // 実測: race53 で 🚧 が 120回発火し、blocked_elapsed_ は最大 4.4秒・
+    // 5.0秒に到達した割合 0%。一方で最長停止は 19.3秒(42回)まで伸びていた
+    // （race51 は 🚧 68回 / 最長 10.0秒(18回)）。
+    // ここは「低速のまま抜け出せない時間」を測りたいので、低速が続く間は保持する。
+    // 低速を脱したときだけ 0 に戻す（そのときは本当に詰まっていない）。
+    // このブロック自体が ego_speed < stuck_speed_threshold の分岐内なので、
+    // 低速を脱したときのリセットは下の else 節（low_speed_elapsed_ と同じ場所）が担う。
+    if (is_new_tree_tick && blocked_by_rival) {
       blocked_elapsed_ += dt;
-    } else if (!blocked_by_rival) {
-      blocked_elapsed_ = 0.0;
     }
     if (blocked_by_rival && blocked_elapsed_ < kBlockedPatienceSec) {
       static rclcpp::Clock blocked_clock(RCL_STEADY_TIME);
@@ -575,7 +584,10 @@ BT::NodeStatus IsStuck::tick()
                            "🚧 %s のため停止中（スタックとは判定しない, %.1fs/%.1fs）",
                            emergency_stop_active ? "自分で緊急停止中" : "前方に車が居る",
                            blocked_elapsed_, kBlockedPatienceSec);
-      low_speed_elapsed_ = 0.0;
+      // 【ゼロに戻さない・2026-08-08】ここで low_speed_elapsed_ = 0 にしていたため、
+      // 猶予が切れた瞬間から更に stuck_duration ぶん数え直すことになり、検知が
+      // 二重に遅れていた。ガードの役目は「まだ検知しない」であって「忘れる」では
+      // ないので、抑止だけにして計時は進めたままにする。
       config().blackboard->set("stuck_active", false);
       return BT::NodeStatus::FAILURE;
     }
