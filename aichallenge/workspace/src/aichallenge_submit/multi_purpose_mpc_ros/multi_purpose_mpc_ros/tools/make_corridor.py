@@ -28,7 +28,34 @@ def free_at(x, y):
     return (~occ[r, c]) & inb
 
 DIST = distance_transform_edt(~occ) * RES
-MPC_SAFETY_MARGIN = 0.906     # config.yaml bicycle_model.safety_margin
+
+# 【0.906 -> 1.20・2026-08-08 実測で分離】ここは長らく config.yaml の
+# bicycle_model.safety_margin (0.906) をそのまま使っていたが、**1つの数字に2つの役目**
+# をやらせていた:
+#     (a) QP が守る安全余裕（config.yaml 側。触ると実行可能性に直結する）
+#     (b) 追い越しで車体中心が壁にどこまで寄ってよいか（ここ）
+# (b) を 0.906 にすると、コリドーは「車体中心が壁から 0.906m」の位置を合法と申告する。
+# 車体は全幅 1.30m(半幅0.650) / 全長 2.064m・base_link から前端 1.554m なので、
+# コーナーでヨーが付くと実効的な張り出しが半幅を超え、0.906m では足りない。
+#
+# t48 ライン（T4/T8 を壁から 0.3m 離した版）で走った race46/race47 を mcap の
+# 急減速(-20m/s²超)で調べたところ、**T4/T8 の壁衝突は消えていなかった**。
+# 衝撃の瞬間は全て「参照線から 1.1〜1.4m 外へ出た状態」で、壁までは 0.87〜1.11m:
+#     壁0.87m 線から1.36m 🔄Overtake / 壁0.99m 線から1.17m 🔄Overtake
+#     壁1.11m 線から1.12m 🔄Overtake / 壁0.92m 線から1.39m 🚗💨Follow
+# 一方、線から 0.25〜0.47m しか外れていない衝撃は壁まで 1.9〜2.6m あり接触していない。
+# **線に乗っている限り当たらない。当たるのは横に出たとき**で、その到達点はこの床が決める。
+#
+# ⚠️ ラインを壁から離す方向は無効。1.1〜1.4m の横ずれに対して線を 0.3〜0.5m 動かしても
+#    届かず、t48 は eval で +4.79秒/6周 のコストが実測済み。同じ手法の候補は全て却下した。
+#
+# 床を上げるコストは小さい（t48 ラインでの実測）:
+#     床      左room中央 右room中央 幅min  1.45mが片側に入る  1.80m
+#     0.906     2.62      2.23     2.46      99.7%          99.1%
+#     1.20      2.29      1.93     1.82      99.1%          96.6%   <- 採用
+#     1.35      2.14      1.77     1.52      98.0%          95.1%
+# 追い越しが入る区間は 0.6ポイントしか減らない。コリドーは追い越しの律速ではない。
+WALL_CLEARANCE_FLOOR = 1.20   # 車体中心が壁へ寄ってよい下限[m]。config.yaml とは独立
 
 def clearance(x, y):
     fc = (x - OX) / RES
@@ -40,7 +67,7 @@ def clearance(x, y):
 
 def ray(x, y, dx, dy, maxd=12.0, step=0.02):
     """How far the car may shift along (dx,dy) before its TRUE clearance drops
-    below the margin the MPC enforces.
+    below WALL_CLEARANCE_FLOOR.
 
     Deliberately not a single ray to the first occupied cell: that is the
     distance to the wall *in one direction*, which in a corner badly overstates
@@ -54,7 +81,7 @@ def ray(x, y, dx, dy, maxd=12.0, step=0.02):
     t = 0.0
     while t < maxd:
         t += step
-        ok = clearance(x + dx * t, y + dy * t) >= MPC_SAFETY_MARGIN
+        ok = clearance(x + dx * t, y + dy * t) >= WALL_CLEARANCE_FLOOR
         newly = alive & ~ok
         d[newly] = t - step
         alive &= ok
@@ -78,7 +105,7 @@ nlx, nly = -np.sin(tan), np.cos(tan)          # left normal
 #     生成:  ub = ray + 0.91
 #     使用:  room = ub - 1.30 = ray - 0.39
 # 片側 0.39m、左右で **0.78m の走路幅を毎周捨てていた**。ray() は「真のクリアランスが
-# MPC_SAFETY_MARGIN を割るまで何m寄れるか」なので、揃えれば room はちょうど ray に一致する。
+# WALL_CLEARANCE_FLOOR を割るまで何m寄れるか」なので、揃えれば room はちょうど ray に一致する。
 BT_CORRIDOR_MARGIN = 1.30     # racing.yaml corridor_margin と必ず一致させること
 ub = ray(x, y, nlx, nly) + BT_CORRIDOR_MARGIN
 lb = -(ray(x, y, -nlx, -nly) + BT_CORRIDOR_MARGIN)
