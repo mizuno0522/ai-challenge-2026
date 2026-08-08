@@ -863,6 +863,16 @@ class MPCController(Node):
         self._escape_last_end = None
         self._path_constraints = None
 
+        # 【前進の下限[m/s]・2026-08-08】0 で無効。適用は v_ref 側
+        # （_update_ref_vel_from_configulator）で、脱出中は除外する。理由はそこのコメント。
+        self.declare_parameter("min_forward_speed_kmh", 15.0)
+        self._min_forward_mps = max(
+            0.0,
+            self.get_parameter("min_forward_speed_kmh").get_parameter_value().double_value / 3.6)
+        self.get_logger().warn(
+            f"🚦 前進の下限 {self._min_forward_mps * 3.6:.1f}km/h "
+            f"({self._min_forward_mps:.2f}m/s) を v_ref に課す")
+
         # Obstacles
         # 【常に用意する・2026-08-07】ここは以前 USE_OBSTACLE_AVOIDANCE で囲まれていた。
         # V2X の購読を常時化した（_setup_pub_sub 参照）ので、コールバックが参照する
@@ -1864,6 +1874,27 @@ class MPCController(Node):
             if len(self._base_v_ref) != len(wps):
                 self._snapshot_v_ref()
             v_ref: List[float] = [min(base, ref_vel_kmph) for base in self._base_v_ref]
+
+            # 【前進の下限・2026-08-08】上の cap は bt_navigator の減速指令を通す口で、
+            # 追従層や緊急停止が 0 を出すとここが 0 になり車は止まる。止まると復帰に
+            # 15秒かかる（[[stopping_costs_15_seconds]]: 全開でも実加速 0.36〜0.58m/s²）
+            # ので、下限を課して「減速はするが止まりはしない」に倒す。
+            #
+            # ⚠️ **ここに入れること。MPC の出力 u[0] に後付けしてはいけない。**
+            # 一度 _control() の末尾で u[0] を下から丸めたところ、車は壁へ直進して
+            # 1周もできなかった（実測 run 20260808-195316）。MPC は速度と操舵を同時に
+            # 解いており、停止付近では QP が退化して操舵が意味を持たない
+            # （[[mpc_stops_and_diverges]]: v_ref 小で 1/v^2 が爆発）。そこへ外から
+            # 速度だけ差し込むと、でたらめな舵のまま前進する。v_ref に入れれば QP は
+            # その速度で解き直すので、操舵と整合する。
+            #
+            # ⚠️ 曲率ベースのプロファイルは壊さない。この線の v_ref の最小は約8.8m/s
+            #    （sqrt(ay_max/kappa_max) = sqrt(18/0.229)）なので、清走ではこの下限は
+            #    一度も効かない。効くのは他車で絞られたときだけ。
+            # ⚠️ 脱出中(_reverse_active)は除外する。低速の切り返しと後退が手段そのもの。
+            if self._min_forward_mps > 0.0 and not self._reverse_active:
+                v_ref = [max(v, self._min_forward_mps) for v in v_ref]
+
             self._reference_path.set_v_ref(v_ref)
 
     def _override_command_if_control_disabled(self, u, dt: float) -> None:
