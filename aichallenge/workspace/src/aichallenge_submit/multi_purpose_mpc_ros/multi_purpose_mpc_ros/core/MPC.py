@@ -278,41 +278,32 @@ class MPC:
         self.QN = QN
 
     def _setup_or_update(self, P, q, A, l, u):
-        """QP をソルバへ渡す。疎構造が同じなら setup をやり直さず値だけ更新する。
+        """QP をソルバへ渡す。
 
-        【なぜ・2026-08-08 実測】ここは毎tick `osqp.OSQP()` を作り直して `setup()` を
-        呼んでいた。setup は疎構造の記号解析と行列分解を含むので重く、実走の内訳で
-        「QPを組む 7.3〜8.5ms / QPを解く 0.4〜3.8ms」＝**組むほうが5〜8倍高い**という
-        逆転が起きていた。さらに解が不健全なときの再試行ループが同じ構築を最大5回
-        繰り返し、最悪 141ms（1tickでQPを6回構築）に達していた。
+        【値だけ更新する経路は撤去した・2026-08-08 実測で差し戻し】
+        毎tick `osqp.OSQP()` を作り直して `setup()` するのが冗長に見えたので、
+        疎構造が変わらないことを利用して update(Px=, Ax=, q=, l=, u=) で値だけ
+        渡す実装にした。**これは誤りだった。**
 
-        行列の**値**は毎tick変わるが**疎構造は変わらない**（circular=true で N 固定）。
-        OSQP は値だけの更新 update(Px=, Ax=, q=, l=, u=) を持ち、記号解析を再利用する。
+        OSQP は P を **上三角だけ** 内部に保持する。setup(P=対称行列) で渡すと
+        triu を抽出するので、update(Px=P.data) にフル行列の data を渡すと
+        内部の並びと対応が合わず、**まったく別の問題を解く**。
+        単体で確認した実測:
+            P.nnz=848 / P の上三角の nnz=439
+            解の最大差 2.143e+09（setup 経路と update 経路の比較）
+        実走ではこれが Lap1 59.9秒（基準40.7秒）と脱出の連発として現れた。
 
-        ⚠️ scipy は明示的な0を落とすことがあり、そうなると疎構造が変わる。
-        indices/indptr を毎回照合し、少しでも違えば安全側に倒して setup し直す。
-        照合は O(nnz) の numpy 比較で、setup の数百分の一のコスト。
+        そもそも setup は内訳の実測で **0.1〜0.4ms** しか使っておらず、
+        ボトルネックではなかった（重いのは疎行列を組み立てる asm で 4〜6ms）。
+        利得がほぼ無いのにこの種の壊れ方をするので、素直に毎tick setup する。
+
+        正しく直すなら Px には sparse.triu(P, format='csc').data を渡し、
+        疎構造の照合も triu 側で行う必要がある。やるなら scripts/mpc_isolated.py
+        で setup 経路との解の一致を必ず確認すること。
         """
-        Pc = P.tocsc()
-        Ac = A.tocsc()
-        same = (
-            self._osqp_shape == (Pc.shape, Ac.shape)
-            and np.array_equal(Pc.indptr, self._osqp_P_ptr)
-            and np.array_equal(Pc.indices, self._osqp_P_idx)
-            and np.array_equal(Ac.indptr, self._osqp_A_ptr)
-            and np.array_equal(Ac.indices, self._osqp_A_idx)
-        )
-        if not same:
-            self.optimizer = osqp.OSQP()
-            self.optimizer.setup(P=Pc, q=q, A=Ac, l=l, u=u, verbose=False)
-            self._osqp_shape = (Pc.shape, Ac.shape)
-            self._osqp_P_ptr, self._osqp_P_idx = Pc.indptr.copy(), Pc.indices.copy()
-            self._osqp_A_ptr, self._osqp_A_idx = Ac.indptr.copy(), Ac.indices.copy()
-            self._n_setup += 1
-        else:
-            self.optimizer.update(q=q, l=l, u=u)
-            self.optimizer.update(Px=Pc.data, Ax=Ac.data)
-            self._n_update += 1
+        self.optimizer = osqp.OSQP()
+        self.optimizer.setup(P=P, q=q, A=A, l=l, u=u, verbose=False)
+        self._n_setup += 1
 
     def reset_timing(self):
         """tick の先頭で内訳の計測を0に戻す。"""
