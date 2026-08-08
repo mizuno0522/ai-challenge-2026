@@ -141,7 +141,7 @@ def make_replay_class():
                 if not self.args.loop:
                     return
                 el = el % self.duration
-            i = min(int(np.searchsorted(self.rel, self.rel[0] + el)),
+            i = min(int(np.searchsorted(self.rel, self.rel[0] + self.args.start_at + el)),
                     len(self.frames) - 1)
             _, others = self.frames[i]
 
@@ -177,6 +177,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("bag", help="再生する .npz（--export のときは元の .mcap）")
     ap.add_argument("--ego-id", default="d1", help="記録側の自車ID（再生から除く）")
+    # 【記録のどこから流すか・2026-08-08 追加】号砲を記録の 0秒に合わせると、相手が
+    # 詰まりを作っている時間帯と自車がそこを通る時刻が噛み合わないことがある。
+    # 実測(race49): d2 が T8 に駐まるのは記録の t=273〜470秒。既定の 0秒開始で流すと
+    # 自車は6周とも素通りしてしまい、本番の 211秒の停止を再現できなかった。
+    # 駐まっている区間の頭から流せば、1周目で確実にその状況に入る。
+    ap.add_argument("--start-at", type=float, default=0.0,
+                    help="記録のこの時刻[秒]から再生を始める（詰まりの区間へ直接入れる）")
     ap.add_argument("--start-speed", type=float, default=0.5,
                     help="自車がこの速度[m/s]を超えたら再生開始（号砲合わせ）")
     ap.add_argument("--loop", action="store_true",

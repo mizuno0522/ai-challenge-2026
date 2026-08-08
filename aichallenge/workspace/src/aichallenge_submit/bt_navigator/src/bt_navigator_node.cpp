@@ -1853,12 +1853,6 @@ void BtNavigatorNode::update_overtake_viability()
     }
     double rival_speed_est = std::max(0.0, ego_speed - closing);
     double stopped_rival_speed = bb_double(blackboard_, "param_stopped_rival_speed", 1.5);
-    double stop_dist = kAbortMinGapM;
-    if (rival_speed_est > stopped_rival_speed && overtake_abort_decel_ > 0.1) {
-      // 動いている相手：相対速度を消せる距離があればよい（止まり切る距離ではない）。
-      const double closing_for_abort = std::max(0.0, closing);
-      stop_dist += closing_for_abort * closing_for_abort / (2.0 * overtake_abort_decel_);
-    }
 
     // 【抜けない時間が続いたら要求を緩める・2026-08-02】
     // need_sep(=min_overtake_clearance 1.45m) は車両幅と同値で、2台がちょうど
@@ -1892,7 +1886,55 @@ void BtNavigatorNode::update_overtake_viability()
     }
     const double need_sep_eff = need_sep - sep_relief;
 
-    viable = (sep >= need_sep_eff) && (gap >= need_room) && (gap >= stop_dist);
+    // (4) 断念しても追突せずに済むか。
+    double stop_dist = kAbortMinGapM;
+    bool abort_room_waived = false;
+    if (rival_speed_est > stopped_rival_speed && overtake_abort_decel_ > 0.1) {
+      // 動いている相手：相対速度を消せる距離があればよい（止まり切る距離ではない）。
+      const double closing_for_abort = std::max(0.0, closing);
+      stop_dist += closing_for_abort * closing_for_abort / (2.0 * overtake_abort_decel_);
+    } else if (gap < kAbortMinGapM &&
+               rival_speed_est <= stopped_rival_speed && ego_speed <= stopped_rival_speed &&
+               slack_since_s_ > 0.0 && (now_s_v - slack_since_s_) > kSepSlackStartSec) {
+      // 【両者停止なら縦の下限も外す・2026-08-08 実測で追加】
+      // 上の 2026-08-01 のコメントは「停止車には車体長ぶんの下限だけを課す」で
+      // 止まっていたが、その残った 2.5m がそのままデッドロックを作っていた。
+      // race49(クラウド・敗戦) の実測: T8(s=279) で d2 が 190秒間 9.4m しか動かず、
+      // 自車もその横で **211.2秒** 停止して1周しか回れなかった。その間の見送り理由は
+      //     🔎 着手見送り: [断念余地不足]
+      //        (gap=2.0m, sep=1.85m/1.45m, need_room=1.4m, stop=2.5m, ego=0.0, closing=0.0)
+      // で、**分離も寄り切り距離も足りているのに縦の 2.5m だけが不足**していた。
+      // 相手が駐まっている以上 gap は自然には開かないので、この条件は二度と満たされない。
+      //
+      // そもそも stop_dist は「追い越しを断念したときに追突せずに止まれるか」を見る量。
+      // 相対速度が 0 なら追突は起こり得ないので、ここで縦距離を要求する根拠が無い。
+      // 断念したときの逃げ道は *止まること* ではなく *元の横位置へ戻ること* で、
+      // それが可能かは (2) sep >= need_sep_eff と (3) gap >= need_room が既に見ている。
+      //
+      // ⚠️ 発動を「5秒以上（kSepSlackStartSec）低速で張り付いたまま」に限る。
+      //    スタンディングスタートでは全車が停止しているので、無条件に外すと
+      //    スタート直後にいきなり追い越しへ入る。
+      //
+      // ⚠️ **gap < kAbortMinGapM を必ず課す**。slack_since_s_ は gap<30m で立つので、
+      //    これが無いと相手が走り去っている場面でも発動する。ハーネス(race49再生)の
+      //    実測では gap=5.9→28.6m と開いていく間ずっと「両者停止」を名乗って発火した。
+      //    その領域では gap >= stop_dist が元から成立していて waive 自体は無害だが、
+      //    下の abort_room_waived が sep の要求を 1.45m へ引き上げるため、
+      //    **従来なら着手できた場面を塞ぐ**という逆向きの副作用が出る。
+      //    デッドロックは「gap が abort の下限を割っていて、しかも開かない」ときだけ。
+      stop_dist = 0.0;
+      abort_room_waived = true;
+      RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+        "🅿️ 両者停止(%.1f秒)。断念余地の要求 %.1fm を外す (gap=%.1fm, sep=%.2fm)",
+        now_s_v - slack_since_s_, kAbortMinGapM, gap, sep);
+    }
+
+    // 縦の余地を外したときは、横の分離は緩めない方を使う。sep_relief(🪫) は
+    // 「車間は十分あるのに 13cm 足りない」見送りを崩すための緩和で、縦の余地まで
+    // 同時に外すと **sep 1.32m(＝接触1.30mの2cm上) で真横に並ぶ** という、
+    // これまで stop_dist が塞いでいて一度も起きたことのない組み合わせになる。
+    const double sep_required = abort_room_waived ? need_sep : need_sep_eff;
+    viable = (sep >= sep_required) && (gap >= need_room) && (gap >= stop_dist);
 
     // 【倍率が着手そのものを止めているなら戻す・2026-08-02 実測で追加】
     // 「諦めるたびに手前から緩やかに」(retry_scale) は、諦めが続くと上限に張り付き、
@@ -1922,10 +1964,10 @@ void BtNavigatorNode::update_overtake_viability()
       RCLCPP_INFO_THROTTLE(this->get_logger(), why_clock, 2000,
                            "🔎 着手見送り: %s%s%s (gap=%.1fm, sep=%.2fm/%.2fm, "
                            "need_room=%.1fm, stop=%.1fm, ego=%.1f, closing=%.1f)",
-                           (sep < need_sep) ? "[分離不足]" : "",
+                           (sep < sep_required) ? "[分離不足]" : "",
                            (gap < need_room) ? "[寄り切り距離不足]" : "",
                            (gap < stop_dist) ? "[断念余地不足]" : "",
-                           gap, sep, need_sep, need_room, stop_dist, ego_speed, closing);
+                           gap, sep, sep_required, need_room, stop_dist, ego_speed, closing);
     }
 
     if (viable) {
