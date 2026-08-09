@@ -2046,6 +2046,25 @@ void BtNavigatorNode::update_overtake_viability()
       }
     }
     const double need_sep_eff = need_sep - sep_relief;
+    // 【緩めた要求を 🤝 にも配線する・2026-08-09 race64 の実測で追加】
+    // この緩和は長らく「着手可否(viable)」の判定にしか使われておらず、
+    // ExecuteOvertakeAction の 🤝「横に出切るまで詰めない」は生の
+    // min_overtake_clearance(1.45m) を読み続けていた。
+    // 実測(🤝 の true_clearance を全数集計):
+    //     race60 n=22 中央0.69 / race61 n=31 中央0.92
+    //     race63 n=56 中央0.50 / race64 n=59 中央0.62 最大1.37  **1.45m 到達 0%**
+    // **一度も届いていない。**したがって他車6m以内では常に
+    // speed_cap = 相手の速度 が有効で、縦速度が相手に固定される。これが
+    //   ・target_speed を 25->35km/h にしても効かなかった（race63 で実証・否決）
+    //   ・close_quarters_min_mps が「常時有効な cap の下の床」にしかならない
+    //   ・0-6m の自車平均が 2.6m/s（上位 race62 は 4.75m/s）で止まる
+    // のすべての原因。届かない理由も数字が合っている:
+    //     コリドーが許す allowed 中央1.41m × MPC の実現率 0.51-0.74 ≒ 作れる分離 約1.0m
+    // ＝ ゲートが系の物理的上限より上に置かれていた。
+    // ⚠️ ここで配るのは緩和済みの値だけで、緩和の条件（低速で張り付いた秒数）も
+    //    下限(min_overtake_clearance_floor=1.32m、車体が触れる1.30mより上)も
+    //    既存のまま。新しい方針ではなく、既にある緩和を読ませる配線である。
+    blackboard_->set("overtake_required_sep_eff", need_sep_eff);
 
     // (4) 断念しても追突せずに済むか。
     double stop_dist = kAbortMinGapM;
@@ -2448,6 +2467,11 @@ void BtNavigatorNode::on_timer()
 
   // 追い越しの成立可能性。SafetyLayer を降ろしてよいかの判断と
   // ExecuteOvertakeAction の着手判定が同じ数字を見るよう、ここで一度だけ計算する。
+  // 🤝 が読む「緩和済みの要求分離」を毎tick 生の値へ戻してから viability を回す。
+  // update_overtake_viability() は前方車が居ない tick では早期に抜けるので、
+  // 戻さないと緩めた値が居座り、相手が居なくなった後まで要求が下がったままになる。
+  blackboard_->set("overtake_required_sep_eff",
+                   bb_double(blackboard_, "param_min_overtake_clearance", 1.45));
   update_overtake_viability();
 
   // 後退要求も emergency_stop_active と同様、tick された枝だけが立てる一時フラグ。

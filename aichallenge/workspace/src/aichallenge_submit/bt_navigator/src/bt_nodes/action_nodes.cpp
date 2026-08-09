@@ -2202,7 +2202,26 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   // 車間を詰めた状態で壁際の判断が増え、崩れる回数が増えた。戻すときは3点を
   // 同時にではなく1点ずつ、16km/h と 12km/h で測ること。
   const double min_gap = kNoCloseGapM;
-  if (true_rival_clearance < min_overtake_clearance && dbg_gap < min_gap) {
+  // 【緩めた要求分離をここでも使う・2026-08-09 race64 の実測で修正】
+  // update_overtake_viability() は「低速で張り付いた秒数」に応じて要求分離を
+  // 1.45m から min_overtake_clearance_floor(1.32m) まで緩める（🪫 のログ）。
+  // ところがその緩和は着手可否の判定にしか使われておらず、**この 🤝 は生の
+  // 1.45m を読み続けていた**。実測(🤝 の true_clearance を全数集計):
+  //     race60 n=22 中央0.69 / race61 n=31 中央0.92
+  //     race63 n=56 中央0.50 / race64 n=59 中央0.62 最大1.37  ← 1.45m 到達 0%
+  // **一度も届いていない**ので、他車6m以内では常に speed_cap = 相手の速度 が
+  // 有効になり、縦速度が相手に固定されていた。届かない理由も数字が合う:
+  //     コリドーが許す allowed 中央1.41m × MPC の実現率 0.51-0.74 ≒ 作れる分離 約1.0m
+  // ゲートが系の物理的上限より上に置かれていた。
+  // ⚠️ 緩和の条件も下限も既存のまま。1.32m は車体が触れる 1.30m より上なので、
+  //    「触れてよい」ようにしたわけではない。0 を書けば従来動作（生の1.45m）。
+  // ⚠️ ここは gap<6m のときだけ効く速度上限で、着手可否そのものは別途 viable 側が見る。
+  double required_sep = min_overtake_clearance;
+  {
+    const double eff = get_bb_double(config().blackboard, "overtake_required_sep_eff", 0.0);
+    if (eff > 0.0) { required_sep = std::min(required_sep, eff); }
+  }
+  if (true_rival_clearance < required_sep && dbg_gap < min_gap) {
     const double rival_speed = std::max(0.0, ego_speed_now - dbg_closing);
     // 【障害物には速度を合わせない・2026-07-31】クラウドの3台構成は
     // 「自車 + 対戦相手 + 遅いコンピューター車」で、後者は競争相手ではなく
@@ -2221,10 +2240,11 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     config().blackboard->set("close_quarters_cap", speed_cap_mps);
     static rclcpp::Clock hold_clock(RCL_STEADY_TIME);
     RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), hold_clock, 1000,
-                         "🤝 横に出切るまで詰めない: true_clearance=%.2fm (必要%.2fm), "
-                         "gap=%.2fm < 限界%.2fm (closing=%.2fm/s) -> speed_cap=%.2fm/s",
-                         true_rival_clearance, min_overtake_clearance, dbg_gap, min_gap,
-                         dbg_closing, speed_cap_mps);
+                         "🤝 横に出切るまで詰めない: true_clearance=%.2fm (必要%.2fm"
+                         "%s), gap=%.2fm < 限界%.2fm (closing=%.2fm/s) -> speed_cap=%.2fm/s",
+                         true_rival_clearance, required_sep,
+                         (required_sep < min_overtake_clearance - 1e-3) ? "・🪫緩和済" : "",
+                         dbg_gap, min_gap, dbg_closing, speed_cap_mps);
   }
 
   for (auto & p : out.points) {
