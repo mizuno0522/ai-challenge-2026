@@ -2306,14 +2306,32 @@ void BtNavigatorNode::apply_min_cruise_speed(
     blackboard_->get("blocking_vehicle_gap", blocking_gap);
     if (close_quarters_release_gap_m_ > 0.0 && blocking_gap >= 0.0) {
       if (blocking_gap < emergency_release_gap_m_) {
+        // 【床を「0」ではなく「前の車の速度」にする・2026-08-09 実測で訂正】
+        // 単純に床を外すと、緊急停止の既知の欠陥がむき出しになる。EmergencyStop の
+        // 目標速度は車間だけで決まっていて相手の速度を見ていない（だから
+        // emergency_open_rate という下限が用意されているが、壁が 4->18件に増えたため
+        // 既定 0.0 で無効）。床がそれを覆い隠していた。
+        // この帯（gap < emergency_release_gap_m かつ 🛑 が ~0 を出している）の実測:
+        //     race60 26件中 25件(96%) / race66 23件中 13件(57%) / race67 64件中 48件(75%)
+        //     で **相手は 1m/s 超で走っている**（例: gap=2.00m v_target=0.00 相手=3.30m/s）。
+        // 床を外すだけだと、走り去る相手の後ろで自分だけ止まる。停止1回の復帰は
+        // 10秒超（[[stopping_costs_15_seconds]]）なので、接触を詰まりに置き換えるだけ。
+        //
+        // 正しい床は「前の車より速く走らない」。相手と同速なら車間は縮まないので
+        // 追突の向きには働かず、相手が止まっていれば 0 になって緊急停止がそのまま
+        // 車へ届く。[[approach_speed_fixes_overtake_cap]] の follow_hold_gap と同じ性質。
+        double closing = 0.0;
+        blackboard_->get("blocking_vehicle_closing_speed", closing);
+        double ego_v = 0.0;
+        blackboard_->get("ego_speed", ego_v);
+        const double rival_v = std::max(0.0, ego_v - closing);
+        capped_floor = std::min(capped_floor, rival_v);
         static rclcpp::Clock brake_clock(RCL_STEADY_TIME);
         RCLCPP_WARN_THROTTLE(this->get_logger(), brake_clock, 1000,
-                             "🛑 前方 %.2fm（<%.2fm）なので最低速度を課さない"
-                             "（緊急停止をそのまま通す）",
-                             blocking_gap, emergency_release_gap_m_);
-        return;
-      }
-      if (blocking_gap < close_quarters_release_gap_m_) {
+                             "🛑 前方 %.2fm（<%.2fm）なので床を前車の速度 %.2fm/s まで下げる"
+                             "（相手が止まっていれば 0＝緊急停止がそのまま通る）",
+                             blocking_gap, emergency_release_gap_m_, rival_v);
+      } else if (blocking_gap < close_quarters_release_gap_m_) {
         capped_floor = std::min(capped_floor, close_quarters_min_mps_);
       }
     }
