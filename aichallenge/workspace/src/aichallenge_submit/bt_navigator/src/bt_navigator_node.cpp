@@ -2193,19 +2193,40 @@ void BtNavigatorNode::update_overtake_viability()
 // ⚠️ リカバリー中は適用しない。脱出は低速の前後動と後退そのものが手段なので、
 //    下限を入れると切り返しが成立しない。traj_source が 🆘Escape 系のとき、
 //    および後退要求が立っているときは素通しする。
+//    【2026-08-09】ここに stuck_active を含めていたが、latch したままなので
+//    Follow/Overtake を出している間も床が外れていた。下の in_recovery を参照。
 // ⚠️ 上げる方向にしか触らない。既に下限より速い点はそのまま（減速のみを許す）。
 void BtNavigatorNode::apply_min_cruise_speed(
   autoware_auto_planning_msgs::msg::Trajectory & traj)
 {
   if (min_cruise_speed_mps_ <= 0.0 || traj.points.empty()) { return; }
 
-  bool stuck_active = false, reverse_request = false;
-  blackboard_->get("stuck_active", stuck_active);
+  bool reverse_request = false;
   blackboard_->get("reverse_request", reverse_request);
   std::string src;
   blackboard_->get("traj_source", src);
+  // 【stuck_active だけでは素通しにしない・2026-08-09 race65 の実測で修正】
+  // 素通しの意図は「脱出の前後動と後退を邪魔しない」ことだが、stuck_active は
+  // BT が Follow/Overtake を出している最中も latch したままなので、実際には
+  // **「止まっている間だけ床が外れる」**という逆の動作になっていた。
+  // 実測(race65, T2 に d2 が469秒停止。📤 の `v_traj=前→後` の後ろが床を通した値):
+  //     t= 26.4 出所=🚗💨Follow  v_traj=0.00→0.00  実車速=0.35
+  //     t=150.7 出所=🔄Overtake  v_traj=0.00→0.00  実車速=0.00
+  //   最長36.2秒の区間で publish した v_traj の 47%、32.4秒の区間で 68% が 0.00。
+  //   制御指令(mcap)も 52-62% が 0.00m/s で、close_quarters_min_mps(3.0) は **0%**。
+  //   出所は Escape ではないのに床が効いていない＝ stuck_active による素通し。
+  // 停止した他車がラインに居ると全ての下限が 0 になるので（下限はどれも
+  // 「相手の速度」基準）、ここが最後の砦なのに一番必要な場面で外れていた。
+  // 直近3本の敗因はすべてこの形: race57 T8 187s / race64 T8 155s / race65 T2 199.7s。
+  //
+  // 後退そのもの(reverse_request)と、Escape が軌道を持っている tick は従来どおり
+  // 素通しするので、切り返しは壊れない。
+  // ⚠️ 相手の近くでは close_quarters_cap が下でこの床を下げる。本当に楔になった
+  //    場合は後段の apply_vehicle_pin_guard(1.0m/s) が効く。したがって最悪でも
+  //    0 ではなく 1.0-3.0m/s の這いになる。
+  // ⚠️ 退行したら stuck_active を下の式へ戻すだけで従来動作。
   const bool in_recovery =
-    stuck_active || reverse_request || (src.find("Escape") != std::string::npos);
+    reverse_request || (src.find("Escape") != std::string::npos);
   if (in_recovery) { return; }
 
   // 【下限が上限を上書きしていた・2026-08-09 race57 で判明】
@@ -2301,12 +2322,16 @@ void BtNavigatorNode::apply_vehicle_pin_guard(
 {
   if (!pin_active_ || pin_radius_m_ <= 0.0 || traj.points.empty()) { return; }
 
-  bool stuck_active = false, reverse_request = false;
-  blackboard_->get("stuck_active", stuck_active);
+  bool reverse_request = false;
   blackboard_->get("reverse_request", reverse_request);
   std::string src;
   blackboard_->get("traj_source", src);
-  if (stuck_active || reverse_request || src.find("Escape") != std::string::npos) {
+  // 【stuck_active では素通しにしない・2026-08-09】apply_min_cruise_speed と
+  // 揃える。あちらから stuck_active を外したのにここへ残すと、
+  // 「詰まっている間だけ床(3.0m/s)が効いて、楔の上限(1.0m/s)が外れる」という
+  // 最悪の組み合わせになる。この関数は apply_min_cruise_speed の *後* に走るので、
+  // 両方が生きていれば pin が勝ち、本当に楔のときは 1.0m/s まで落ちる。
+  if (reverse_request || src.find("Escape") != std::string::npos) {
     return;
   }
 
