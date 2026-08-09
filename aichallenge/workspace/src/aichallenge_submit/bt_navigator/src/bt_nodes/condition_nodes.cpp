@@ -1,4 +1,5 @@
 #include "bt_navigator/bt_nodes/condition_nodes.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include "nav_msgs/msg/odometry.hpp"
@@ -398,6 +399,7 @@ BT::NodeStatus IsStuck::tick()
         const double ey = odom->pose.pose.position.y;
         if (!has_engage_pos_) {
           engage_x_ = ex; engage_y_ = ey; has_engage_pos_ = true;
+          min_progress_ = 0.0;
         }
         if (is_new_tree_tick) { engaged_elapsed_ += dt; }
         const double moved = std::hypot(ex - engage_x_, ey - engage_y_);
@@ -564,11 +566,13 @@ BT::NodeStatus IsStuck::tick()
     // 届かなかった**。したがって kReleaseProgressM を 3.0->1.5 に下げても解決しない
     // （このトレースは +0.91m が上限）。
     //
-    // 再挑戦するなら基準点を「エピソード中で最も後退した地点」にすること:
-    //   progress - min_progress_since_engage >= 閾値
-    // これなら後退では満たせず（min も一緒に下がる）、揺れも弾け、
-    // 後退5m→前進3mで解除できる。**必ずローカルのリプレイハーネスで
-    // 「解除されない」退行が出ないことを確認してから提出すること。**
+    // 【採用した形・2026-08-10】基準点を「エピソード中で最も後退した地点」にする:
+    //   進捗 = コース方向の正味変位 - そのエピソードでの最小値(min_progress_)
+    // 後退している間は min_progress_ も一緒に下がるので進捗は増えず、後退だけでは
+    // 解除できない（直線距離版の欠陥を塞ぐ）。一方 engage 基準と違い、後退した分を
+    // 取り返す義務が無いので「いつまでも解除されない」退行にもならない。
+    // その場での揺れ(±0.3m)では閾値に届かないので、元の意図も保たれる。
+    // 上の race71 のトレースなら -3.43m から +0.91m へ戻った時点で 4.34m となり解除。
     constexpr double kReleaseHoldSec = 0.6;
     constexpr double kReleaseProgressM = 3.0;
     double moved_from_engage = 0.0;
@@ -576,8 +580,16 @@ BT::NodeStatus IsStuck::tick()
       nav_msgs::msg::Odometry::SharedPtr odom;
       config().blackboard->get("current_odom", odom);
       if (odom != nullptr && has_engage_pos_) {
-        moved_from_engage = std::hypot(odom->pose.pose.position.x - engage_x_,
-                                       odom->pose.pose.position.y - engage_y_);
+        const double dx = odom->pose.pose.position.x - engage_x_;
+        const double dy = odom->pose.pose.position.y - engage_y_;
+        const auto & q = odom->pose.pose.orientation;
+        const double ego_yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        const double course_yaw =
+          ego_yaw + get_blackboard_double(config().blackboard, "ego_heading_error", 0.0);
+        const double progress = dx * std::cos(course_yaw) + dy * std::sin(course_yaw);
+        min_progress_ = std::min(min_progress_, progress);
+        moved_from_engage = progress - min_progress_;
       }
     }
     const bool moving_out = (ego_speed_signed > release_speed_threshold) && (heading_err < 0.8);
@@ -590,7 +602,7 @@ BT::NodeStatus IsStuck::tick()
         moved_from_engage >= kReleaseProgressM)
     {
       RCLCPP_INFO(rclcpp::get_logger("bt_navigator"),
-                  "✅ 脱出完了（前進%.2fm/s が%.1f秒継続、発動地点から%.2fm）",
+                  "✅ 脱出完了（前進%.2fm/s が%.1f秒継続、最後退地点から%.2fm）",
                   ego_speed_signed, release_elapsed_, moved_from_engage);
       engaged_ = false;
       low_speed_elapsed_ = 0.0;

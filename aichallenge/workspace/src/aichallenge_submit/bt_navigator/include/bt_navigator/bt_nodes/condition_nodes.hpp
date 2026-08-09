@@ -153,6 +153,9 @@ private:
   double engage_x_ = 0.0;          // 脱出を始めた位置
   double engage_y_ = 0.0;
   bool has_engage_pos_ = false;
+  // 発動地点からのコース方向の進捗のうち、このエピソードで最も後退した値[m]。
+  // 解除は「最後退地点からどれだけ戻せたか」で見る（後退では満たせない量にするため）。
+  double min_progress_ = 0.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、
