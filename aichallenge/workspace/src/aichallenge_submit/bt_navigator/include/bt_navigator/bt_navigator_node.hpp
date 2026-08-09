@@ -166,6 +166,11 @@ private:
   // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
   // 詳細は apply_min_cruise_speed の該当コメント。
   double close_quarters_min_mps_ = 1.0;
+  // スタート直後だけ最低速度を別値にする窓[m]と、その窓での下限[m/s]。
+  // 詳細は apply_min_cruise_speed の「グリッドでは下限が接触を作る」コメント。
+  double min_cruise_start_window_m_ = 0.0;
+  double min_cruise_start_mps_ = 0.0;
+  bool min_cruise_start_logged_ = false;
   bool pin_active_ = false;
   bool pin_timing_ = false;          // 条件成立を計時中か
   rclcpp::Time pin_since_;           // 計時の開始時刻
@@ -243,6 +248,9 @@ private:
   // 封鎖と見なさない。窓の間も、実際に接触しうる至近距離では通常どおり止まる。
   double start_distance_m_ = 0.0;   // 動き出してからの累積走行距離
   bool start_window_done_ = false;
+  // レース開始からの累積走行距離。start_distance_m_ は窓が閉じると止まるが、
+  // こちらは止まらない。最低速度の除外窓（min_cruise_start_window_m）に使う。
+  double travelled_m_ = 0.0;
   double last_x_ = 0.0, last_y_ = 0.0;
   bool has_last_xy_ = false;
 

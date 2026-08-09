@@ -486,6 +486,16 @@ void BtNavigatorNode::init_behavior_tree()
   // 車に届いていなかった。詳細は apply_min_cruise_speed のコメント。
   close_quarters_min_mps_ =
     this->declare_parameter<double>("close_quarters_min_mps", 1.0);
+  // 【グリッドでは下限が接触を作る・2026-08-09 実測】詳細は apply_min_cruise_speed。
+  min_cruise_start_window_m_ =
+    this->declare_parameter<double>("min_cruise_start_window_m", 100.0);
+  const double min_cruise_start_kmh =
+    this->declare_parameter<double>("min_cruise_start_kmh", 0.0);
+  min_cruise_start_mps_ = std::max(0.0, min_cruise_start_kmh / 3.6);
+  RCLCPP_WARN(this->get_logger(),
+              "🚦 スタート窓 %.0fm は最低速度 %.1fkm/h (%.2fm/s)（%s）",
+              min_cruise_start_window_m_, min_cruise_start_kmh, min_cruise_start_mps_,
+              min_cruise_start_window_m_ > 0.0 ? "有効" : "無効=常時15km/h");
   pin_since_ = this->now();
   RCLCPP_WARN(this->get_logger(),
               "🧲 挟まれ検知: 半径%.1fm / 自車%.2fm/s 未満が%.1f秒 -> 前進を%.1fm/s に制限 (%s)",
@@ -841,6 +851,12 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     constexpr double kStartWindowM = 60.0;
     const double x = msg->pose.pose.position.x;
     const double y = msg->pose.pose.position.y;
+    if (has_last_xy_) {
+      const double d = std::hypot(x - last_x_, y - last_y_);
+      // 位置飛びは無視。start_distance_m_ と違い、こちらは窓が閉じても積み続ける
+      // （最低速度の除外窓は 60m より長く取りたい。理由は下の設定箇所のコメント）。
+      if (d < 5.0) { travelled_m_ += d; }
+    }
     if (!start_window_done_) {
       if (has_last_xy_) {
         const double d = std::hypot(x - last_x_, y - last_y_);
@@ -2184,7 +2200,35 @@ void BtNavigatorNode::apply_min_cruise_speed(
   blackboard_->get("close_quarters_cap", close_quarters_cap);
   const double capped_floor =
     std::max(close_quarters_min_mps_, std::max(0.0, close_quarters_cap));
-  const double effective_floor = std::min(min_cruise_speed_mps_, capped_floor);
+
+  // 【グリッドでは下限が接触を作る・2026-08-09 実測】
+  // スタート直後は 3台が 4.5m 以内に並んでおり、前の車は 2m 先に居る。そこへ
+  // 「必ず 4.17m/s 出す」を課すと、避ける余地が生まれる前に前車へ届いてしまう。
+  // レース序盤(発進から40秒)のペナルティ巡航(1.388m/s に張り付いた時間)の割合:
+  //     下限なし  race44 0.3% / race47 2.1% / race46 22.2% / race49 22.1% / race51 22.1%
+  //     下限15    race53 49.2% / race54 50.6% / race57 49.3% / race58 48.8%
+  //   下限を入れた4本は 49±1% と揃っており、入れる前の中央値 22.1% の倍。
+  //   同区間で「指令が 4.17m/s ちょうど」の割合は 0.1-0.4% -> 65-75% に変わっている。
+  //   つまり序盤の3分の2は、他のどの層でもなく **この下限が速度を決めていた**。
+  // ⚠️ 一方で下限そのものは正しい（[[race57_58_stop_fix_verified]]: race58 は
+  //   v<0.5 を 7.2% まで下げて過去最良）。効くのは隊列がばらけた後で、グリッドでは
+  //   逆に働く。窓を持たせて序盤だけ別の値にする。
+  // 窓を距離で測るのは、詰まって進めないときに時間だけ過ぎるのを避けるため。
+  // 既存の in_start_window (60m) は t+28.7s で閉じるのに対し、序盤のペナルティは
+  // t+39.7s (走行77m) まで続いていたので、専用に長めの窓を持つ。
+  double start_floor_or_zero = min_cruise_speed_mps_;
+  const bool in_min_cruise_start_window =
+    (min_cruise_start_window_m_ > 0.0) && (travelled_m_ < min_cruise_start_window_m_);
+  if (in_min_cruise_start_window) {
+    start_floor_or_zero = min_cruise_start_mps_;
+  } else if (!min_cruise_start_logged_ && min_cruise_start_window_m_ > 0.0) {
+    min_cruise_start_logged_ = true;
+    RCLCPP_INFO(this->get_logger(),
+                "🚦 スタート窓を抜けた（%.0fm 走行）。最低速度 %.1fkm/h を適用開始",
+                travelled_m_, min_cruise_speed_mps_ * 3.6);
+  }
+
+  const double effective_floor = std::min(start_floor_or_zero, capped_floor);
   const float floor_mps = static_cast<float>(effective_floor);
   int raised = 0;
   for (auto & p : traj.points) {
@@ -2193,11 +2237,11 @@ void BtNavigatorNode::apply_min_cruise_speed(
       ++raised;
     }
   }
-  if (close_quarters_cap < min_cruise_speed_mps_) {
+  if (capped_floor < start_floor_or_zero) {
     RCLCPP_INFO_THROTTLE(
       this->get_logger(), *this->get_clock(), 1000,
       "🤝 横に出切るまで詰めないので下限を %.2f->%.2fm/s に下げた (出所=%s)",
-      min_cruise_speed_mps_, effective_floor, src.empty() ? "(既定)" : src.c_str());
+      start_floor_or_zero, effective_floor, src.empty() ? "(既定)" : src.c_str());
   }
   if (raised > 0) {
     RCLCPP_INFO_THROTTLE(
