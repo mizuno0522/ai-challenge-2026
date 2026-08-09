@@ -544,13 +544,40 @@ BT::NodeStatus IsStuck::tick()
     // (2) の engage_x_/engage_y_ は既に「諦め」判定のために記録してある値をそのまま使う。
     constexpr double kReleaseHoldSec = 0.6;
     constexpr double kReleaseProgressM = 3.0;
+    // 【進捗は「コース方向へ」進んだ量で測る・2026-08-09 race68 の T8 で実測して修正】
+    // 旧: std::hypot(pos - engage_pos) ＝ 発動地点からの **直線距離**。向きが無いので
+    // **後退しただけで条件を満たす**。脱出の後退フェーズは 4.0秒で約5m下がるので、
+    // kReleaseProgressM(3.0m) は後退だけで必ず通過してしまう。結果、車がまだ壁を
+    // 向いたまま「抜けた」と判定して通常走行へ戻し、同じ壁へ突っ込んで刺さり直す。
+    //
+    // 実測(race68 T7出口〜T8、bag基準):
+    //     検知 t=421.0 s=276.41m  ->  ✅脱出完了 t=427.2 s=271.32m
+    //     コース進捗 -5.09m / 直線距離 4.97m
+    //   ＝ **コース上で 5.09m 後ろへ下がった状態を「脱出完了」と宣言していた。**
+    // この区間では脱出->3〜4秒で再スタックを3回連続で繰り返し、s=255-300 の通過に
+    // 34.0/35.5/39.7秒かかった（相手が居ない周回の同区間は 5.2秒）。
+    //
+    // これは action_nodes.cpp:867-872 が前進フェーズの進捗判定について既に直した
+    // 「moved は変位の大きさだけで向きを見ていない」と同じ誤りで、解除条件の側だけ
+    // 直し漏れていた。ego_heading_error は course_yaw - ego_yaw（符号付き・正規化済、
+    // bt_navigator_node.cpp:1436）なので、コース方向は ego_yaw + heading_error。
+    // そこへ変位を射影すれば「コース方向へ正味どれだけ進んだか」になる。
+    // ⚠️ 後退は負に効くので、後退だけでは永久に解除されない（＝そのぶん脱出が続く）。
+    //    退行の形は「脱出モードが抜けきらず speed_cap 10km/h に留まる」。その場合は
+    //    kReleaseProgressM を下げる（3.0 -> 1.5）。直線距離へは戻さないこと。
     double moved_from_engage = 0.0;
     {
       nav_msgs::msg::Odometry::SharedPtr odom;
       config().blackboard->get("current_odom", odom);
       if (odom != nullptr && has_engage_pos_) {
-        moved_from_engage = std::hypot(odom->pose.pose.position.x - engage_x_,
-                                       odom->pose.pose.position.y - engage_y_);
+        const double dx = odom->pose.pose.position.x - engage_x_;
+        const double dy = odom->pose.pose.position.y - engage_y_;
+        const auto & q = odom->pose.pose.orientation;
+        const double ego_yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                          1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+        const double course_yaw =
+          ego_yaw + get_blackboard_double(config().blackboard, "ego_heading_error", 0.0);
+        moved_from_engage = dx * std::cos(course_yaw) + dy * std::sin(course_yaw);
       }
     }
     const bool moving_out = (ego_speed_signed > release_speed_threshold) && (heading_err < 0.8);
@@ -563,7 +590,7 @@ BT::NodeStatus IsStuck::tick()
         moved_from_engage >= kReleaseProgressM)
     {
       RCLCPP_INFO(rclcpp::get_logger("bt_navigator"),
-                  "✅ 脱出完了（前進%.2fm/s が%.1f秒継続、発動地点から%.2fm）",
+                  "✅ 脱出完了（前進%.2fm/s が%.1f秒継続、発動地点からコース方向へ%.2fm）",
                   ego_speed_signed, release_elapsed_, moved_from_engage);
       engaged_ = false;
       low_speed_elapsed_ = 0.0;
