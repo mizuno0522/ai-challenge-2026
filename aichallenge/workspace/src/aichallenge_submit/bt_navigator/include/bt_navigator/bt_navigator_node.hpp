@@ -166,6 +166,10 @@ private:
   // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
   // 詳細は apply_min_cruise_speed の該当コメント。
   double close_quarters_min_mps_ = 1.0;
+  // 近接保護を「BTのどの枝が走ったか」ではなく実測の車間で決めるための2つ。
+  // 詳細は apply_min_cruise_speed() のコメント。0 で従来動作（枝任せ）。
+  double close_quarters_release_gap_m_ = 0.0;   // これ以内なら床を close_quarters まで下げる
+  double emergency_release_gap_m_ = 0.0;        // これ以内なら床を課さない（緊急停止を通す）
   // スタート直後だけ最低速度を別値にする窓[m]と、その窓での下限[m/s]。
   // 詳細は apply_min_cruise_speed の「グリッドでは下限が接触を作る」コメント。
   double min_cruise_start_window_m_ = 0.0;

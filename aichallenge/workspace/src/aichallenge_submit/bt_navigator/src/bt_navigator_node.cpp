@@ -486,6 +486,14 @@ void BtNavigatorNode::init_behavior_tree()
   // 車に届いていなかった。詳細は apply_min_cruise_speed のコメント。
   close_quarters_min_mps_ =
     this->declare_parameter<double>("close_quarters_min_mps", 1.0);
+  // 【近接保護を実測の車間で決める・2026-08-09 race67 で追加】
+  // close_quarters_cap は追い越し枝でしか書かれないので、EmergencyStop/Follow の
+  // tick では床が満額になり、前方2mの車へ 4.17m/s で突っ込んでいた（85件/965件）。
+  // 詳細は apply_min_cruise_speed() のコメント。どちらも 0 で従来動作。
+  close_quarters_release_gap_m_ =
+    this->declare_parameter<double>("close_quarters_release_gap_m", 0.0);
+  emergency_release_gap_m_ =
+    this->declare_parameter<double>("emergency_release_gap_m", 0.0);
   // 【グリッドでは下限が接触を作る・2026-08-09 実測】詳細は apply_min_cruise_speed。
   min_cruise_start_window_m_ =
     this->declare_parameter<double>("min_cruise_start_window_m", 100.0);
@@ -2260,8 +2268,50 @@ void BtNavigatorNode::apply_min_cruise_speed(
   // ここより遅くて動けなくなった場合は、挟まれ検知(apply_vehicle_pin_guard)の担当。
   double close_quarters_cap = std::numeric_limits<double>::max();
   blackboard_->get("close_quarters_cap", close_quarters_cap);
-  const double capped_floor =
+  double capped_floor =
     std::max(close_quarters_min_mps_, std::max(0.0, close_quarters_cap));
+
+  // 【近接保護を「枝」ではなく「実測の車間」で決める・2026-08-09 race67 で追加】
+  // 上の close_quarters_cap は ExecuteOvertakeAction の 🤝 枝でしか書かれず、しかも
+  // 毎tick DBL_MAX にリセットされる。したがって BT が EmergencyStop や Follow に
+  // 落ちた tick は **近接保護が一切無く、床は満額の min_cruise(4.17m/s)** になる。
+  // forbid_emergency_stop=true で停止要求も出さないので、近接での制動権限がゼロだった。
+  //
+  // 実測(race67。4.17周 484.7秒で敗北、車同士の接触 11件 102.0秒＝レースの21%):
+  //     📤 出力: 出所=🛑EmergencyStop v_traj=0.00→4.17m/s blocking_gap=1.98m
+  //     「前方車が3m以内なのに床が持ち上げた」publish が 85件/965件。
+  //     大半が 出所=🛑EmergencyStop・gap 1.93-2.12m で 0.00→4.17。
+  //     🛑 EmergencyStop 101回のうち HARD STOP 39回・v_target=0 が 52回あったが、
+  //     床がそれを全部上書きしていた。
+  //     🚦 の内訳も 15.0km/h が Follow 33 + EmergencyStop 26 に対し、
+  //     10.8km/h(=close_quarters) は Overtake 19 だけ。
+  //
+  // blocking_vehicle_gap は毎tick更新される「自分の進路上に居る車までの距離」。
+  // これで床を決めれば、どの枝が走ったかに依存しない。
+  // ⚠️ 床を全部外すのは不可（[[race57_58_stop_fix_verified]]: 床が無かった race49 は
+  //    v<0.5 が 69.4%）。外すのは「本当に触れる距離」だけにする。
+  //    2.0m の根拠は上の実測(1.93-2.12m で 4.17 を出していた)と、車体が触れる
+  //    中心間距離 1.30m。ここを 0 にすれば緊急停止がそのまま車へ届く。
+  // ⚠️ 横に並んでいる車では発動させない（blocking は横位置で絞った判定なので、
+  //    真横の車は入らない）。楔になった場合は従来どおり pin の担当。
+  // close_quarters_release_gap_m <= 0 で従来動作（枝任せ）に戻る。
+  {
+    double blocking_gap = std::numeric_limits<double>::max();
+    blackboard_->get("blocking_vehicle_gap", blocking_gap);
+    if (close_quarters_release_gap_m_ > 0.0 && blocking_gap >= 0.0) {
+      if (blocking_gap < emergency_release_gap_m_) {
+        static rclcpp::Clock brake_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(this->get_logger(), brake_clock, 1000,
+                             "🛑 前方 %.2fm（<%.2fm）なので最低速度を課さない"
+                             "（緊急停止をそのまま通す）",
+                             blocking_gap, emergency_release_gap_m_);
+        return;
+      }
+      if (blocking_gap < close_quarters_release_gap_m_) {
+        capped_floor = std::min(capped_floor, close_quarters_min_mps_);
+      }
+    }
+  }
 
   // 【グリッドでは下限が接触を作る・2026-08-09 実測】
   // スタート直後は 3台が 4.5m 以内に並んでおり、前の車は 2m 先に居る。そこへ

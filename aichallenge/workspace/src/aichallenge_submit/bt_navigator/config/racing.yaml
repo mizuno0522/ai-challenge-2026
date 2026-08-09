@@ -107,6 +107,36 @@
     #   可能性がある。判定は接触の合計秒（race60 47.4s / race61 27.6s / race63 67.9s）。
     #   増えたら 2.0 -> 1.0 の順に戻す。
     close_quarters_min_mps: 3.0
+    # 【近接保護を「BTの枝」ではなく実測の車間で決める・2026-08-09 race67 で追加】
+    # 上の close_quarters_min_mps は ExecuteOvertakeAction の 🤝 枝が
+    # close_quarters_cap を書いた tick でしか効かない。しかも cap は毎tick
+    # DBL_MAX にリセットされるので、BT が EmergencyStop や Follow に落ちた tick は
+    # **近接保護が一切無く、床は満額の min_cruise(15km/h = 4.17m/s)** になっていた。
+    # forbid_emergency_stop=true で停止要求も出さないため、近接での制動権限がゼロ。
+    #
+    # 実測(race67。4.17周 484.7秒で敗北。車同士の接触 11件 102.0秒＝レースの21%):
+    #     📤 出力: 出所=🛑EmergencyStop v_traj=0.00→4.17m/s blocking_gap=1.98m
+    #     「前方車が3m以内なのに床が持ち上げた」publish が 85件/965件。
+    #     大半が 出所=🛑EmergencyStop・gap 1.93-2.12m で 0.00→4.17。
+    #     🛑 は 101回（HARD STOP 39回・v_target=0 が 52回）出ていたが全部上書きされた。
+    #     🚦 の内訳: 15.0km/h が Follow 33 + EmergencyStop 26 + Overtake 8 に対し、
+    #                10.8km/h(=close_quarters 3.0) は Overtake 19 だけ。
+    #     接触は d2 と 0.01-1.10m・自車 4.0-6.6m/s で、コース全周に散在していた。
+    #
+    # blocking_vehicle_gap（毎tick更新される「自分の進路上に居る車までの距離」）で
+    # 床を決めるので、どの枝が走ったかに依存しない:
+    #     gap >= 6.0m          床 = min_cruise (4.17m/s)   従来どおり
+    #     2.0 <= gap < 6.0m    床 = close_quarters_min_mps (3.0m/s)
+    #     gap < 2.0m           床を課さない（緊急停止がそのまま車へ届く）
+    #
+    # ⚠️ 床を全部外すのは不可。床が無かった race49 は v<0.5 が 69.4% だった。
+    #   外すのは「本当に触れる距離」だけにする。2.0m の根拠は上の実測(1.93-2.12m で
+    #   4.17 を出していた)と、車体が触れる中心間距離 1.30m。
+    # ⚠️ blocking は横位置で絞った判定なので、真横に並んでいる車では発動しない
+    #   （追い越し中に自分で止まらない）。楔になった場合は従来どおり pin_* の担当。
+    # ⚠️ 退行の形は「詰まりが増える」。0.0 にすれば従来動作（枝任せ）へ戻る。
+    close_quarters_release_gap_m: 6.0
+    emergency_release_gap_m: 2.0
     # 【グリッドでは下限が接触を作る・2026-08-09 実測】
     # スタート直後は3台が4.5m以内に並び、前の車は2m先に居る。そこへ「必ず4.17m/s
     # 出す」を課すと、避ける余地が生まれる前に前車へ届く。
