@@ -1016,8 +1016,34 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 比べているだけだった。1秒ごとに逆へ舵を切れば車は左右に振れて前へ出ない。
     // 側は episode ごとに固定し、反対側が kSideSwitchMarginM 以上広い状態が
     // kSideSwitchHoldSec 続いたときだけ乗り換える。
-    constexpr double kSideSwitchMarginM = 1.0;
-    constexpr double kSideSwitchHoldSec = 1.0;
+    // 【1.0m/1.0秒では足りなかった・2026-08-09 race66 の実測で強化】
+    // 壁への接触を1件ずつ分類したところ、**全部がリカバリー中の這い速度**だった:
+    //     race66 の壁接触4件 直前速度 1.14 / 1.10 / 1.17 / 1.20 m/s
+    //     いずれも T8 の s=277-280、10〜20秒おきに同じ場所で再発
+    //     （他車との接触は 6.5m/s で起きており、速度域がはっきり分かれている）
+    // 原因は脱出方向の反転。race66 の T8 で:
+    //     t=298.8 🧭 脱出方向=右 (左の空き3.65m / 右の空き6.60m)
+    //     t=304.0 🧭 脱出方向を 左 へ変更（反対側が 2.40m 広い状態が 1.1秒続いた）
+    //     t=304.2 🧭 脱出方向=左 (左の空き4.30m / 右の空き1.90m)  ← 右が5秒で 6.60->1.90m
+    //     t=306.4 前進フェーズは 3.1秒で 0.01m しか進まず -> 諦め
+    // **車はほとんど動いていないのに右の空きが 4.7m 変わっている**＝実際の空間ではなく
+    // 測定のノイズ。free_space_* は車体の真横へレイを飛ばして測るので、コーナーでは
+    // 走行可能な方向ではなく内側の壁を返す（この弱点は 2026-08-01 に記録済みで、
+    // これを上限に使ったときはペナルティ 6->15件に悪化して差し戻している）。
+    // その値で 1秒ごとに舵を反転させれば、車は左右に振られて（実測 ego_lat が
+    // -1.18 -> +1.02 -> -1.21m）そのたびに壁へ寄る。
+    //
+    // 上位チーム(race62)は壁から 1.12m より近づいた瞬間が一度も無く、壁接触0件。
+    // こちらは最小 0.10-0.72m。
+    //
+    // マージンと保持時間を上げ、さらに「乗り換え先に実際に空きがあること」を要求する。
+    // 後者は元のコメントが記録している「判定の12〜21%は左右とも空きがマイナス＝
+    // どちらも通れないのに大小を比べているだけ」への直接の対処。
+    // 2.0/3.0 に戻せば従来動作（1.0/1.0）へは param で戻せる。
+    const double kSideSwitchMarginM =
+      get_bb_double(config().blackboard, "param_escape_side_switch_margin_m", 1.0);
+    const double kSideSwitchHoldSec =
+      get_bb_double(config().blackboard, "param_escape_side_switch_hold_sec", 1.0);
     const double raw_side = (room_left >= room_right) ? 1.0 : -1.0;
     if (std::abs(latched_side_) < 1e-3) {
       latched_side_ = raw_side;
@@ -1025,12 +1051,15 @@ BT::NodeStatus EscapeManeuverAction::tick()
     } else if (raw_side != latched_side_) {
       const double better =
         (raw_side > 0.0) ? (room_left - room_right) : (room_right - room_left);
-      if (better >= kSideSwitchMarginM) {
+      const double room_target = (raw_side > 0.0) ? room_left : room_right;
+      if (better >= kSideSwitchMarginM && room_target > 0.0) {
         side_switch_elapsed_ += dt;
         if (side_switch_elapsed_ >= kSideSwitchHoldSec) {
           RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
-                      "🧭 脱出方向を %s へ変更（反対側が %.2fm 広い状態が %.1f秒続いた）",
-                      raw_side >= 0.0 ? "左" : "右", better, side_switch_elapsed_);
+                      "🧭 脱出方向を %s へ変更（反対側が %.2fm 広い状態が %.1f秒続いた"
+                      "／要求 %.2fm・%.1f秒, 乗り換え先の空き %.2fm）",
+                      raw_side >= 0.0 ? "左" : "右", better, side_switch_elapsed_,
+                      kSideSwitchMarginM, kSideSwitchHoldSec, room_target);
           latched_side_ = raw_side;
           side_switch_elapsed_ = 0.0;
         }

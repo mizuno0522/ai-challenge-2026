@@ -644,6 +644,14 @@ void BtNavigatorNode::init_behavior_tree()
   // 詳細は condition_nodes.cpp の IsStuck::tick() のコメント。
   blackboard_->set("param_escape_suppress_release_sec",
                    this->declare_parameter<double>("escape_suppress_release_sec", 0.5));
+  // 【脱出方向の反転を止める・2026-08-09 race66 の壁接触の分類で追加】
+  // 壁への接触は全部リカバリー中の這い速度(1.10-1.20m/s)で起きており、原因は
+  // free_space_* のノイズで脱出方向が反転して車が左右に振られること。
+  // 詳細は action_nodes.cpp の kSideSwitchMarginM のコメント。1.0/1.0 で従来動作。
+  blackboard_->set("param_escape_side_switch_margin_m",
+                   this->declare_parameter<double>("escape_side_switch_margin_m", 1.0));
+  blackboard_->set("param_escape_side_switch_hold_sec",
+                   this->declare_parameter<double>("escape_side_switch_hold_sec", 1.0));
   // 【低速でコーナーの外側へ寄せる・2026-08-06 実測で追加】
   // 壁0.9m未満のサンプル1008件のうち1007件が v<2m/s、高速では0件。地点は
   // T2右(s=63-89) が747件で、s=74〜78 に集中し、自車は参照線の右へ1.31m（内側）。
