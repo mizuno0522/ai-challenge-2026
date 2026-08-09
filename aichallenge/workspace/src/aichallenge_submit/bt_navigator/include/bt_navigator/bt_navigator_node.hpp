@@ -97,6 +97,8 @@ private:
   rclcpp::Subscription<std_msgs::msg::Float32MultiArray>::SharedPtr sub_free_space_;
   double free_space_left_ = -1.0;
   double free_space_right_ = -1.0;
+  // 8方向レイの最小値。脱出の後退を壁の手前で止めるためだけに使う。
+  double free_space_min_ = -1.0;
   rclcpp::Time free_space_stamp_{0, 0, RCL_ROS_TIME};
 
   rclcpp::Publisher<autoware_auto_planning_msgs::msg::Trajectory>::SharedPtr pub_mpc_trajectory_;

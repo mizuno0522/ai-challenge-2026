@@ -827,7 +827,32 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // （[[reverse-time-floor-20260730]]）、速度を上げても脱出は速くならない。
     // 距離だけが利く。同じ 2.1m を何度繰り返しても同じ場所へ戻るので、
     // 回数に応じて下がる距離を伸ばす。上限 kMaxReverseSec は後方の安全のため。
-    if (phase_elapsed_ >= reverse_sec_eff) {
+    // 【壁に触れる前に後退をやめる・2026-08-09 race68 の壁接触で追加】
+    // 壁への接触は 7件中6件が直前速度 1.11-1.21m/s ＝ リカバリーの這いで起きており、
+    // 壁余裕の最小は 0.00m、1.0m 未満の滞在は 34.2秒（うち 27.8秒が v<1.5）と
+    // いずれも過去最悪だった。実測(T1、ego_lat=-1.80m):
+    //     t=145.8 後退開始 -> t=147.4 壁余裕 0.00m で接触
+    //     t=149.7 🧭 脱出方向=右 (左の空き5.40m / 右の空き6.70m)
+    //   **壁に触れているのに 5-6m 空いていると自己申告していた。**
+    // 原因は bt_navigator が /localization/free_space の 8本のうち左(2)と右(6)しか
+    // 読んでいなかったこと。「真横は空いているが斜め前後が壁」が見えない。
+    // 8本の最小＝どの向きであれ一番近い障害物までの距離。これを下回ったら後退を
+    // 打ち切って前進フェーズへ渡す（脱出そのものは止めない）。
+    // ⚠️ 側の選択(2026-08-01 に真横のレイを上限に使って悪化)とは量も用途も別。
+    //    ここは「これ以上下がるな」だけに使う。
+    // ⚠️ free_space が届いていない間は -1 が入るので発動しない（従来動作）。
+    // escape_wall_abort_clearance_m <= 0 で無効。
+    const double wall_abort =
+      get_bb_double(config().blackboard, "param_escape_wall_abort_clearance_m", 0.0);
+    const double fs_min = get_bb_double(config().blackboard, "free_space_min", -1.0);
+    const bool wall_too_close =
+      (wall_abort > 0.0) && (fs_min >= 0.0) && (fs_min < wall_abort);
+    if (wall_too_close) {
+      RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                  "🧱 後退をやめる: 最寄りの障害物が %.2fm（<%.2fm）。前進へ切り替える",
+                  fs_min, wall_abort);
+    }
+    if (phase_elapsed_ >= reverse_sec_eff || wall_too_close) {
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;

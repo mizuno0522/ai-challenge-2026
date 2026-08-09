@@ -329,6 +329,18 @@ void BtNavigatorNode::init_ros_interfaces()
       if (msg->data.size() < 8) { return; }
       free_space_left_ = msg->data[2];
       free_space_right_ = msg->data[6];
+      // 【8本の最小値も取る・2026-08-09 race68 の壁接触で追加】
+      // ここは長らく左(2)と右(6)の2本しか読んでおらず、残り6本を捨てていた。
+      // そのため「真横は空いているが斜め前が壁」という状態が見えない。実測(race68):
+      //     t=145.8 T1 で ego_lat=-1.80m からスタック脱出の後退を開始
+      //     t=147.4 壁余裕 0.00m で接触（速度 1.15m/s）
+      //     t=149.7 🧭 脱出方向=右 (左の空き5.40m / 右の空き6.70m)
+      //   **壁に触れているのに 5-6m 空いていると自己申告していた。**
+      // 8方向の最小は「どの向きであれ一番近い障害物までの距離」なので、
+      // 車体が壁へ寄っていればどれかのレイが小さくなる。脱出の後退を止める
+      // 判断だけに使う（オフセットの上限には使わない。2026-08-01 に真横のレイを
+      // 上限へ使ってペナルティ 6->15件に悪化させた前科があるが、あれは量も用途も別）。
+      free_space_min_ = *std::min_element(msg->data.begin(), msg->data.begin() + 8);
       free_space_stamp_ = this->now();
     });
 
@@ -656,6 +668,11 @@ void BtNavigatorNode::init_behavior_tree()
   // 壁への接触は全部リカバリー中の這い速度(1.10-1.20m/s)で起きており、原因は
   // free_space_* のノイズで脱出方向が反転して車が左右に振られること。
   // 詳細は action_nodes.cpp の kSideSwitchMarginM のコメント。1.0/1.0 で従来動作。
+  // 【壁に触れる前に後退をやめる・2026-08-09 race68 の壁接触で追加】
+  // /localization/free_space の 8本の最小値がこれを下回ったら後退フェーズを打ち切る。
+  // 詳細は action_nodes.cpp の「壁に触れる前に後退をやめる」コメント。0 で無効。
+  blackboard_->set("param_escape_wall_abort_clearance_m",
+                   this->declare_parameter<double>("escape_wall_abort_clearance_m", 0.0));
   blackboard_->set("param_escape_side_switch_margin_m",
                    this->declare_parameter<double>("escape_side_switch_margin_m", 1.0));
   blackboard_->set("param_escape_side_switch_hold_sec",
@@ -2538,6 +2555,7 @@ void BtNavigatorNode::on_timer()
     const bool fs_ok = (free_space_stamp_.nanoseconds() > 0) && (fs_age < 0.5);
     blackboard_->set("free_space_left", fs_ok ? free_space_left_ : -1.0);
     blackboard_->set("free_space_right", fs_ok ? free_space_right_ : -1.0);
+    blackboard_->set("free_space_min", fs_ok ? free_space_min_ : -1.0);
   }
 
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）
