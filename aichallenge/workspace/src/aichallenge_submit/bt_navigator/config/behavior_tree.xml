@@ -142,7 +142,13 @@
            相手の速度を食い潰し、相手が走り去っている最中でも指令が 0 になっていた
            （race34 実測で7回。最悪 gap=6.05m 自車4.39m/s 相手2.15m/s -> 0.00m/s）。
            相手より遅ければ車間は必ず開くので、そこから先へ落とす必要はない。 -->
-      <FollowVehicleAction target_gap="{param_follow_target_gap}" min_gap="4.0" gap_gain="{param_follow_gap_gain}" open_rate="{param_follow_open_rate}" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
+      <!-- 【hold_gap は「車間を開けにいかない距離」・2026-08-09 追加】
+           open_rate は下限でしかないので、target_gap(15m)を割った瞬間から常に相手より
+           遅い指令が出ていた。実測(race58, 車間の帯ごと): 10-15m で指令1.96/相手2.84・
+           下回り90%、6-10m で指令0.98/相手2.20・下回り94%。追い越し中の速度上限は
+           着手速度の約2.6倍に固定される(v_safe)ので、ここで捨てた速度がそのまま
+           追い越しの上限になる（race57 は着手1.88m/s -> 77%が下限3.75m/sに張り付き）。 -->
+      <FollowVehicleAction target_gap="{param_follow_target_gap}" min_gap="4.0" gap_gain="{param_follow_gap_gain}" open_rate="{param_follow_open_rate}" hold_gap="{param_follow_hold_gap}" max_follow_speed="45.0" offset_rate="{param_offset_rate}" maneuver_length="{param_maneuver_length}"/>
     </Sequence>
   </BehaviorTree>
 
@@ -232,6 +238,7 @@
       <input_port name="min_gap" type="double" default="3.0">これ以下まで詰まったら速度指令を0にする(m)</input_port>
       <input_port name="gap_gain" type="double" default="0.6">車間誤差[m]→速度補正[m/s]のゲイン[1/s]</input_port>
       <input_port name="open_rate" type="double" default="1.5">車間を開けるとき相手より遅くしてよい速度差の上限[m/s]。0以下で無効</input_port>
+      <input_port name="hold_gap" type="double" default="6.0">この車間(m)より外では相手の速度を下限にする＝車間を開けにいかない。0以下で無効</input_port>
       <input_port name="max_follow_speed" type="double" default="45.0">追従中の速度上限(km/h)</input_port>
       <input_port name="offset_rate" type="double" default="1.0">横オフセットを0へ戻す速度(m/s)</input_port>
       <input_port name="maneuver_length" type="double" default="25.0">復帰時の縦方向ブレンド長(m)</input_port>

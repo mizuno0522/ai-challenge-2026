@@ -679,6 +679,13 @@ void BtNavigatorNode::init_behavior_tree()
   // FollowVehicleAction::tick() のコメント。
   blackboard_->set("param_follow_open_rate",
                    this->declare_parameter<double>("follow_open_rate", 1.5));
+  // 【車間が安全なうちは相手より遅く走らない・2026-08-09 race57/58 の実測で追加】
+  // open_rate は「どこまで遅くしてよいか」の下限にすぎず、target_gap を割った瞬間から
+  // 常に相手より遅い指令が出ていた（race58 実測: 車間 10-15m で下回り90%、6-10m で94%)。
+  // 追い越し中の速度上限 v_safe は着手時の速度の約2.6倍に固定されるので、接近で
+  // 捨てた速度がそのまま追い越しの上限になる。詳細は FollowVehicleAction::tick()。
+  blackboard_->set("param_follow_hold_gap",
+                   this->declare_parameter<double>("follow_hold_gap", 6.0));
   // 【緊急停止も相手の速度を下回らない・2026-08-07】同じ性質の欠陥が SafetyLayer にも
   // あった。詳細は EmergencyStopAction::tick() のコメント。0 で従来動作（必ず0まで落とす）。
   blackboard_->set("param_emergency_open_rate",

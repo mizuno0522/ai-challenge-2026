@@ -1286,6 +1286,7 @@ BT::NodeStatus FollowVehicleAction::tick()
   double gap_gain = 0.6;
   double max_follow_speed_kmh = 45.0;
   double open_rate = 1.5;
+  double follow_hold_gap = kNoCloseGapM;
   double offset_rate = 1.0;
   double maneuver_length = 25.0;
   getInput("target_gap", target_gap);
@@ -1294,6 +1295,7 @@ BT::NodeStatus FollowVehicleAction::tick()
   getInput("gap_gain", gap_gain);
   getInput("max_follow_speed", max_follow_speed_kmh);
   getInput("open_rate", open_rate);
+  getInput("hold_gap", follow_hold_gap);
   getInput("offset_rate", offset_rate);
   getInput("maneuver_length", maneuver_length);
 
@@ -1370,6 +1372,37 @@ BT::NodeStatus FollowVehicleAction::tick()
   // 本当に触れる距離まで詰まったときの挙動は変えていない。
   if (open_rate > 0.0) {
     v_cmd = std::max(v_cmd, std::max(0.0, rival_speed - open_rate));
+  }
+
+  // 【車間が安全なうちは相手より遅く走らない・2026-08-09 race57/58 の実測で追加】
+  // 上の open_rate は「どこまで遅くしてよいか」の下限でしかなく、target_gap(15m)を
+  // 割った瞬間から *常に* 相手より遅い指令が出る。実測(race58, throttle 1s のログを
+  // 車間の帯ごとに集計。指令が相手の速度を下回ったサンプルの割合):
+  //     車間 20-30m  指令6.08 / 相手3.28   下回り  0%
+  //     車間 15-20m  指令3.63 / 相手3.17   下回り  0%
+  //     車間 10-15m  指令1.96 / 相手2.84   下回り 90%
+  //     車間  6-10m  指令0.98 / 相手2.20   下回り 94%
+  //     車間  0- 6m  指令0.46 / 相手1.59   下回り 86%
+  // つまり **15m まで詰めたら、そこから先は必ず後ろへ下がる**。しかもこの帯の
+  // 指令は open_rate の下限(相手-1.5)に張り付いており、比例項はもっと下を要求して
+  // いる。結果として追い越しへ移る瞬間の自車速度が 1〜2m/s まで落ちる。
+  //
+  // これが効く理由は追い越し側の速度上限が着手速度で決まるため:
+  //     v_safe = sqrt(max_lateral_accel/kappa_max),  kappa_max = offset_d*pi^2/(2*l_eff^2)
+  //     l_eff  = clamp(3.5*v_commit, 5.0, 30.0)   => v_safe = clamp(2.63*v_commit, 3.75, 22.5)
+  // 実測でも race57 は着手速度 平均1.88m/s -> v_safe 平均4.49m/s で、追い越し中の
+  // 77% が下限 3.75m/s に張り付いていた（race58 は着手4.06 -> v_safe 12.98）。
+  // **接近で速度を捨てること自体が、その後の追い越しの上限を固定している。**
+  //
+  // 車間が「詰めてはいけない距離」(kNoCloseGapM=6.0m、🤝 の判定と同じ値)より
+  // 外に居るあいだは、相手と同じ速度を下限にする。
+  // ⚠️ 相手と同速なら車間は縮まない（開きも閉じもしない）ので、この下限だけでは
+  //    追突の向きに一切働かない。open_rate と同じ性質の安全側の変更である。
+  // ⚠️ hold_gap の内側では従来どおり open_rate まで落ちる。min_gap_eff の内側での
+  //    完全停止も下の行でこの下限より優先される。
+  // 0.0 で従来動作に戻る。
+  if (follow_hold_gap > 0.0 && gap > std::max(min_gap_eff, follow_hold_gap)) {
+    v_cmd = std::max(v_cmd, rival_speed);
   }
 
   if (gap < min_gap_eff) {
@@ -2210,7 +2243,7 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
                        "gap=%.2fm, closing=%.2fm/s)",
                        applied, target_offset, ego_lateral_from_base, front_vehicle_lateral_dbg,
                        true_rival_clearance, v_safe,
-                       ego_speed_now, speed_cap_mps, arc_length_from_anchor, maneuver_length,
+                       ego_speed_now, speed_cap_mps, arc_length_from_anchor, maneuver_length_eff,
                        dbg_gap, dbg_closing);
   return BT::NodeStatus::SUCCESS;
 }
