@@ -157,6 +157,18 @@ private:
   double min_cruise_speed_mps_ = 0.0;
   // true なら停止要求(/control/mpc/stop_request 相当)を一度も出さない。後退中も含む。
   bool forbid_emergency_stop_ = false;
+  // 【他車に挟まれて動けない状態(pin)の検知・2026-08-09】詳細は update_front_vehicle の
+  // 「実距離で挟まれを見る」コメントと apply_vehicle_pin_guard を参照。0 で無効。
+  double pin_radius_m_ = 0.0;
+  double pin_ego_speed_mps_ = 0.3;
+  double pin_duration_sec_ = 2.0;
+  double pin_creep_speed_mps_ = 1.0;
+  // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
+  // 詳細は apply_min_cruise_speed の該当コメント。
+  double close_quarters_min_mps_ = 1.0;
+  bool pin_active_ = false;
+  bool pin_timing_ = false;          // 条件成立を計時中か
+  rclcpp::Time pin_since_;           // 計時の開始時刻
   // 低速のまま前走車を抜けずにいる開始時刻[s]。0 は「張り付いていない」。
   // 続くほど要求分離を緩める（update_overtake_viability 参照）。
   double slack_since_s_ = 0.0;
@@ -279,6 +291,9 @@ private:
   // 【止まらない・2026-08-08】軌道の速度に下限 min_cruise_speed_kmh を入れる。
   // リカバリー中（スタック脱出・後退）は除く。詳細は .cpp 側のコメント。
   void apply_min_cruise_speed(autoware_auto_planning_msgs::msg::Trajectory & traj);
+  // 他車に挟まれて動けないあいだ、前進指令をクリープまで落とす。
+  // apply_min_cruise_speed の後に呼ぶこと（下限より後でないと意味がない）。
+  void apply_vehicle_pin_guard(autoware_auto_planning_msgs::msg::Trajectory & traj);
   double collision_guard_gain_ = 0.0;      // 0 で無効
   // MPC のスラックの重みを決めて配る（相手の読めなさ ÷ この先のコース幅）。
   void publish_slack_weight(double ego_s, double closing);

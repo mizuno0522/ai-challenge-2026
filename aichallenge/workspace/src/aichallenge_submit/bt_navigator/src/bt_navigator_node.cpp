@@ -462,6 +462,36 @@ void BtNavigatorNode::init_behavior_tree()
               min_cruise_speed_kmh, min_cruise_speed_mps_,
               forbid_emergency_stop_ ? "禁止" : "許可");
 
+  // 【他車に挟まれて動けない(pin)の検知・2026-08-09 race57 で追加】
+  // race57 は T8 (s=279m) で相手2台が停止したまま居座り、自車がその間に挟まった。
+  // 実測(rosbag2_autoware(57).mcap, 停止した186.8秒間):
+  //     d3 との距離 1.81〜5.23m（99%が3m以内）／ d2 との距離 最短1.23m（82%が3m以内）
+  //     control_cmd は speed 1.50〜9.17m/s・accel +1.37m/s² を **全区間** 出し続け
+  //     車は正味 1.37m しか動かなかった
+  // それでも bt_navigator は 187秒ずっと blocking_gap=-1.00m（前方車なし）だった。
+  // 原因は update_front_vehicle の前方車判定が弧長/自車前方成分の帯だけを見ており、
+  // 真横〜斜めに居る車が1台も入らないこと。**目の前1.2mに2台居るのに「前は空いて
+  // いる」と判定してフルスロットルで押し続けた3分間**が Lap2 の292秒を作った。
+  // 追い越し対象の選定（front_vehicle_*）は従来どおり前方だけを見る。ここで足すのは
+  // 「実距離で近い車が居て、自車がまったく動けていない」という別の観測。
+  pin_radius_m_ = this->declare_parameter<double>("pin_radius_m", 3.0);
+  pin_ego_speed_mps_ = this->declare_parameter<double>("pin_ego_speed_mps", 0.3);
+  pin_duration_sec_ = this->declare_parameter<double>("pin_duration_sec", 2.0);
+  // 挟まれているあいだの前進上限。0 にはしない（[[stopping_costs_15_seconds]]:
+  // 完全に止めると復帰に10秒以上かかる）。押し続けても動かないことは実測済みなので、
+  // 「押す力を捨てる」のではなく「壁と相手を削りながら全開で押す」のをやめるだけ。
+  pin_creep_speed_mps_ = this->declare_parameter<double>("pin_creep_speed_mps", 1.0);
+  // 【横に出切るまで詰めない・2026-08-09 race57 で有効化】
+  // ExecuteOvertakeAction の speed_cap は最終段の最低速度に上書きされて一度も
+  // 車に届いていなかった。詳細は apply_min_cruise_speed のコメント。
+  close_quarters_min_mps_ =
+    this->declare_parameter<double>("close_quarters_min_mps", 1.0);
+  pin_since_ = this->now();
+  RCLCPP_WARN(this->get_logger(),
+              "🧲 挟まれ検知: 半径%.1fm / 自車%.2fm/s 未満が%.1f秒 -> 前進を%.1fm/s に制限 (%s)",
+              pin_radius_m_, pin_ego_speed_mps_, pin_duration_sec_, pin_creep_speed_mps_,
+              pin_radius_m_ > 0.0 ? "有効" : "無効");
+
   const double corridor_margin = this->declare_parameter<double>("corridor_margin", 0.8);
   // 【壁越しの他車を拾わない】他車はベース軌道への最近傍投影だけで判定しており、
   // 間に壁があるかは見ていない。占有格子の実測コリドー半幅は中央値2.50m/p5 1.99mなので、
@@ -689,6 +719,13 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("blocking_vehicle_closing_speed", 0.0);
   // 前方封鎖（密集した複数台）検知フラグ。詳細は update_front_vehicle / IsPathBlocked 参照
   blackboard_->set("path_blocked", false);
+  // 他車に挟まれて動けない（詳細は update_front_vehicle の「実距離で挟まれを見る」）
+  blackboard_->set("vehicle_pin_active", false);
+  blackboard_->set("vehicle_pin_dist", -1.0);
+  blackboard_->set("vehicle_pin_lateral_rel", 0.0);
+  // 横に出切るまで詰めないための速度上限。ExecuteOvertakeAction が立てる。
+  // 詳細は apply_min_cruise_speed の「下限が上限を上書きしていた」コメント。
+  blackboard_->set("close_quarters_cap", std::numeric_limits<double>::max());
   // スタート窓（詳細はヘッダの start_distance_m_ のコメント）。odometry が来る前でも
   // 参照されうるので、ここで true にしておく。
   blackboard_->set("in_start_window", true);
@@ -986,6 +1023,17 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double best_blocking_gap = std::numeric_limits<double>::max();
   double best_blocking_closing = 0.0;
 
+  // 【実距離で挟まれを見る・2026-08-09】下の front/blocking の集計は、どちらも
+  // 「前方(long_rel > kFrontMinLongM もしくは s_rel > 0)」で足切りしてから始まる。
+  // その足切りは正しい（真横の車を gap=0m の前走車として流すと完全停止する）が、
+  // **どの集計にも入らない車ができる**という副作用がある。race57 ではそれが
+  // 3分間の全開空回りになった。ここは足切りの前で、全車について自車中心からの
+  // 実距離だけを取る。用途は「動けているか」の判定のみで、追い越しにも追従にも
+  // 使わない（横に並んだ車で減速させると 2026-08-08 の完全停止が再発する）。
+  double nearest_rival_dist = std::numeric_limits<double>::max();
+  double nearest_rival_long = 0.0;
+  double nearest_rival_lat = 0.0;
+
   // 前方封鎖（密集した複数台）検知用：前方にいる全車のsを集めておき、ループの後で
   // 隣接間隔を調べる。IsPathBlocked / path_blocked の詳細はヘッダーのコメント参照。
   std::vector<double> forward_s_list;
@@ -1007,6 +1055,17 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     const double vy_pos = v.position.y;
     if (ego_vehicle_id_.empty() && std::hypot(vx_pos - ego_x, vy_pos - ego_y) < 0.5) {
       continue;  // 距離ベースの自己除外フォールバック
+    }
+
+    // 挟まれ検知用の実距離。**この下のどの continue よりも前で取る**こと。
+    // 前方/後方/横のどれであっても、動けないときは等しく障害物である。
+    {
+      const double d_real = std::hypot(vx_pos - ego_x, vy_pos - ego_y);
+      if (d_real < nearest_rival_dist) {
+        nearest_rival_dist = d_real;
+        nearest_rival_long = ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
+        nearest_rival_lat = -ego_sin * (vx_pos - ego_x) + ego_cos * (vy_pos - ego_y);
+      }
     }
 
     const size_t vidx = nearest_index(vx_pos, vy_pos);
@@ -1175,6 +1234,44 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       forward_s_list.push_back(gap);
     }
   }
+
+  // 【挟まれ(pin)の判定・2026-08-09】「実距離で近い車が居る」だけでは足りない。
+  // 追い越しの最中は必ず 1-2m まで近づくので、それだけで発動させると横に出る動作を
+  // 自分で殺す（2026-08-08 に横の車で減速して1周もできなかったのと同じ形）。
+  // **自車がまったく動けていないこと**を必須条件にし、動き出した瞬間に解除する。
+  // 実測の分離: race57 の挟まれは 186.8秒間ずっと 0.00-0.03m/s、一方 race58 の
+  // 追い越し中の最低速度は 0.5m/s を下回らなかった。
+  if (pin_radius_m_ > 0.0) {
+    const bool cond =
+      (nearest_rival_dist <= pin_radius_m_) &&
+      (std::abs(ego_speed) < pin_ego_speed_mps_);
+    if (!cond) {
+      if (pin_active_) {
+        RCLCPP_WARN(this->get_logger(),
+                    "🧲 挟まれ解除（最寄りの車 %.2fm, 自車 %.2fm/s）",
+                    nearest_rival_dist, ego_speed);
+      }
+      pin_active_ = false;
+      pin_timing_ = false;
+    } else {
+      if (!pin_timing_) {
+        pin_timing_ = true;
+        pin_since_ = now;
+      } else if (!pin_active_ &&
+                 (now - pin_since_).seconds() >= pin_duration_sec_) {
+        pin_active_ = true;
+        RCLCPP_WARN(this->get_logger(),
+                    "🧲 他車に挟まれて動けない: 最寄り %.2fm (前後%+.2fm 左右%+.2fm), "
+                    "自車 %.2fm/s が %.1f秒。前進を %.1fm/s に制限する",
+                    nearest_rival_dist, nearest_rival_long, nearest_rival_lat,
+                    ego_speed, pin_duration_sec_, pin_creep_speed_mps_);
+      }
+    }
+  }
+  blackboard_->set("vehicle_pin_active", pin_active_);
+  blackboard_->set("vehicle_pin_dist",
+                   (nearest_rival_dist > 900.0) ? -1.0 : nearest_rival_dist);
+  blackboard_->set("vehicle_pin_lateral_rel", nearest_rival_lat);
 
   // 【グリッド位置の確定・2026-08-04】まだ発進していない（ego_speed < 1.0）うちに、
   // 前方の台数からグリッド位置を1回だけ決める。走り出したあとの順位変動でここが
@@ -2062,7 +2159,33 @@ void BtNavigatorNode::apply_min_cruise_speed(
     stuck_active || reverse_request || (src.find("Escape") != std::string::npos);
   if (in_recovery) { return; }
 
-  const float floor_mps = static_cast<float>(min_cruise_speed_mps_);
+  // 【下限が上限を上書きしていた・2026-08-09 race57 で判明】
+  // ExecuteOvertakeAction は「横に出切るまで詰めない」として out.points に
+  // speed_cap（相手の速度）をかけるが、その直後にこの関数が全点を 4.17m/s まで
+  // 引き上げるので、**cap は一度も車に届かない**。
+  // 実測(autoware(57).log, t=1786193945、T8 進入):
+  //     🤝 横に出切るまで詰めない: true_clearance=0.86m (必要1.45m),
+  //        gap=5.10m < 限界6.00m (closing=4.93m/s) -> speed_cap=1.44m/s
+  //     📤 出力: 出所=🔄Overtake v_traj=6.94→6.94m/s   ← cap が消えている
+  //   その1秒後に gap 5.07→3.01→1.06→0.00m、縦加速度 12.7m/s² のスパイク（接触）。
+  // 横幅が足りないまま縦だけ詰めた結果で、下限の趣旨（止まらない）とは無関係。
+  // 上位2チームとの差もここに出ている（相手までの距離帯ごとの自車平均速度）:
+  //     6-10m   うち 2.16m/s(横0.85m) / race56 2.40m/s(横1.82m)
+  //   相手は 6-10m の時点で既に横へ 1.8m 出ており、こちらは 0.85m しか出ていない。
+  //   「先に横へ出て、それから詰める」を成立させるには cap が効く必要がある。
+  // 下限は cap を超えない範囲でだけ働かせる（cap が無いときは従来どおり）。
+  // ⚠️ cap は「相手の速度」なので、相手が止まっていれば 0 になる。そのまま下限に
+  // すると **止まっている相手の後ろで自分も止まる**＝[[rival_stopped_is_unhandled]]
+  // と race49 の 69%停止が再発する。実測(race57 の T8)では cap の平均 0.97m/s・
+  // 15件中10件が 1.16m/s 未満で、まさにその状況だった。
+  // 下げてよいのは「全開で詰めるのをやめる」ところまでで、這う速度は必ず残す。
+  // ここより遅くて動けなくなった場合は、挟まれ検知(apply_vehicle_pin_guard)の担当。
+  double close_quarters_cap = std::numeric_limits<double>::max();
+  blackboard_->get("close_quarters_cap", close_quarters_cap);
+  const double capped_floor =
+    std::max(close_quarters_min_mps_, std::max(0.0, close_quarters_cap));
+  const double effective_floor = std::min(min_cruise_speed_mps_, capped_floor);
+  const float floor_mps = static_cast<float>(effective_floor);
   int raised = 0;
   for (auto & p : traj.points) {
     if (p.longitudinal_velocity_mps < floor_mps) {
@@ -2070,11 +2193,61 @@ void BtNavigatorNode::apply_min_cruise_speed(
       ++raised;
     }
   }
+  if (close_quarters_cap < min_cruise_speed_mps_) {
+    RCLCPP_INFO_THROTTLE(
+      this->get_logger(), *this->get_clock(), 1000,
+      "🤝 横に出切るまで詰めないので下限を %.2f->%.2fm/s に下げた (出所=%s)",
+      min_cruise_speed_mps_, effective_floor, src.empty() ? "(既定)" : src.c_str());
+  }
   if (raised > 0) {
     RCLCPP_INFO_THROTTLE(
       this->get_logger(), *this->get_clock(), 2000,
       "🚦 最低速度 %.1fkm/h を適用: %d/%zu 点を引き上げ (出所=%s)",
-      min_cruise_speed_mps_ * 3.6, raised, traj.points.size(),
+      effective_floor * 3.6, raised, traj.points.size(),
+      src.empty() ? "(既定)" : src.c_str());
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 他車に挟まれて動けないあいだ、前進指令をクリープまで落とす。
+//
+// 【なぜ・2026-08-09 race57】T8 で相手2台に挟まれた 186.8 秒のあいだ、
+// control_cmd は speed 1.50〜9.17m/s・accel +1.37m/s²（フルスロットル）を出し続け、
+// 車は正味 1.37m しか動かなかった。前へ押す力は一切役に立っておらず、
+// 払っていたのは接触ペナルティと姿勢の悪化だけだった。
+//
+// リカバリー中は適用しない（脱出は自分で 10km/h の上限を持っている）。
+// 「押しても動かない」ことは実測済みなので、これで失う速度は無い。
+// -----------------------------------------------------------------------------
+void BtNavigatorNode::apply_vehicle_pin_guard(
+  autoware_auto_planning_msgs::msg::Trajectory & traj)
+{
+  if (!pin_active_ || pin_radius_m_ <= 0.0 || traj.points.empty()) { return; }
+
+  bool stuck_active = false, reverse_request = false;
+  blackboard_->get("stuck_active", stuck_active);
+  blackboard_->get("reverse_request", reverse_request);
+  std::string src;
+  blackboard_->get("traj_source", src);
+  if (stuck_active || reverse_request || src.find("Escape") != std::string::npos) {
+    return;
+  }
+
+  const float cap = static_cast<float>(std::max(0.0, pin_creep_speed_mps_));
+  int capped = 0;
+  for (auto & p : traj.points) {
+    if (p.longitudinal_velocity_mps > cap) {
+      p.longitudinal_velocity_mps = cap;
+      ++capped;
+    }
+  }
+  if (capped > 0) {
+    double d = -1.0;
+    blackboard_->get("vehicle_pin_dist", d);
+    RCLCPP_WARN_THROTTLE(
+      this->get_logger(), *this->get_clock(), 2000,
+      "🧲 挟まれているので前進を %.1fm/s に制限: %d/%zu 点 (最寄り %.2fm, 出所=%s)",
+      pin_creep_speed_mps_, capped, traj.points.size(), d,
       src.empty() ? "(既定)" : src.c_str());
   }
 }
@@ -2221,6 +2394,10 @@ void BtNavigatorNode::on_timer()
 
   // 後退要求も emergency_stop_active と同様、tick された枝だけが立てる一時フラグ。
   blackboard_->set("reverse_request", false);
+
+  // 「横に出切るまで詰めない」の速度上限も同じ扱い。ExecuteOvertakeAction が
+  // その枝を通った tick だけ値を書く。書かれなければ上限なし（＝従来動作）。
+  blackboard_->set("close_quarters_cap", std::numeric_limits<double>::max());
 
   // 【切り分け経路・2026-07-29】debug_force_offset が立っているあいだは、ツリーを
   // 回さずベース軌道を丸ごと横へずらして publish する。追い越しの門番・ランプ・
@@ -2394,6 +2571,9 @@ void BtNavigatorNode::on_timer()
           })->longitudinal_velocity_mps;
     apply_collision_guard(output_traj);
     apply_min_cruise_speed(output_traj);
+    // 下限のあとに掛ける。挟まれているあいだは下限より遅くてよい（というより、
+    // 押しても物理的に動かないことが実測で分かっている）。
+    apply_vehicle_pin_guard(output_traj);
     pub_mpc_trajectory_->publish(output_traj);
 
     // 【最終的に誰が速度を決めたのかを1行で出す・2026-08-07 追加】

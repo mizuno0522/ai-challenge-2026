@@ -2180,6 +2180,12 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     // 12km/h の相手にラップ141秒、スタック192tick、接触5件）。
     // 横へ寄る操作が成立する速度は下回らせない。
     speed_cap_mps = std::min(speed_cap_mps, rival_speed);
+    // 【最終段の下限に上書きさせない・2026-08-09】下の for でここの cap を out へ
+    // 掛けても、bt_navigator_node が publish 直前に apply_min_cruise_speed で
+    // 全点を 4.17m/s へ引き上げるので cap は車に届かない。実測(race57, T8 進入)で
+    // speed_cap=1.44m/s を出しながら 6.66m/s で詰め、1秒後に接触した。
+    // Blackboard 経由で「この tick は詰めてはいけない」を最終段へ伝える。
+    config().blackboard->set("close_quarters_cap", speed_cap_mps);
     static rclcpp::Clock hold_clock(RCL_STEADY_TIME);
     RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), hold_clock, 1000,
                          "🤝 横に出切るまで詰めない: true_clearance=%.2fm (必要%.2fm), "
