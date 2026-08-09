@@ -637,6 +637,13 @@ void BtNavigatorNode::init_behavior_tree()
   // 打ち切らない」コメント。
   blackboard_->set("param_escape_blocked_min_room",
                    this->declare_parameter<double>("escape_blocked_min_room", 0.0));
+  // 【打ち切りの原因が居なくなったら抑止を解除する・2026-08-09 race59 の敗北で追加】
+  // 前方車を理由に脱出を打ち切ると 10秒 再発動しないが、その車が走り去った後も
+  // 抑止だけが残る。race59 は T7 入口でこれに 7回・計84.6秒（レースの17%）を空費した。
+  // 前方車が窓の外に居続けた時間がこの値[s]を超えたら抑止を捨てる。0 で従来動作。
+  // 詳細は condition_nodes.cpp の IsStuck::tick() のコメント。
+  blackboard_->set("param_escape_suppress_release_sec",
+                   this->declare_parameter<double>("escape_suppress_release_sec", 0.5));
   // 【低速でコーナーの外側へ寄せる・2026-08-06 実測で追加】
   // 壁0.9m未満のサンプル1008件のうち1007件が v<2m/s、高速では0件。地点は
   // T2右(s=63-89) が747件で、s=74〜78 に集中し、自車は参照線の右へ1.31m（内側）。

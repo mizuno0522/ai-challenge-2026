@@ -284,11 +284,63 @@ BT::NodeStatus IsStuck::tick()
   // これが無いと「発動 → 即打ち切り → 数秒後にまた発動」を繰り返す。
   if (suppress_remaining_ > 0.0) {
     if (is_new_tree_tick) { suppress_remaining_ -= dt; }
+
+    // 【原因の車が居なくなったら抑止を即解除する・2026-08-09 race59 の敗北で追加】
+    // 打ち切りの根拠は「前に車が居るなら掘っても進めない、待てばどく」。ところが
+    // **どいた後も抑止は残り続ける**ので、相手が走り去っても最大10秒は脱出を
+    // 再武装できない。実測(autoware(59).log, T7入口 s=244m の最長停止15.7秒):
+    //     t=165.0 🛑 前方 0.00m に車が居るので脱出を打ち切る。10秒は再発動しない
+    //     t=166-176.5 相手は走り去り gap 1.02 -> 47.95m、追従は v_cmd=12.50m/s を計算
+    //                 それでも実際の control_cmd は 93% が 0.00m/s
+    //                 自車は線から -3.30m 外れ、コース向きから 65-66度ずれたまま
+    //     t=176.5 🧱 スタックを検知（打ち切りから11.5秒後 ＝ ちょうど抑止明け）
+    // race59 は同じ T7 入口で7回・計84.6秒（レースの17%）を空費して敗けている。
+    // どの停止も単独で、最も近い他車は 4.1〜25.0m（中央値28〜31m）だった。
+    //
+    // 抑止の目的は「居る車を掘るのを止める」ことなので、その車が居なくなった
+    // 時点で目的は消えている。オシレーション（発動→即打ち切り→再発動）は
+    // **前方車が居ることが前提**なので、居なくなった状態で解除しても再発しない。
+    // ⚠️ V2X の gap は 2.00/3.00/4.01m のように粗く量子化されていてちらつくので、
+    //    1tick 消えただけでは解除せず release_sec のあいだ不在が続くことを求める。
+    // ⚠️ 「脱出を諦めた」由来の抑止（kEscapeGiveUpSuppressSec）は前方車と無関係
+    //    なので対象外。suppress_from_front_ で由来を見分ける。
+    // param_escape_suppress_release_sec <= 0 で従来動作（最後まで抑止）に戻る。
+    if (suppress_remaining_ > 0.0 && suppress_from_front_) {
+      const double release_sec = get_blackboard_double(
+        config().blackboard, "param_escape_suppress_release_sec", 0.0);
+      if (release_sec > 0.0) {
+        bool fv_valid = false;
+        double fv_gap = std::numeric_limits<double>::max();
+        double fv_lat = 0.0;
+        config().blackboard->get("front_vehicle_valid", fv_valid);
+        config().blackboard->get("front_vehicle_gap", fv_gap);
+        config().blackboard->get("front_vehicle_lateral", fv_lat);
+        const bool still_blocked =
+          fv_valid && fv_gap >= 0.0 && fv_gap <= kBlockedAheadM &&
+          std::abs(fv_lat) <= kBlockedLateralM;
+        if (still_blocked) {
+          suppress_clear_elapsed_ = 0.0;
+        } else {
+          if (is_new_tree_tick) { suppress_clear_elapsed_ += dt; }
+          if (suppress_clear_elapsed_ >= release_sec) {
+            RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                        "▶️ 打ち切りの原因だった前方車が %.1f秒 居ないので抑止を解除する"
+                        "（残り %.1f秒 を破棄）", suppress_clear_elapsed_, suppress_remaining_);
+            suppress_remaining_ = 0.0;
+            suppress_from_front_ = false;
+            suppress_clear_elapsed_ = 0.0;
+          }
+        }
+      }
+    }
+
     if (suppress_remaining_ > 0.0) {
       config().blackboard->set("stuck_active", false);
       return BT::NodeStatus::FAILURE;
     }
   }
+  suppress_from_front_ = false;
+  suppress_clear_elapsed_ = 0.0;
 
   double stuck_speed_threshold = 0.3;
   double stuck_duration = 2.0;
@@ -362,6 +414,8 @@ BT::NodeStatus IsStuck::tick()
           wrong_way_elapsed_ = 0.0;
           blocked_elapsed_ = 0.0;
           suppress_remaining_ = kEscapeGiveUpSuppressSec;
+          suppress_from_front_ = false;   // 前方車とは無関係な抑止。早期解除しない
+          suppress_clear_elapsed_ = 0.0;
           config().blackboard->set("stuck_active", false);
           return BT::NodeStatus::FAILURE;
         }
@@ -452,6 +506,8 @@ BT::NodeStatus IsStuck::tick()
         wrong_way_elapsed_ = 0.0;
         blocked_elapsed_ = 0.0;
         suppress_remaining_ = kEscapeSuppressSec;
+        suppress_from_front_ = true;    // 原因が居なくなったら上の分岐で早期解除する
+        suppress_clear_elapsed_ = 0.0;
         config().blackboard->set("stuck_active", false);
         return BT::NodeStatus::FAILURE;
       }
