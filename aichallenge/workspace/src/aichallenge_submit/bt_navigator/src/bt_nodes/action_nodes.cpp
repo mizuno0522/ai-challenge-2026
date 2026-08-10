@@ -337,11 +337,21 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
   if (!front_valid) { return 0.0; }
   constexpr double kStartDashSeeAheadM = 12.0;
   if (get_bb_double(bb, "front_vehicle_gap", 1e9) > kStartDashSeeAheadM) { return 0.0; }
-  // 広い側へ出る（左が正）。グリッド直後の直線 s=26-63 は右3.50m/左1.75m なので
-  // 実際には右が選ばれる。上位2チームが出ている側と一致する。
-  const double room_left = std::max(0.0, get_bb_double(bb, "corridor_ub", 0.0));
-  const double room_right = std::max(0.0, -get_bb_double(bb, "corridor_lb", 0.0));
-  return (room_left > room_right ? 1.0 : -1.0) * amp;
+  // 【側は「広いほう」で選んではいけない・2026-08-10 race76 で判明】
+  // 直線 s=26-63 は右3.50m/左1.75m なので広い側は右になるが、**d2 はその右から
+  // 線へ切り込んでくる**。実測(race76、lat は左が正):
+  //     d2 の横位置  t-1:-3.54 -> t+4:**-1.91** -> t+8:-0.89 -> t+12:-0.40
+  //     （縦は t+4:+3.0m -> t+8:+21.1m と前へ抜けていく）
+  // 右へ -1.8m 出すと t+4 に d2 の居る場所へ自分から入る。
+  // したがって **前車以外の他車が居ない側** を選ぶ。同点なら広いほう。
+  // ⚠️ したがって「どちらが空いているか」を他車の横位置から決められない限り、
+  //    寄ってはいけない。判定材料が無いときは 0（寄らない）を返す — 広いほうへ
+  //    倒す既定は race76 の d2 の動きに対して**自分から突っ込む**向きだった。
+  //    再挑戦するには「前車以外の最至近車の横位置」を bt_navigator_node が
+  //    毎tick配る必要がある（現状その値は無い）。
+  const double other_lat = get_bb_double(bb, "second_rival_lateral", 999.0);
+  if (std::abs(other_lat) > 90.0) { return 0.0; }
+  return (other_lat > 0.0 ? -1.0 : 1.0) * amp;
 }
 
 double low_speed_corner_target(
