@@ -24,6 +24,12 @@ constexpr double kEscapeSuppressSec = 10.0;
 constexpr double kEscapeGiveUpSec = 12.0;
 constexpr double kEscapeGiveUpM = 5.0;
 constexpr double kEscapeGiveUpSuppressSec = 8.0;
+// 脱出エピソード全体の無条件の上限[s]。距離条件を問わずここで通常走行へ返す。
+// 上位(84) の stuck_recovery は exit=cap を 18.0秒で出している。
+constexpr double kEscapeHardCapSec = 18.0;
+// 諦めが連鎖しているとみなす間隔[s]と、連鎖時に伸ばす抑止の上限[s]。
+constexpr double kGiveUpChainSec = 25.0;
+constexpr double kMaxGiveUpSuppressSec = 40.0;
 // 前方車がこの時間以上その場から動いていないなら、待たずに脱出する[s]。
 // 相手も詰まっているので「待てばどく」が成立しない。2026-08-06 実測で追加。
 constexpr double kFrontStillNoWaitSec = 3.0;
@@ -403,19 +409,44 @@ BT::NodeStatus IsStuck::tick()
         }
         if (is_new_tree_tick) { engaged_elapsed_ += dt; }
         const double moved = std::hypot(ex - engage_x_, ey - engage_y_);
-        if (engaged_elapsed_ >= kEscapeGiveUpSec && moved < kEscapeGiveUpM) {
+        // 【エピソード全体に無条件の上限を置く・2026-08-10 上位(84) の実測から】
+        // 既存の諦めは「12秒 かつ 移動5m未満」なので、**暴れて5m以上動いてしまうと
+        // 永久に発動しない**。race80 は 29回検知・15回諦めで T4 に 390秒張り付いた。
+        // 上位(84) は独立した stuck_recovery_controller を持ち、8回スタックしても
+        // 合計55秒で済ませている（我々 race81 は4回で141秒遅い）。その出口:
+        //     recovery end (2.3s, exit=push_early, disp=0.32, path=0.39)
+        //     recovery end (18.0s, exit=cap,       disp=0.14, path=0.28)  ← 固定上限
+        //     recovery end (2.4s, exit=stop_early, disp=0.33, path=0.41)
+        //   大半が 2.2-2.4秒で抜け、最悪でも **18.0秒で無条件に打ち切られる**。
+        // ＝ 回数ではなく1回の長さが効いている。距離条件の無い上限を足す。
+        // ⚠️ 上位は判定量に path（経路長）を使い disp（変位）は使わないと
+        //    パラメータで明示している（spin_exit_use_displacement=false）。
+        //    こちらの解除条件を min_progress_ 基準にしたのと同じ結論。
+        const bool hard_cap = engaged_elapsed_ >= kEscapeHardCapSec;
+        if ((engaged_elapsed_ >= kEscapeGiveUpSec && moved < kEscapeGiveUpM) || hard_cap) {
+          // 同じ場所で諦めを繰り返すほど抑止を延ばす（race80 は8秒抑止では足りず
+          // 15回の諦めを繰り返して390秒張り付いた）。上限は kMaxGiveUpSuppressSec。
+          static rclcpp::Clock giveup_clock(RCL_STEADY_TIME);
+          const double now_s_gu = giveup_clock.now().seconds();
+          if (now_s_gu - last_giveup_s_ < kGiveUpChainSec) {
+            giveup_suppress_s_ = std::min(giveup_suppress_s_ * 1.8, kMaxGiveUpSuppressSec);
+          } else {
+            giveup_suppress_s_ = kEscapeGiveUpSuppressSec;
+          }
+          last_giveup_s_ = now_s_gu;
           RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
-                      "🏳️ 脱出を諦める: %.0f秒かけて正味 %.2fm しか動けていない"
-                      "（上限%.0f秒/%.1fm）。通常走行へ返し、%.0f秒は再発動しない",
+                      "🏳️ 脱出を諦める(%s): %.0f秒かけて正味 %.2fm しか動けていない"
+                      "（上限%.0f秒/%.1fm、無条件上限%.0f秒）。通常走行へ返し、%.0f秒は再発動しない",
+                      hard_cap ? "上限" : "進捗なし",
                       engaged_elapsed_, moved, kEscapeGiveUpSec, kEscapeGiveUpM,
-                      kEscapeGiveUpSuppressSec);
+                      kEscapeHardCapSec, giveup_suppress_s_);
           engaged_ = false;
           engaged_elapsed_ = 0.0;
           has_engage_pos_ = false;
           low_speed_elapsed_ = 0.0;
           wrong_way_elapsed_ = 0.0;
           blocked_elapsed_ = 0.0;
-          suppress_remaining_ = kEscapeGiveUpSuppressSec;
+          suppress_remaining_ = giveup_suppress_s_;
           suppress_from_front_ = false;   // 前方車とは無関係な抑止。早期解除しない
           suppress_clear_elapsed_ = 0.0;
           config().blackboard->set("stuck_active", false);

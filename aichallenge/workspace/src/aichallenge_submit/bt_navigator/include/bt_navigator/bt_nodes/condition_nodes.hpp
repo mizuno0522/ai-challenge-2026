@@ -156,6 +156,9 @@ private:
   // 発動地点からのコース方向の進捗のうち、このエピソードで最も後退した値[m]。
   // 解除は「最後退地点からどれだけ戻せたか」で見る（後退では満たせない量にするため）。
   double min_progress_ = 0.0;
+  // 諦めの連鎖を抑えるための状態（同じ場所で繰り返すほど抑止を延ばす）。
+  double last_giveup_s_ = -1e9;
+  double giveup_suppress_s_ = 8.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、
