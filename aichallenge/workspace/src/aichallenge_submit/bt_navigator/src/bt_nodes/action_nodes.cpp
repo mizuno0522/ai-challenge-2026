@@ -348,16 +348,17 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
   const int grid = static_cast<int>(get_bb_double(bb, "grid_position", 0.0) + 0.5);
   const int min_grid = static_cast<int>(get_bb_double(bb, "param_start_dash_min_grid", 2.0) + 0.5);
   if (grid < min_grid) { return 0.0; }
-  // 【本当に前が塞がっているときだけ寄る・2026-08-10 ローカル実測で追加】
-  // 当たる相手(NPC)は V2X に載らないので front_vehicle_* では見えないが、
-  // /localization/free_space の真正面レイ(data[0], 最大8m)には映る。
-  // 無条件に寄る版はローカル（NPC が居ない構成）で 6.01/5.74周 -> 4.98/4.63周 と
-  // 明確に悪化した。避ける相手が居ないのに線を外すのは純損失なので、
-  // 「前方レイが閾値より短い＝何かが居る」ときだけ寄る。
-  // ⚠️ レイが届いていない(-1)ときは寄らない（従来動作）。
-  const double fs_front = get_bb_double(bb, "free_space_front", -1.0);
-  const double blocked_th = get_bb_double(bb, "param_start_dash_blocked_m", 7.5);
-  if (fs_front < 0.0 || fs_front > blocked_th) { return 0.0; }
+  // 【ゲートは外す・2026-08-10 race80 で確定】
+  // 「前が塞がっているか」をレイで見る方式は成立しない。クラウドの診断ログでも
+  // グリッドで **前方レイ=8.00m（最大＝空き）** を返し続け、真正面の NPC を一度も
+  // 捉えなかった（同時に V2X は gap=1.04m を報告している）。3本の扇にすると今度は
+  // 斜めのレイが壁を拾って空いている場面でも誤判定する。
+  // グリッドの配置は毎レース同一で、前に車が居ることは番手(grid_position)で分かる。
+  // 窓は走行30mで閉じるので、ここは番手と距離だけで決める。
+  // 根拠（両チームとも発進4-8秒で 2.0-2.5m まで出し、速度は一度も落ちない。lat 左が正）:
+  //     相手(79) +2s -1.03(2.47m/s) -> +4s **-2.54**(3.14) -> +8s -2.11(5.08)
+  //     上位(74) +4s -0.63(3.86)    -> +6s **-1.98**(4.37) -> +8s **-2.34**(4.59)
+  //     こちら   +4s -0.59(3.95)    -> +6s -0.55(**0.74**) ＝ ここで失速して追突
   // 右が負。side は +1 で左、-1 で右。既定は右（グリッド直後の直線 s=26-63 は
   // 右3.50m/左1.75m で、上位2チームが出ているのも右）。
   const double side = get_bb_double(bb, "param_start_dash_side", -1.0);
@@ -1330,7 +1331,25 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
     const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
     const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
-    applied = std::clamp(applied, -std::max(0.0, -lb - margin), std::max(0.0, ub - margin));
+    double bound_left = std::max(0.0, ub - margin);
+    double bound_right = std::max(0.0, -lb - margin);
+    // 【スタートダッシュ中だけ実測の真横レイで縛る・2026-08-10】
+    // マップ由来のコリドーはグリッド直後の直線で右 2.0m しか申告せず、margin 0.8 を
+    // 引いて 1.2m で頭打ちになる（実測では 0.85m しか出ていない）。course_map では
+    // 右壁は 3.50m 先で、両チームが使う 2.5m は物理的に安全。
+    // ⚠️ **前方**レイ(data[0]) は NPC を捉えないが、**真横**レイ(data[2]/[6]) は機能する
+    //    （脱出のログで 右の空き -0.00m 〜 5.35m と壁を正しく報告している）。
+    // ⚠️ 使うのはスタートダッシュが有効な30mの間だけ。通常走行のコリドーには触れない
+    //    （2026-08-01 に真横レイを全区間の上限に使ってペナルティ 6->15件に悪化させた）。
+    if (std::abs(start_dash_target(config().blackboard)) > 1e-3) {
+      const double keep = get_bb_double(config().blackboard, "param_start_dash_wall_keep_m", 0.5);
+      constexpr double kHalfWidth = 0.65;
+      const double fs_l = get_bb_double(config().blackboard, "free_space_left", -1.0);
+      const double fs_r = get_bb_double(config().blackboard, "free_space_right", -1.0);
+      if (fs_l >= 0.0) { bound_left = std::max(bound_left, fs_l - kHalfWidth - keep); }
+      if (fs_r >= 0.0) { bound_right = std::max(bound_right, fs_r - kHalfWidth - keep); }
+    }
+    applied = std::clamp(applied, -std::max(0.0, bound_right), std::max(0.0, bound_left));
   }
   config().blackboard->set("applied_offset", applied);
 

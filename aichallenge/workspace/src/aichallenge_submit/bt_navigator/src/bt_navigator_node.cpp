@@ -689,8 +689,9 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_start_dash_min_grid",
                    this->declare_parameter<double>("start_dash_min_grid", 2.0));
   // 真正面レイ(最大8m)がこれ以下なら「前が塞がっている」とみなす。
-  blackboard_->set("param_start_dash_blocked_m",
-                   this->declare_parameter<double>("start_dash_blocked_m", 7.5));
+  // スタートダッシュ中、真横レイで見た障害物と車体側面のあいだに残す距離[m]。
+  blackboard_->set("param_start_dash_wall_keep_m",
+                   this->declare_parameter<double>("start_dash_wall_keep_m", 0.5));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
   start_dash_boost_min_offset_m_ =
     this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
