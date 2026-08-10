@@ -304,6 +304,46 @@ struct CorridorShaping {
 // 通す。追い越しと脱出の経路には触れない（それらは自分でオフセットを決めている）。
 //
 // 0 で無効（既定）。挙動を変えるのは low_speed_corner_offset > 0 のときだけ。
+// 【スタートダッシュで真正面の車を外す・2026-08-10 上位2チームの実測から追加】
+// グリッドは3台とも同一（自車 s=31.9 lat-0.11 / d3 が +4.0m 真正面 lat-0.31 /
+// d2 が +1.0m 右端 lat-3.54）。ここで線上に留まると真正面の d3 に詰まり、実測では
+//     7.4s 実車速3.35m/s gap=2.93m -> 7.9s 🛑 gap=2.00m で v_target=0.00（相手は2.37m/s）
+//     8.6s 実車速0.08m/s -> 以後8.6秒 1.39m/s（再加速に10秒級。stopping_costs_15_seconds）
+// となり、25秒後には先頭に 88.7m 置いていかれる。
+// 上位2チームは**線から横へ出るだけ**でこれを回避している（実測、lat は左が正）:
+//     NS-G  +2s lat-0.26 -> +4s -0.96 -> +6s -1.53 -> +8s -1.82 で d3 を抜き、
+//           +10s に +0.77 へ戻す。速度は 0.91->5.92m/s と一度も落ちていない
+//     上位74 +5s -1.43 -> +8s -2.34 で同じことをして +12s に d3 の10.4m前
+// つまり必要なのは追い越しの状態機械ではなく、最初の数十mだけ横にずれること。
+//
+// ⚠️ 通常走行の**目標オフセットを動かすだけ**にして、既存のレート制限とコリドー
+// クランプを必ず通す（low_speed_corner_target と同じ安全な流儀。MPC 側に直接
+// バイアスを足して eval 0周にした前科があるため）。追い越しと脱出には触れない。
+// ⚠️ in_start_window は走行距離60mで閉じるが、序盤で詰まると閉じない
+// （bt_navigator_node.cpp の警告）。ここは start_distance_m で更に短く切る。
+// 0 で無効（既定）。
+double start_dash_target(const BT::Blackboard::Ptr & bb)
+{
+  const double amp = get_bb_double(bb, "param_start_dash_offset_m", 0.0);
+  if (amp <= 1e-3) { return 0.0; }
+  bool in_start = false;
+  bb->get("in_start_window", in_start);
+  if (!in_start) { return 0.0; }
+  const double end_m = get_bb_double(bb, "param_start_dash_end_m", 30.0);
+  if (get_bb_double(bb, "start_distance_m", 0.0) > end_m) { return 0.0; }
+  // 前に車が居るときだけ寄る。居ないなら線のままが速い。
+  bool front_valid = false;
+  bb->get("front_vehicle_valid", front_valid);
+  if (!front_valid) { return 0.0; }
+  constexpr double kStartDashSeeAheadM = 12.0;
+  if (get_bb_double(bb, "front_vehicle_gap", 1e9) > kStartDashSeeAheadM) { return 0.0; }
+  // 広い側へ出る（左が正）。グリッド直後の直線 s=26-63 は右3.50m/左1.75m なので
+  // 実際には右が選ばれる。上位2チームが出ている側と一致する。
+  const double room_left = std::max(0.0, get_bb_double(bb, "corridor_ub", 0.0));
+  const double room_right = std::max(0.0, -get_bb_double(bb, "corridor_lb", 0.0));
+  return (room_left > room_right ? 1.0 : -1.0) * amp;
+}
+
 double low_speed_corner_target(
   const BT::Blackboard::Ptr & bb, const Trajectory & traj,
   double ego_x, double ego_y, double ego_speed)
@@ -1237,10 +1277,25 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
   // 現在の横オフセットを目標へ向けてレート制限で戻す（＝滑らかなレーン復帰）。
   // 目標は通常0だが、低速でコーナーに居るときだけ外側へ寄せる（既定は無効）。
   // 詳細は low_speed_corner_target のコメント。
-  const double ls_target = low_speed_corner_target(
+  double ls_target = low_speed_corner_target(
     config().blackboard, *base_traj_ptr,
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
     get_bb_double(config().blackboard, "ego_speed", 0.0));
+  // スタートダッシュの横オフセット（詳細は start_dash_target のコメント）。
+  // ⚠️ Lane と Follow の両方に入れる。グリッド直後は Lane(素通し) -> Follow と
+  //    移るので、片方だけだと切り替わった瞬間に目標が 0 に戻って寄せが解ける。
+  {
+    const double sd = start_dash_target(config().blackboard);
+    if (std::abs(sd) > std::abs(ls_target)) {
+      ls_target = sd;
+      static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
+                           "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
+                           "（走行%.1fm, 前車gap=%.2fm）",
+                           sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
+                           get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+    }
+  }
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
   applied = rate_limit(applied, ls_target, offset_rate * dt);
 
@@ -1469,10 +1524,25 @@ BT::NodeStatus FollowVehicleAction::tick()
   // ExecuteOvertakeAction がコリドーを見て判断するので、ここで勝手に寄せない。
   // ただし低速でコーナーに居るときだけは外側へ寄せる（既定は無効）。
   // 詳細は low_speed_corner_target のコメント。
-  const double ls_target = low_speed_corner_target(
+  double ls_target = low_speed_corner_target(
     config().blackboard, *base_traj_ptr,
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
     get_bb_double(config().blackboard, "ego_speed", 0.0));
+  // スタートダッシュの横オフセット（詳細は start_dash_target のコメント）。
+  // ⚠️ Lane と Follow の両方に入れる。グリッド直後は Lane(素通し) -> Follow と
+  //    移るので、片方だけだと切り替わった瞬間に目標が 0 に戻って寄せが解ける。
+  {
+    const double sd = start_dash_target(config().blackboard);
+    if (std::abs(sd) > std::abs(ls_target)) {
+      ls_target = sd;
+      static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
+                           "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
+                           "（走行%.1fm, 前車gap=%.2fm）",
+                           sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
+                           get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+    }
+  }
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
   applied = rate_limit(applied, ls_target, offset_rate * dt);
   config().blackboard->set("applied_offset", applied);

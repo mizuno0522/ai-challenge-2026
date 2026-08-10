@@ -673,6 +673,12 @@ void BtNavigatorNode::init_behavior_tree()
   // 詳細は action_nodes.cpp の「壁に触れる前に後退をやめる」コメント。0 で無効。
   blackboard_->set("param_escape_wall_abort_clearance_m",
                    this->declare_parameter<double>("escape_wall_abort_clearance_m", 0.0));
+  // 【スタートダッシュの横オフセット・2026-08-10】詳細は action_nodes.cpp の
+  // start_dash_target のコメント。0 で無効。
+  blackboard_->set("param_start_dash_offset_m",
+                   this->declare_parameter<double>("start_dash_offset_m", 0.0));
+  blackboard_->set("param_start_dash_end_m",
+                   this->declare_parameter<double>("start_dash_end_m", 30.0));
   blackboard_->set("param_escape_side_switch_margin_m",
                    this->declare_parameter<double>("escape_side_switch_margin_m", 1.0));
   blackboard_->set("param_escape_side_switch_hold_sec",
@@ -918,6 +924,9 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     }
     last_x_ = x; last_y_ = y; has_last_xy_ = true;
     blackboard_->set("in_start_window", !start_window_done_ && !legacy_before_0801_);
+    // スタートダッシュのオフセット（FollowBaseTrajectoryAction）が使う走行距離。
+    // 窓(60m)より短い距離で切りたいので、生の値をそのまま配る。
+    blackboard_->set("start_distance_m", start_distance_m_);
     // 【一度でも走り出したか・2026-08-06 追加】
     // 「前の車も止まっているなら待たずに脱出する」の安全弁に使う。グリッドでは
     // 号砲まで全車が止まっているので、それだけを根拠にすると発進直後に後退する。
