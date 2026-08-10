@@ -341,6 +341,9 @@ void BtNavigatorNode::init_ros_interfaces()
       // 判断だけに使う（オフセットの上限には使わない。2026-08-01 に真横のレイを
       // 上限へ使ってペナルティ 6->15件に悪化させた前科があるが、あれは量も用途も別）。
       free_space_min_ = *std::min_element(msg->data.begin(), msg->data.begin() + 8);
+      // data[0] は真正面のレイ（最大8m）。**V2X に載らない NPC もここには映る**ので、
+      // スタートダッシュの「前が塞がっているか」判定はこれで見る。
+      free_space_front_ = msg->data[0];
       free_space_stamp_ = this->now();
     });
 
@@ -679,6 +682,18 @@ void BtNavigatorNode::init_behavior_tree()
                    this->declare_parameter<double>("start_dash_offset_m", 0.0));
   blackboard_->set("param_start_dash_end_m",
                    this->declare_parameter<double>("start_dash_end_m", 30.0));
+  // +1 で左、-1 で右。既定は右。
+  blackboard_->set("param_start_dash_side",
+                   this->declare_parameter<double>("start_dash_side", -1.0));
+  // この番手以上（＝前に車が居る）のときだけ寄る。P1 は避ける相手が居ない。
+  blackboard_->set("param_start_dash_min_grid",
+                   this->declare_parameter<double>("start_dash_min_grid", 2.0));
+  // 真正面レイ(最大8m)がこれ以下なら「前が塞がっている」とみなす。
+  blackboard_->set("param_start_dash_blocked_m",
+                   this->declare_parameter<double>("start_dash_blocked_m", 7.5));
+  // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
+  start_dash_boost_min_offset_m_ =
+    this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
   blackboard_->set("param_escape_side_switch_margin_m",
                    this->declare_parameter<double>("escape_side_switch_margin_m", 1.0));
   blackboard_->set("param_escape_side_switch_hold_sec",
@@ -927,6 +942,13 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     // スタートダッシュのオフセット（FollowBaseTrajectoryAction）が使う走行距離。
     // 窓(60m)より短い距離で切りたいので、生の値をそのまま配る。
     blackboard_->set("start_distance_m", start_distance_m_);
+    // グリッド位置（1=最前列…。0 は未確定）。スタート挙動を番手で分けるために配る。
+    blackboard_->set("grid_position", static_cast<double>(grid_position_));
+    {
+      const bool fs_ok =
+        (this->now() - free_space_stamp_).seconds() < 0.5 && free_space_front_ >= 0.0;
+      blackboard_->set("free_space_front", fs_ok ? free_space_front_ : -1.0);
+    }
     // 【一度でも走り出したか・2026-08-06 追加】
     // 「前の車も止まっているなら待たずに脱出する」の安全弁に使う。グリッドでは
     // 号砲まで全車が止まっているので、それだけを根拠にすると発進直後に後退する。
@@ -2984,8 +3006,28 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
   const bool start_boost_ok =
     in_start && (grid_position_ == 0 || grid_position_ <= start_boost_max_grid_);
 
+  // 【横に出切るまでブーストを待たせる・2026-08-10 race76 で追加】
+  // 実測では発進ブーストが t+5.1 に出て、その 2.6秒後(t+8.7)に前方の低速 NPC へ
+  // 追突して 10秒間 1.39m/s に固定されている。ブーストは「加速して前に出る」ための
+  // ものなので、**まだ真正面に居るうちに撃つと燃料を捨てるだけ**になる。
+  // スタートダッシュのオフセットが出切ってから撃つ。0 で従来どおり待たない。
+  bool start_dash_pending = false;
+  if (start_dash_boost_min_offset_m_ > 1e-3 && in_start) {
+    double sd_amp = 0.0, applied = 0.0;
+    blackboard_->get("param_start_dash_offset_m", sd_amp);
+    blackboard_->get("applied_offset", applied);
+    const int grid = static_cast<int>(bb_double(blackboard_, "grid_position", 0.0) + 0.5);
+    const int min_grid =
+      static_cast<int>(bb_double(blackboard_, "param_start_dash_min_grid", 2.0) + 0.5);
+    if (sd_amp > 1e-3 && grid >= min_grid &&
+        std::abs(applied) < start_dash_boost_min_offset_m_)
+    {
+      start_dash_pending = true;
+    }
+  }
+
   std_msgs::msg::Bool msg;
-  msg.data = !emergency_stop_active && !stuck_active &&
+  msg.data = !emergency_stop_active && !stuck_active && !start_dash_pending &&
              (start_boost_ok || !front_valid || front_gap > boost_clearance_m_);
   pub_boost_permitted_->publish(msg);
 }

@@ -304,24 +304,35 @@ struct CorridorShaping {
 // 通す。追い越しと脱出の経路には触れない（それらは自分でオフセットを決めている）。
 //
 // 0 で無効（既定）。挙動を変えるのは low_speed_corner_offset > 0 のときだけ。
-// 【スタートダッシュで真正面の車を外す・2026-08-10 上位2チームの実測から追加】
-// グリッドは3台とも同一（自車 s=31.9 lat-0.11 / d3 が +4.0m 真正面 lat-0.31 /
-// d2 が +1.0m 右端 lat-3.54）。ここで線上に留まると真正面の d3 に詰まり、実測では
-//     7.4s 実車速3.35m/s gap=2.93m -> 7.9s 🛑 gap=2.00m で v_target=0.00（相手は2.37m/s）
-//     8.6s 実車速0.08m/s -> 以後8.6秒 1.39m/s（再加速に10秒級。stopping_costs_15_seconds）
-// となり、25秒後には先頭に 88.7m 置いていかれる。
-// 上位2チームは**線から横へ出るだけ**でこれを回避している（実測、lat は左が正）:
-//     NS-G  +2s lat-0.26 -> +4s -0.96 -> +6s -1.53 -> +8s -1.82 で d3 を抜き、
-//           +10s に +0.77 へ戻す。速度は 0.91->5.92m/s と一度も落ちていない
-//     上位74 +5s -1.43 -> +8s -2.34 で同じことをして +12s に d3 の10.4m前
-// つまり必要なのは追い越しの状態機械ではなく、最初の数十mだけ横にずれること。
+// 【スタートダッシュで前の遅い車を右から外す・2026-08-10】
+// グリッドは3チームのログで完全に同一（自車 s=31.9 lat-0.11 / d3 が +4.0m 真正面
+// lat-0.31 / d2 が +1.0m 右端 lat-3.54）。**自車の真正面には低速の NPC が居る**
+// （利用者の目視報告。V2X には載らないので bt_navigator からは原理的に見えない。
+//  [[awsim-scenario-and-npc-facts]]）。線上に留まるとこれに追突する:
+//     race76 t=8.0 実車速3.56m/s -> t=10 実車速1.39m/s へ落ち、以後10.0秒 1.39m/s
+//     その間の指令は 3.75m/s・加速+1.37 のままで、実加速度は 0.125m/s²
+//     （接触すると +1.39m/s に10秒固定される。[[cloud-vs-local-race-env-20260730]]）
+// t≈9-10 のこの1件は race68/70/71/76 の **全レースで発生**している。
+// ラップ1は 91.7秒（上位74 は 49.7秒 / NS-G 51.7秒）で、総合差42秒はここが全部。
 //
-// ⚠️ 通常走行の**目標オフセットを動かすだけ**にして、既存のレート制限とコリドー
-// クランプを必ず通す（low_speed_corner_target と同じ安全な流儀。MPC 側に直接
-// バイアスを足して eval 0周にした前科があるため）。追い越しと脱出には触れない。
-// ⚠️ in_start_window は走行距離60mで閉じるが、序盤で詰まると閉じない
-// （bt_navigator_node.cpp の警告）。ここは start_distance_m で更に短く切る。
-// 0 で無効（既定）。
+// 上位2チームは線から右へ出るだけでこれを回避している（lat は左が正）:
+//     NS-G  +2s -0.26 -> +4s -0.96 -> +6s -1.53 -> +8s -1.82 で前を抜き +10s に戻す
+//           速度は 0.91 -> 5.92m/s と一度も落ちない
+//     上位74 +5s -1.43 -> +8s -2.34 で同じ。+12s には 10.4m 前
+//
+// ⚠️ **「前に車が見えたら寄る」ではいけない。** 当たる相手は NPC で V2X に載らず、
+//    front_vehicle_* には現れない。グリッドの配置は毎レース同一で危険も毎回同じ
+//    なので、窓の間は **無条件に** 右へ出す。
+// ⚠️ 側を「コリドーが広いほう」で選ぶ実装にしていたが、それは結果的に右で正しかった
+//    ものの理由が誤り。一度 d2 の横位置(-1.91)と重なるので危険と判断して無効化したが、
+//    **その判断は誤り**だった: d2 がその横位置に来る時点で縦は +3.0m 先にあり、
+//    接触距離 2.064m の外にある。横だけを見て縦を見ていなかった。側は右に固定する。
+// ⚠️ 通常走行の目標オフセットを動かすだけにして、既存のレート制限(1.5m/s)と
+//    コリドークランプを必ず通す（low_speed_corner_target と同じ流儀。MPC 側に直接
+//    バイアスを足して eval 0周にした前科があるため）。追い越しと脱出には触れない。
+// ⚠️ in_start_window は走行距離60mで閉じるが序盤で詰まると閉じない
+//    （bt_navigator_node.cpp の警告）。start_distance_m で更に短く切る。
+// 0 で無効。
 double start_dash_target(const BT::Blackboard::Ptr & bb)
 {
   const double amp = get_bb_double(bb, "param_start_dash_offset_m", 0.0);
@@ -331,27 +342,26 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
   if (!in_start) { return 0.0; }
   const double end_m = get_bb_double(bb, "param_start_dash_end_m", 30.0);
   if (get_bb_double(bb, "start_distance_m", 0.0) > end_m) { return 0.0; }
-  // 前に車が居るときだけ寄る。居ないなら線のままが速い。
-  bool front_valid = false;
-  bb->get("front_vehicle_valid", front_valid);
-  if (!front_valid) { return 0.0; }
-  constexpr double kStartDashSeeAheadM = 12.0;
-  if (get_bb_double(bb, "front_vehicle_gap", 1e9) > kStartDashSeeAheadM) { return 0.0; }
-  // 【側は「広いほう」で選んではいけない・2026-08-10 race76 で判明】
-  // 直線 s=26-63 は右3.50m/左1.75m なので広い側は右になるが、**d2 はその右から
-  // 線へ切り込んでくる**。実測(race76、lat は左が正):
-  //     d2 の横位置  t-1:-3.54 -> t+4:**-1.91** -> t+8:-0.89 -> t+12:-0.40
-  //     （縦は t+4:+3.0m -> t+8:+21.1m と前へ抜けていく）
-  // 右へ -1.8m 出すと t+4 に d2 の居る場所へ自分から入る。
-  // したがって **前車以外の他車が居ない側** を選ぶ。同点なら広いほう。
-  // ⚠️ したがって「どちらが空いているか」を他車の横位置から決められない限り、
-  //    寄ってはいけない。判定材料が無いときは 0（寄らない）を返す — 広いほうへ
-  //    倒す既定は race76 の d2 の動きに対して**自分から突っ込む**向きだった。
-  //    再挑戦するには「前車以外の最至近車の横位置」を bt_navigator_node が
-  //    毎tick配る必要がある（現状その値は無い）。
-  const double other_lat = get_bb_double(bb, "second_rival_lateral", 999.0);
-  if (std::abs(other_lat) > 90.0) { return 0.0; }
-  return (other_lat > 0.0 ? -1.0 : 1.0) * amp;
+  // 【番手で分ける・2026-08-10】前に誰も居ない（P1）なら避ける相手が居ないので
+  // 線のまま出るのが速い。0 は未確定（グリッドで他車を一度も見ていない）なので
+  // 従来どおり寄らない。実測ではこちらは毎回 P3（前方に2台）。
+  const int grid = static_cast<int>(get_bb_double(bb, "grid_position", 0.0) + 0.5);
+  const int min_grid = static_cast<int>(get_bb_double(bb, "param_start_dash_min_grid", 2.0) + 0.5);
+  if (grid < min_grid) { return 0.0; }
+  // 【本当に前が塞がっているときだけ寄る・2026-08-10 ローカル実測で追加】
+  // 当たる相手(NPC)は V2X に載らないので front_vehicle_* では見えないが、
+  // /localization/free_space の真正面レイ(data[0], 最大8m)には映る。
+  // 無条件に寄る版はローカル（NPC が居ない構成）で 6.01/5.74周 -> 4.98/4.63周 と
+  // 明確に悪化した。避ける相手が居ないのに線を外すのは純損失なので、
+  // 「前方レイが閾値より短い＝何かが居る」ときだけ寄る。
+  // ⚠️ レイが届いていない(-1)ときは寄らない（従来動作）。
+  const double fs_front = get_bb_double(bb, "free_space_front", -1.0);
+  const double blocked_th = get_bb_double(bb, "param_start_dash_blocked_m", 7.5);
+  if (fs_front < 0.0 || fs_front > blocked_th) { return 0.0; }
+  // 右が負。side は +1 で左、-1 で右。既定は右（グリッド直後の直線 s=26-63 は
+  // 右3.50m/左1.75m で、上位2チームが出ているのも右）。
+  const double side = get_bb_double(bb, "param_start_dash_side", -1.0);
+  return (side >= 0.0 ? 1.0 : -1.0) * amp;
 }
 
 double low_speed_corner_target(

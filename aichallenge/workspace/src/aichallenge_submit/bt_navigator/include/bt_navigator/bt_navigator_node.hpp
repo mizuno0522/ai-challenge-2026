@@ -99,6 +99,8 @@ private:
   double free_space_right_ = -1.0;
   // 8方向レイの最小値。脱出の後退を壁の手前で止めるためだけに使う。
   double free_space_min_ = -1.0;
+  // 真正面のレイ(data[0], 最大8m)。V2X に載らない NPC もここには映る。
+  double free_space_front_ = -1.0;
   rclcpp::Time free_space_stamp_{0, 0, RCL_ROS_TIME};
 
   rclcpp::Publisher<autoware_auto_planning_msgs::msg::Trajectory>::SharedPtr pub_mpc_trajectory_;
@@ -127,6 +129,8 @@ private:
   // start_boost_max_grid 以内のときだけ免除する。0 = まだ判っていない。
   int grid_position_ = 0;
   int start_boost_max_grid_ = 2;
+  // 発進ブーストを横オフセットが出切るまで待たせる閾値[m]。0 で待たない。
+  double start_dash_boost_min_offset_m_ = 0.0;
   // 現在ベース軌道へ適用している横オフセット量[m]（符号つき）。mpc_controller が
   // これを見て追従重み Q[e_psi] を一時的に下げる。オフセットを出しているのに車が
   // そこへ寄らないという不具合の対策で、詳細は publish_applied_offset() を参照。
