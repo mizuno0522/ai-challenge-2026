@@ -355,37 +355,9 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
   // 明確に悪化した。避ける相手が居ないのに線を外すのは純損失なので、
   // 「前方レイが閾値より短い＝何かが居る」ときだけ寄る。
   // ⚠️ レイが届いていない(-1)ときは寄らない（従来動作）。
-  // 【レイが届かないときは V2X で代替する・2026-08-10 race77 で追加】
-  // race77 では発火が **1tick だけ**で終わった（🏁 は1回、Lane(オフセット) も1tick）。
-  // 接触は防げず、gap=2.01m で緊急停止＝**接触距離 2.064m の内側＝既に触れてから**
-  // 止まっており、5.01->0.42m/s の急制動だけを払っている。3m で接近2m/s から
-  // 2m 以内に止まるのは物理的に不可能なので、防ぐ手は横に出ることしかない。
-  // レイが読めていない可能性があるので、読めないときだけ V2X の車間で代替する。
-  // ⚠️ ローカル（ゴーストに実体が無い）ではレイが「空き」を返すはずなので代替は
-  //    働かず、発火0回のままになる。**そうならなければレイが届いていない証拠**。
   const double fs_front = get_bb_double(bb, "free_space_front", -1.0);
   const double blocked_th = get_bb_double(bb, "param_start_dash_blocked_m", 7.5);
-  bool blocked = false;
-  const char * src = "レイ";
-  if (fs_front >= 0.0) {
-    blocked = (fs_front <= blocked_th);
-  } else {
-    // レイが無い。V2X の前車で代替（NPC は映らないが、居ないよりはよい）。
-    bool fv = false;
-    bb->get("front_vehicle_valid", fv);
-    blocked = fv && (get_bb_double(bb, "front_vehicle_gap", 1e9) <= blocked_th);
-    src = "V2X代替";
-  }
-  {
-    static rclcpp::Clock diag_clock(RCL_STEADY_TIME);
-    RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), diag_clock, 1000,
-                         "🏁 スタート判定: 前方レイ=%.2fm 前車gap=%.2fm 番手=%d 走行=%.1fm "
-                         "-> %s(%s)",
-                         fs_front, get_bb_double(bb, "front_vehicle_gap", -1.0), grid,
-                         get_bb_double(bb, "start_distance_m", 0.0),
-                         blocked ? "寄る" : "寄らない", src);
-  }
-  if (!blocked) { return 0.0; }
+  if (fs_front < 0.0 || fs_front > blocked_th) { return 0.0; }
   // 右が負。side は +1 で左、-1 で右。既定は右（グリッド直後の直線 s=26-63 は
   // 右3.50m/左1.75m で、上位2チームが出ているのも右）。
   const double side = get_bb_double(bb, "param_start_dash_side", -1.0);
@@ -1358,29 +1330,7 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
     const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
     const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
-    double bound_left = std::max(0.0, ub - margin);
-    double bound_right = std::max(0.0, -lb - margin);
-    // 【スタートダッシュだけは実測レイで縛る・2026-08-10 相手(79)/上位(74) の実測から】
-    // マップ由来のコリドーはグリッド直後の直線で右 2.0m しか申告せず、margin 0.8 を
-    // 引いて **1.2m で頭打ち**になっていた（実測では 0.85m しか出ていない）。
-    // ところが両チームとも発進 4-8秒で lat -2.0〜-2.5m まで出している:
-    //     相手(79) +2s -1.03 -> +4s **-2.54** -> +6s -2.51 -> +8s -2.11（速度は単調増加）
-    //     上位(74) +4s -0.63 -> +6s **-1.98** -> +8s **-2.34**
-    //   こちらは +4s -0.59 -> +6s -0.55 で、そこで 0.74m/s へ失速して追突している。
-    // course_map によれば直線 s=26-63 の右壁は 3.50m 先なので 2.5m は物理的に安全。
-    // free_space の真横レイ(data[2]/[6]) は **実測**なので、こちらで縛るほうが正しい。
-    // ⚠️ 使うのはスタートダッシュが有効な間だけ。通常走行のコリドーには触れない
-    //    （2026-08-01 に真横のレイをオフセットの上限に使ってペナルティ 6->15件に
-    //      悪化させた前科がある。あれは全区間・全場面に効かせたのが誤りだった）。
-    if (std::abs(start_dash_target(config().blackboard)) > 1e-3) {
-      const double keep = get_bb_double(config().blackboard, "param_start_dash_wall_keep_m", 0.5);
-      constexpr double kHalfWidth = 0.65;
-      const double fs_l = get_bb_double(config().blackboard, "free_space_left", -1.0);
-      const double fs_r = get_bb_double(config().blackboard, "free_space_right", -1.0);
-      if (fs_l >= 0.0) { bound_left = std::max(bound_left, fs_l - kHalfWidth - keep); }
-      if (fs_r >= 0.0) { bound_right = std::max(bound_right, fs_r - kHalfWidth - keep); }
-    }
-    applied = std::clamp(applied, -std::max(0.0, bound_right), std::max(0.0, bound_left));
+    applied = std::clamp(applied, -std::max(0.0, -lb - margin), std::max(0.0, ub - margin));
   }
   config().blackboard->set("applied_offset", applied);
 
@@ -2359,54 +2309,6 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   double dbg_gap = 0.0, dbg_closing = 0.0;
   config().blackboard->get("front_vehicle_gap", dbg_gap);
   config().blackboard->get("front_vehicle_closing_speed", dbg_closing);
-
-  // 【実クリアランスが接触幅を割ったら追い越しを打ち切る・2026-08-10 race77 T8 で追加】
-  // 側(side_sign_)は着手時の幾何で latch され、相手が動いても再評価されない
-  // （latch 自体はマニューバ中の反転防止に要るので外さない。上の 2151 行のコメント）。
-  // そのため相手がこちらの寄せ先へ動くと、実クリアランスが縮む一方のまま押し続ける。
-  // 実測(race77 T8、s=276-299 の1回目):
-  //     63.2 🚫 直線待ちで一度は見送っている（この先の直線=3.0m 必要23.9m）
-  //     63.9 offset 0.15/1.80m ego_lat=-0.41 front_lat=-0.68 clearance=0.28m
-  //     65.0 offset 1.80/1.80m ego_lat=-0.81 front_lat=-0.71 clearance=**0.10m**
-  //     65.2 実車速 4.09 -> 0.02m/s（相手へ突入）-> 13秒の脱出失敗 -> 🏳️ 諦める
-  //   その1回だけで T8 に 11.0秒（ラップ3以降は 3.1秒/6.83m/s で上位と同等）。
-  // 既存の打ち切りは「止まったまま進まない」＝**接触してからしか効かない**。
-  // 車体が触れる中心線間距離は 1.30m（両車の半幅の和 0.65+0.65）なので、
-  // それを割ったら接触は避けられない。割る前に打ち切って FollowLayer へ返し、
-  // オフセットを 0 に戻してから側を選び直させる（諦めと同じ出口を使う）。
-  // ⚠️ committed でも打ち切る。ここは側の反転ではなく **中止** なので latch とは別。
-  // ⚠️ 0 で無効。退行の形は「近づけずに追い越しが一度も成立しない」。
-  //    その場合は 1.10 -> 0.90 -> 0.0 と下げる。
-  {
-    const double abort_th =
-      get_bb_double(config().blackboard, "param_overtake_abort_clearance_m", 0.0);
-    // ⚠️ **縦の条件が要る。** これが無いと「相手が 17-19m 先に居るのに横だけ近い」
-    //    場面で中止し、ローカルで 6.2-6.5周 -> 3.63周 に悪化した（実測、発火12回。
-    //    例: 実クリアランス1.04m で gap=19.13m）。縦に離れていれば横は無関係。
-    //    kAbortGapM は接触距離 2.064m に余裕を足した値。
-    constexpr double kAbortGapM = 6.0;
-    if (abort_th > 1e-3 && maneuver_started_s_ > 0.0 &&
-        true_rival_clearance < abort_th && dbg_gap > 0.0 && dbg_gap < kAbortGapM)
-    {
-      static rclcpp::Clock ab_clock(RCL_STEADY_TIME);
-      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ab_clock, 1000,
-                           "🛑 追い越しを中止: 実クリアランス %.2fm が接触幅 %.2fm を割った "
-                           "(ego_lat=%.2f, front_lat=%.2f, gap=%.2fm)",
-                           true_rival_clearance, abort_th,
-                           ego_lateral_from_base, front_vehicle_lateral_dbg, dbg_gap);
-      // 打ち切りと同じ後始末（側をゼロに戻し、見送り期間を置いて選び直させる）。
-      maneuver_started_s_ = 0.0;
-      committed_maneuver_length_ = 0.0;
-      side_sign_ = 0.0;
-      stall_since_s_ = 0.0;
-      giveup_until_s_ = now_s + kGiveupCooldownSec;
-      giveup_from_timeout_ = true;
-      giveup_x_ = ego_odom_ptr->pose.pose.position.x;
-      giveup_y_ = ego_odom_ptr->pose.pose.position.y;
-      retry_length_scale_ = std::min(retry_length_scale_ * 1.2, kMaxRetryLengthScale);
-      return BT::NodeStatus::FAILURE;   // FollowLayer（減速して相手のリアに追従）へ落とす
-    }
-  }
 
   // 【横に出切るまでは相手に詰めない・2026-07-31 実測で追加】
   // true_rival_clearance（＝いま現実に空いている中心線間の横距離）は、これまで

@@ -341,15 +341,8 @@ void BtNavigatorNode::init_ros_interfaces()
       // 判断だけに使う（オフセットの上限には使わない。2026-08-01 に真横のレイを
       // 上限へ使ってペナルティ 6->15件に悪化させた前科があるが、あれは量も用途も別）。
       free_space_min_ = *std::min_element(msg->data.begin(), msg->data.begin() + 8);
-      // 【前方は「1本」ではなく「扇」で見る・2026-08-10 race77 で修正】
-      // data[0](真正面) だけだと、少し横にずれた相手をレイが素通りする。実測:
-      //   race77 のクラウドでスタートダッシュの発火が **1tick だけ**で終わり、
-      //   その後 gap=2.01m（接触距離 2.064m の内側）で緊急停止＝既に触れていた。
-      //   ローカル診断では 前方レイ=8.00m(最大＝空き) / 前車gap=1.04m となり、
-      //   **レイが前の車を捉えていない**ことが確認できた。
-      // ⚠️ 315/0/45 の3本の最小（扇）にしたら **斜めのレイが壁を拾って** ローカルで
-      //    3.35m を返し、空いている場面でも「塞がっている」と誤判定した（実測）。
-      //    真正面の1本だけに戻す。ローカルでは 8.00m(最大＝空き) を正しく返す。
+      // data[0] は真正面のレイ（最大8m）。**V2X に載らない NPC もここには映る**ので、
+      // スタートダッシュの「前が塞がっているか」判定はこれで見る。
       free_space_front_ = msg->data[0];
       free_space_stamp_ = this->now();
     });
@@ -698,12 +691,6 @@ void BtNavigatorNode::init_behavior_tree()
   // 真正面レイ(最大8m)がこれ以下なら「前が塞がっている」とみなす。
   blackboard_->set("param_start_dash_blocked_m",
                    this->declare_parameter<double>("start_dash_blocked_m", 7.5));
-  // 実クリアランス(中心線間)がこれを割ったら追い越しを中止する[m]。0 で無効。
-  blackboard_->set("param_overtake_abort_clearance_m",
-                   this->declare_parameter<double>("overtake_abort_clearance_m", 0.0));
-  // スタートダッシュ中、実測レイで見た障害物と車体側面のあいだに残す距離[m]。
-  blackboard_->set("param_start_dash_wall_keep_m",
-                   this->declare_parameter<double>("start_dash_wall_keep_m", 0.5));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
   start_dash_boost_min_offset_m_ =
     this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
