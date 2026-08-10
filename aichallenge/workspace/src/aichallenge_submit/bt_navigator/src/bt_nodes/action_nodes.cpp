@@ -1358,7 +1358,29 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
     const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
     const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
-    applied = std::clamp(applied, -std::max(0.0, -lb - margin), std::max(0.0, ub - margin));
+    double bound_left = std::max(0.0, ub - margin);
+    double bound_right = std::max(0.0, -lb - margin);
+    // 【スタートダッシュだけは実測レイで縛る・2026-08-10 相手(79)/上位(74) の実測から】
+    // マップ由来のコリドーはグリッド直後の直線で右 2.0m しか申告せず、margin 0.8 を
+    // 引いて **1.2m で頭打ち**になっていた（実測では 0.85m しか出ていない）。
+    // ところが両チームとも発進 4-8秒で lat -2.0〜-2.5m まで出している:
+    //     相手(79) +2s -1.03 -> +4s **-2.54** -> +6s -2.51 -> +8s -2.11（速度は単調増加）
+    //     上位(74) +4s -0.63 -> +6s **-1.98** -> +8s **-2.34**
+    //   こちらは +4s -0.59 -> +6s -0.55 で、そこで 0.74m/s へ失速して追突している。
+    // course_map によれば直線 s=26-63 の右壁は 3.50m 先なので 2.5m は物理的に安全。
+    // free_space の真横レイ(data[2]/[6]) は **実測**なので、こちらで縛るほうが正しい。
+    // ⚠️ 使うのはスタートダッシュが有効な間だけ。通常走行のコリドーには触れない
+    //    （2026-08-01 に真横のレイをオフセットの上限に使ってペナルティ 6->15件に
+    //      悪化させた前科がある。あれは全区間・全場面に効かせたのが誤りだった）。
+    if (std::abs(start_dash_target(config().blackboard)) > 1e-3) {
+      const double keep = get_bb_double(config().blackboard, "param_start_dash_wall_keep_m", 0.5);
+      constexpr double kHalfWidth = 0.65;
+      const double fs_l = get_bb_double(config().blackboard, "free_space_left", -1.0);
+      const double fs_r = get_bb_double(config().blackboard, "free_space_right", -1.0);
+      if (fs_l >= 0.0) { bound_left = std::max(bound_left, fs_l - kHalfWidth - keep); }
+      if (fs_r >= 0.0) { bound_right = std::max(bound_right, fs_r - kHalfWidth - keep); }
+    }
+    applied = std::clamp(applied, -std::max(0.0, bound_right), std::max(0.0, bound_left));
   }
   config().blackboard->set("applied_offset", applied);
 

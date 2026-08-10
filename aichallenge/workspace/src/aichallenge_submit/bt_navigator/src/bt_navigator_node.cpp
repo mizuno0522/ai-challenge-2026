@@ -701,6 +701,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 実クリアランス(中心線間)がこれを割ったら追い越しを中止する[m]。0 で無効。
   blackboard_->set("param_overtake_abort_clearance_m",
                    this->declare_parameter<double>("overtake_abort_clearance_m", 0.0));
+  // スタートダッシュ中、実測レイで見た障害物と車体側面のあいだに残す距離[m]。
+  blackboard_->set("param_start_dash_wall_keep_m",
+                   this->declare_parameter<double>("start_dash_wall_keep_m", 0.5));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
   start_dash_boost_min_offset_m_ =
     this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
