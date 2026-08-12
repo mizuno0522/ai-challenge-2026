@@ -806,7 +806,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
   double reverse_steer_max = 0.45;
   // 向きが kHeadingRecoverLimit(60度) 以上崩れたときだけ使う舵の上限[rad]。
   // reverse_steer_max と同じ値にすれば従来動作（開かない）。
-  double reverse_steer_recover_max = 0.45;
+  double heading_recover_steer_max = 0.45;
   getInput("forward_sec", forward_sec);
   getInput("forward_progress_m", forward_progress_m);
   getInput("escape_offset", escape_offset);
@@ -817,7 +817,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
   getInput("reverse_sec", reverse_sec);
   getInput("reverse_steer_gain", reverse_steer_gain);
   getInput("reverse_steer_max", reverse_steer_max);
-  getInput("reverse_steer_recover_max", reverse_steer_recover_max);
+  getInput("heading_recover_steer_max", heading_recover_steer_max);
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
 
   // ベース軌道からの符号付き横ずれ（正=左）。壁に当たるのはコース中心線から
@@ -1117,7 +1117,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
       // ⚠️ 過回転は上の swept >= kMaxReverseYaw(40度) が引き続き打ち切るので、
       //    2026-08-05 の事象（1回の後退で真横〜逆向きまで回る）は再発しない。
       // ⚠️ この上限は |e_psi| > 60度 のときにしか使われない。通常の後退は 0.15 のまま。
-      // reverse_steer_recover_max を reverse_steer_max と同じ値にすれば従来動作へ戻る。
+      // heading_recover_steer_max を reverse_steer_max と同じ値にすれば従来動作へ戻る。
       // ★2026-08-12 第2版: ここで舵を開くのは**誤り**だった。
       //   第1版は |e_psi|>60度 のとき上限を 0.15->0.45 に開いたが、2台ハーネスの
       //   1ペア目で 40度安全弁が 0->24回、スタック検知が 1->13回 に増えた。
@@ -1349,7 +1349,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // |e_psi| が大きいときだけ上限を開く。小さいときは従来どおり reverse_steer_max。
     const double fwd_max =
       (std::abs(e_psi) > kHeadingRecoverLimit)
-        ? std::max(reverse_steer_max, reverse_steer_recover_max)
+        ? std::max(reverse_steer_max, heading_recover_steer_max)
         : reverse_steer_max;
     double fwd_steer = std::clamp(
       kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalation,

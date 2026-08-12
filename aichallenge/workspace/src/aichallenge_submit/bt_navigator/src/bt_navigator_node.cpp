@@ -631,10 +631,13 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("use_planned_pass", use_planned_pass_);
   const double reverse_steer_gain = this->declare_parameter<double>("reverse_steer_gain", 0.30);
   const double reverse_steer_max = this->declare_parameter<double>("reverse_steer_max", 0.45);
-  // 【2026-08-12 race109】向きが60度以上崩れたときだけ使う後退舵の上限。
+  // 【2026-08-12 race109】向きが60度以上崩れたときだけ使う操舵上限。
+  // ⚠️ 使うのは**前進フェーズ**（向きの回復は前進で行う）。旧名 reverse_steer_recover_max
+  //    は「後退の舵を開く」と誤読されるので 2026-08-12 に改名した。後退の舵は
+  //    reverse_steer_max(0.15rad) のまま据え置きで、開く案は否決済み。
   // reverse_steer_max と同値にすれば従来動作。経緯: action_nodes.cpp の該当分岐
-  const double reverse_steer_recover_max =
-    this->declare_parameter<double>("reverse_steer_recover_max", 0.45);
+  const double heading_recover_steer_max =
+    this->declare_parameter<double>("heading_recover_steer_max", 0.45);
   // 【ブースト許可】前方にこの距離以内のライバルが居たらブーストを許可しない。
   // boost_supervisor 側の forward_clearance_m を置き換えるもの（あちらは V2X 配列から
   // 自車を除外しておらず、自車自身との車間0mで常に不許可になっていた）。
@@ -834,7 +837,7 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_low_speed_overtake_speed", low_speed_overtake_speed);
   blackboard_->set("param_reverse_steer_gain", reverse_steer_gain);
   blackboard_->set("param_reverse_steer_max", reverse_steer_max);
-  blackboard_->set("param_reverse_steer_recover_max", reverse_steer_recover_max);
+  blackboard_->set("param_heading_recover_steer_max", heading_recover_steer_max);
   // 【2026-08-12 race113】後退中にコース向きから何度ずれたら後退を打ち切るか[deg]。
   // 0 で無効（従来動作）。経緯: action_nodes.cpp の heading_abort
   blackboard_->set("param_escape_heading_abort_deg",
