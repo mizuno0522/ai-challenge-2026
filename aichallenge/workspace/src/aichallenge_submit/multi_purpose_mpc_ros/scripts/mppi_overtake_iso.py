@@ -209,6 +209,15 @@ SCENARIOS = [
          rival_lat=0.8),
     dict(name="右0.8m・8m先/4.5",   start_wp=200, gap0=8.0,  v_rival=4.5,
          rival_lat=-0.8),
+    # 【遠方からの接近・2026-08-13 追加】初期車間が全部 6-10m だったので、
+    # **旧 trigger_dist(14m) の内側から始まっており**、仕掛けを早める変更を
+    # ハーネスが一切見られなかった（14->20 にしても数値が動かない）。
+    # 速度を持ったまま接近して仕掛ける経路を測るにはこちらが要る。
+    dict(name="遠方20m先/4.5",      start_wp=40,  gap0=20.0, v_rival=4.5),
+    dict(name="遠方18m先/5.5",      start_wp=200, gap0=18.0, v_rival=5.5),
+    dict(name="遠方22m先/5.0",      start_wp=40,  gap0=22.0, v_rival=5.0),
+    dict(name="遠方18m・左0.8",     start_wp=200, gap0=18.0, v_rival=4.5,
+         rival_lat=0.8),
     dict(name="[無効]地点380/4.5",  start_wp=380, gap0=10.0, v_rival=4.5,
          valid=False),
     dict(name="[無効]地点380/5.5",  start_wp=380, gap0=7.0,  v_rival=5.5,
@@ -224,14 +233,17 @@ SCENARIOS = [
 ]
 
 
-def bench(label, ref, scenarios, seeds=2, **over):
+def bench(label, ref, scenarios, seeds=2, tactics=None, **over):
+    """tactics に dict を渡すと TacticsConfig の項目を差し替える
+    （trigger_dist など戦術層の距離を振るため）。"""
     rows = []
     for sc in scenarios:
         rs = []
         kw = {k: v for k, v in sc.items() if k not in ("name", "valid")}
+        tcfg = TacticsConfig(**(tactics or {}))
         for sd in range(seeds):
             cfg = MPPIConfig(seed=sd, **over)
-            rs.append(run_case(ref, cfg, TacticsConfig(), **kw))
+            rs.append(run_case(ref, cfg, tcfg, **kw))
         # seed 間は中央値。passed だけは「両方抜けた」を要求せず多数決。
         agg = {k: float(np.median([r[k] for r in rs]))
                for k in rs[0] if k != "passed"}
@@ -269,6 +281,8 @@ def main():
                     help="車側の加速上限[m/s^2]。AWSIM実測 0.36-0.58")
     ap.add_argument("--sweep", nargs="+", default=None,
                     help="<param> <値...> の形で MPPIConfig の1つを振る")
+    ap.add_argument("--trigger-ab", action="store_true",
+                    help="仕掛ける車間を旧(14/18/20)と新(20/24/28)で比べる")
     args = ap.parse_args()
 
     ref = load_ref(args.half_width)
@@ -276,6 +290,20 @@ def main():
         sc.setdefault("t_max", args.t_max)
         sc.setdefault("plant_a_max", args.plant_a_max)
         sc.setdefault("half_width", args.half_width)
+
+    if args.trigger_ab:
+        # 大小関係 lookahead > stalk_dist > trigger_dist は必ず保つ。
+        old = dict(trigger_dist=14.0, stalk_dist=18.0, lookahead=20.0)
+        new = dict(trigger_dist=20.0, stalk_dist=24.0, lookahead=28.0)
+        a = bench("旧 14/18/20（仕掛けが遅い）", ref, SCENARIOS, args.seeds,
+                  tactics=old)
+        b = bench("新 20/24/28（早く仕掛ける）", ref, SCENARIOS, args.seeds,
+                  tactics=new)
+        print("\n--- まとめ ---")
+        for lab, r in (("旧 14/18/20", a), ("新 20/24/28", b)):
+            print(f"{lab:16s} 抜き {r['n_pass']}/{r['n']}  前進 {r['progress']:5.1f}m  "
+                  f"遅い {100*r['frac_slower']:4.1f}%  走路外 {r['off_track']:.2f}m")
+        return
 
     if args.sweep:
         name, vals = args.sweep[0], [float(v) for v in args.sweep[1:]]

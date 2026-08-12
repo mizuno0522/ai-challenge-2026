@@ -175,6 +175,74 @@ def slow_sec(e):
 
 STALL_SEC = 2.0   # [s] 遭遇中にこれだけ止まっていたら「自分の失敗」
 
+# ---------------------------------------------------------------------------
+# 【コミット窓・2026-08-13】追い越し区間だけに絞った指標
+#
+# 構成の前提は「通常走行は MPC / 復帰はルールベースの独自ノード / MPPI は追い越しの
+# ときだけ」。ところが上の遭遇窓は **相手に 15m 以内へ近づいた瞬間**から始まるので、
+# MPC が普通に追走しているだけの時間が大量に混ざる。実際 mppi_controller の稼働率は
+# 数%〜10%程度（[追越/緊急/余韻] の実測で 追越 2.1〜8.3%）で、遭遇窓の大半は
+# **評価したい制御器が握っていない時間**になる。
+#
+# そこで遭遇の中から「実際に横へ出て仕掛けている区間」だけを切り出す。
+# ⚠️ 窓は **両アームで同一に計算できなければならない**。base 側には MPPI の
+#    engage 信号が存在しないので、`/control/mppi_engaged` では窓を切れない
+#    （切ると base の窓が空になり比較が成立しない）。自車の横変位で定義する。
+#    閾値は戦術層の engage_min_offset と同じ 0.5m。
+COMMIT_OFF = 0.5     # [m] これ以上線から出ていたら「仕掛けている」
+COMMIT_DROP = 0.7    # [s] 閾値を下回ってこれだけ続いたらコミット終了
+
+
+def commit_window(e):
+    """遭遇の中の「仕掛けている区間」の添字 [i0, i1] を返す。無ければ None。
+
+    gaps / vs / offs は同じ添字で揃っている（encounters() で同時に append）。
+    """
+    offs, vs = e['offs'], e['vs']
+    i0 = next((i for i, o in enumerate(offs) if abs(o) >= COMMIT_OFF), None)
+    if i0 is None:
+        return None
+    i1, below_since = len(offs) - 1, None
+    for i in range(i0, len(offs)):
+        if abs(offs[i]) >= COMMIT_OFF:
+            below_since = None
+            continue
+        if below_since is None:
+            below_since = vs[i][0]
+        elif vs[i][0] - below_since >= COMMIT_DROP:
+            i1 = i
+            break
+    return (i0, i1)
+
+
+def commit_stats(e):
+    """コミット窓の中だけで測る。窓が無い遭遇は None（＝一度も仕掛けなかった）。"""
+    w = commit_window(e)
+    if w is None:
+        return None
+    i0, i1 = w
+    ts = [t for t, _ in e['vs'][i0:i1 + 1]]
+    vv = [v for _, v in e['vs'][i0:i1 + 1]]
+    gg = e['gaps'][i0:i1 + 1]
+    oo = e['offs'][i0:i1 + 1]
+    if len(ts) < 2:
+        return None
+    dur = ts[-1] - ts[0]
+    stopped = 0.0
+    for (ta, va), (tb, _) in zip(e['vs'][i0:i1 + 1], e['vs'][i0 + 1:i1 + 2]):
+        if va < 1.0 and 0 < tb - ta < 1.0:
+            stopped += tb - ta
+    return dict(
+        sec=dur,
+        # 仕掛けている間の速度。勝っているチームの署名は「近いのに速い」
+        # （[[gap_is_chasing_speed_not_pace]] 追走中 7.2-8.2m/s）。
+        v_med=statistics.median(vv),
+        # 仕掛けている間に車間をどれだけ詰めたか[m/s]。負なら離されている。
+        closing=(gg[0] - gg[-1]) / dur if dur > 0 else 0.0,
+        max_off=max(abs(o) for o in oo),
+        stopped=stopped,
+    )
+
 
 def verdict(e):
     """遭遇の判定。**「相手が離れた」を無条件に対象外にしてはいけない。**
@@ -210,6 +278,12 @@ def score(encs):
     dur = lambda e: e['end'][1] - e['t0']          # noqa: E731
     judged = passed + lost
 
+    # コミット窓（追い越し区間のみ）。判定対象 = PASS + LOST に限る。
+    cw = [(e, commit_stats(e)) for e in judged]
+    committed = [(e, c) for e, c in cw if c is not None]
+    never = [e for e, c in cw if c is None]
+    c_pass = [c for e, c in committed if e['verdict'] == 'PASS']
+
     return dict(
         n=len(encs),
         n_pass=len(passed),
@@ -221,6 +295,17 @@ def score(encs):
         stopped=[slow_sec(e) for e in judged],
         max_off=[max(abs(o) for o in e['offs']) for e in judged],
         lost_sec=sum(slow_sec(e) for e in encs),
+        # --- 追い越し区間のみ ---
+        c_n=len(committed),
+        c_never=len(never),
+        # 仕掛けた遭遇のうち抜けた割合。分母を「仕掛けた回数」にするので
+        # 「そもそも仕掛けなかった」は別枠になる（ゲート不具合はここに出る）。
+        c_rate=(100.0 * len(c_pass) / len(committed)) if committed else float('nan'),
+        c_sec=[c['sec'] for _, c in committed],
+        c_v=[c['v_med'] for _, c in committed],
+        c_closing=[c['closing'] for _, c in committed],
+        c_off=[c['max_off'] for _, c in committed],
+        c_stopped=[c['stopped'] for _, c in committed],
     )
 
 
@@ -286,6 +371,15 @@ def report(name, encs, show_list=False):
     print(f"  遭遇の長さ       中央 {med(sc['t_all']):6.1f}s")
     print(f"  遭遇中に止まった 中央 {med(sc['stopped']):6.1f}s  全遭遇の合計 {sc['lost_sec']:.0f}s")
     print(f"  出せた横位置     中央 {med(sc['max_off']):6.2f}m")
+    print(f"  --- 追い越し区間のみ（|横|>={COMMIT_OFF}m の間）---")
+    print(f"  仕掛けた {sc['c_n']}件 / 仕掛けなかった {sc['c_never']}件"
+          f"   **仕掛けた中の成功率 {sc['c_rate']:.0f}%**")
+    print(f"  区間の長さ       中央 {med(sc['c_sec']):6.1f}s")
+    print(f"  区間中の速度     中央 {med(sc['c_v']):6.2f}m/s   "
+          f"(上位チームは追走中 7.2-8.2)")
+    print(f"  区間中の詰め     中央 {med(sc['c_closing']):+6.2f}m/s  (負なら離されている)")
+    print(f"  区間中の停止     中央 {med(sc['c_stopped']):6.1f}s")
+    print(f"  区間中の横位置   中央 {med(sc['c_off']):6.2f}m")
 
 
 def main():
@@ -334,6 +428,15 @@ def main():
         print(f"  抜くまで中央 {med(sa['t_pass']):5.1f}s → {med(sb['t_pass']):5.1f}s")
         print(f"  遭遇中の停止 {med(sa['stopped']):5.1f}s → {med(sb['stopped']):5.1f}s (中央)")
         print(f"  横位置 中央  {med(sa['max_off']):5.2f}m → {med(sb['max_off']):5.2f}m")
+        print(f"\n  --- 追い越し区間のみ ---")
+        print(f"  仕掛けた回数 {sa['c_n']:5d}  → {sb['c_n']:5d}   "
+              f"(仕掛けなかった {sa['c_never']} / {sb['c_never']})")
+        print(f"  仕掛け成功率 {sa['c_rate']:5.0f}% → {sb['c_rate']:5.0f}%")
+        print(f"  区間中の速度 {med(sa['c_v']):5.2f}  → {med(sb['c_v']):5.2f} m/s  "
+              f"← 勝ち筋はここ（[[gap_is_chasing_speed_not_pace]]）")
+        print(f"  区間中の詰め {med(sa['c_closing']):+5.2f}  → {med(sb['c_closing']):+5.2f} m/s")
+        print(f"  区間の長さ   {med(sa['c_sec']):5.1f}  → {med(sb['c_sec']):5.1f} s")
+        print(f"  区間中の横位置 {med(sa['c_off']):3.2f} → {med(sb['c_off']):3.2f} m")
         print("\n  ⚠️ 遭遇は独立でない（1回抜き損ねると以降の交通が変わる）。"
               "擬似反復として読むこと。\n"
               "  ⚠️ 各アーム3本以上で取ること。1本ずつの比較は "

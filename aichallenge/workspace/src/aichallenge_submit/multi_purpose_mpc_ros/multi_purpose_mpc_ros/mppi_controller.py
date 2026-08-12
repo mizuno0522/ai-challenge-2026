@@ -101,13 +101,29 @@ class MppiControllerNode(Node):
         self._ref_built_from = None
         # 戦術層（ACC + 追い越し）。bt_navigator から移してきたもので、横シフトは
         # 経路をずらすのではなく MPPI のコストのバイアスとして渡す。
-        self._tactics = RaceTactics(TacticsConfig(
+        # ⚠️【既定値は TacticsConfig と必ず揃えること・2026-08-13】
+        #    ここの declare_parameter の既定が dataclass の既定を**上書きする**。
+        #    実際 trigger_dist を core 側だけ 14->20 にしても、ここが 14 のままで
+        #    一切効かなかった（core/mppi.py の w_cte/w_obs で既に同じ罠を踏んでいる）。
+        #    lookahead / stalk_dist は元々ここに無く dataclass 既定が使われていたので、
+        #    3つ揃えて振れるように明示した。
+        #    大小関係 lookahead > stalk_dist > trigger_dist を壊さないこと（下でチェック）。
+        _tcfg = TacticsConfig(
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
+            lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
+            stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
             pass_clearance=self.declare_parameter("pass_clearance", 1.7).value,
             max_offset=self.declare_parameter("max_offset", 2.5).value,
             stalk_offset=self.declare_parameter("stalk_offset", 0.8).value,
             kappa_hard_max=self.declare_parameter("kappa_hard_max", 0.13).value,
-        ))
+        )
+        if not (_tcfg.lookahead > _tcfg.stalk_dist > _tcfg.trigger_dist):
+            self.get_logger().warn(
+                f"[戦術] 距離の大小関係が壊れている: lookahead={_tcfg.lookahead:.1f} > "
+                f"stalk={_tcfg.stalk_dist:.1f} > trigger={_tcfg.trigger_dist:.1f} "
+                "を満たしていない。lead を見つける前に仕掛ける/寄せる前に仕掛ける、"
+                "といった不整合が起きる")
+        self._tactics = RaceTactics(_tcfg)
         self._tac_diag = ""
         self._last_tick_t = None
 

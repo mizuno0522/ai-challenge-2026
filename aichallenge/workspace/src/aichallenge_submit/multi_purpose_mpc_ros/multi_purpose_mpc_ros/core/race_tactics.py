@@ -30,6 +30,9 @@ import numpy as np
 @dataclass
 class TacticsConfig:
     # --- lead 判定 ---
+    # ⚠️ 大小関係 lookahead > stalk_dist > trigger_dist を必ず保つこと
+    #    （lead を見つける前に仕掛ける / 寄せる前に仕掛ける、という不整合を防ぐ）。
+    #    mppi_controller.py 側に起動時チェックあり。
     lookahead: float = 20.0        # [m] 前方この弧長内の他車を lead 候補にする
     lane_halfwidth: float = 1.6    # [m] 自車ラインから±これ以内 = 進路を塞いでいる
     # [s] lead 判定で他車の横移動をこの時間だけ外挿する。瞬間の横位置だけで見ると、
@@ -43,6 +46,26 @@ class TacticsConfig:
     gap_kp: float = 0.8            # [1/s] 車間誤差 -> 許容速度の補正ゲイン
 
     # --- 追い越し ---
+    # ❌【20m へ早める案は実装して否決・2026-08-13】14/18/20 → 20/24/28 を試した。
+    # 動機は正しかった: BT が追い越しモードだった区間だけを測ると
+    # （`overtake_segment_report.py`）区間中の速度は中央 base 2.68 / mppi 2.29 m/s で、
+    # 上位チームの追走中 7.2-8.2 の3分の1。AWSIM の実加速は全開でも 0.36-0.58m/s²
+    # （[[stopping_costs_15_seconds]]）なので 2→7m/s に 9-14秒かかり、区間長 4.8秒
+    # では戻せない ＝ 減速し切ってから仕掛けたら手遅れ、という理屈。
+    #
+    # だが isolated（`mppi_overtake_iso.py --trigger-ab`、遠方接近シナリオを新設して
+    # 測定）では **退行**した:
+    #     旧 14/18/20  抜き 10/10  前進 174.3m  相手より遅い時間 7.6%
+    #     新 20/24/28  抜き 10/10  前進 171.4m  相手より遅い時間 9.7%
+    #     遠方4件のうち3件が悪化（遠方18m・左0.8 は前進 172→157m）
+    # 理由の見当: `update()` は OVERTAKE に入ると `cap = inf` を返す（速度を落とさない）。
+    # 仕掛けを 20m に早めると **20m 手前から ACC の車間管理が丸ごと外れ**、突っ込んで
+    # から急減速する。実際 最低v が 5.23 → 3.54 に落ちた。
+    # ＝ 早く仕掛けたいなら、先に「OVERTAKE 中も車間に応じた cap を残す」ほうを直すこと。
+    #
+    # ⚠️ isolated には壁もコリドーのクランプも無く両条件とも 10/10 で抜けるので、
+    #    実機の「追い越しモード中にほぼ動かない 36-38%」は再現していない。
+    #    狙った効果そのものは測れていない＝実ハーネスで再評価する余地は残る。
     trigger_dist: float = 14.0     # [m] この車間以内で始動を検討する
     commit_time: float = 0.6       # [s] これだけ追従してから仕掛ける（相手を見極める）
     pass_clearance: float = 1.7    # [m] 抜く相手との必要横クリアランス（車幅1.45+余白）
@@ -50,6 +73,8 @@ class TacticsConfig:
     max_offset: float = 2.5        # [m] 走路に収まる上限
     offset_rate: float = 2.5       # [m/s] 横シフトのランプ速度
     stalk_offset: float = 0.8      # [m] FOLLOW 中に抜ける側へ薄く寄せておく量
+    # trigger_dist より大きく保つこと（仕掛けと同時に横へ出ると offset_rate の
+    # ランプぶん出遅れる）。24 へ上げる案は trigger 20 とセットで否決（上記参照）。
     stalk_dist: float = 18.0       # [m] この車間以内で寄せ始める
     finish_margin: float = 3.0     # [m] 相手がこれだけ後方に下がったら完了
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
