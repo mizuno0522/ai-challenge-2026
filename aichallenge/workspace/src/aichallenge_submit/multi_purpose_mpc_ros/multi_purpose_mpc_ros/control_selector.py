@@ -9,7 +9,9 @@
 新鮮なときだけ**混ぜる。片側が止まっている（起動直後・落ちた・アイドルレートが低すぎる）
 ときに古い値と混ぜると、かえって段差が大きくなるため。
 
-engage 信号は MPPI 側が `/control/overtake_active` に出す。MPPI が選ばれていない間も
+engage 信号は MPPI 側が `/control/mppi_engaged` に出す（2026-08-11 に
+`/control/overtake_active` から分離。あちらは bt_navigator も publish しており、
+BT の追い越し状態で制御器が 7Hz で振動していた）。MPPI が選ばれていない間も
 この信号は出し続ける必要がある（選ばれていないと止まる実装にすると、一度 NMPC へ
 戻ったあと二度と MPPI に入れなくなる）。
 """
@@ -45,7 +47,7 @@ class ControlSelector(Node):
             AckermannControlCommand, "/control/command/control_cmd_mppi",
             self._on_mppi, 1)
         self.create_subscription(
-            Bool, "/control/overtake_active", self._on_engage, 1)
+            Bool, "/control/mppi_engaged", self._on_engage, 1)
         # 【後退脱出は最優先・2026-08-01】後退は bt_navigator の要求を受けて
         # mpc_controller が NMPC 側の出力として代行する。これをクロスフェードで
         # MPPI と混ぜると後退指令が薄まり、楔から抜けられなくなる。要求が来ている
@@ -70,6 +72,14 @@ class ControlSelector(Node):
             GearCommand, "/control/recovery/gear_cmd", self._on_recovery_gear, 1)
         self.create_subscription(
             Bool, "/control/recovery/active", self._on_recovery_active, 1)
+        # 【mpc_controller のギアを中継する・2026-08-11 実測で追加】
+        # 上流は suppress_gear で発行を止めているが、脱出の後退では REVERSE が要る。
+        # 中継が無いと下の「通常時は DRIVE」が常に勝ち、**後退ギアが車に届かない**。
+        # 実測の被害は mpc_controller._publish_gear のコメント参照（0周・v<0.5 97.9%）。
+        self._mpc_gear = None
+        self._mpc_gear_t = None
+        self.create_subscription(
+            GearCommand, "/control/mpc/gear_cmd", self._on_mpc_gear, 1)
         self._pub_gear = self.create_publisher(
             GearCommand, "/control/command/gear_cmd", 1)
 
@@ -115,6 +125,14 @@ class ControlSelector(Node):
             self.get_logger().warn(
                 f"control mode -> {'RECOVERY (最優先)' if self._recovery_active else '通常'}")
 
+    def _on_mpc_gear(self, msg):
+        self._mpc_gear = msg
+        self._mpc_gear_t = self.get_clock().now()
+
+    def _mpc_gear_fresh(self) -> bool:
+        return (self._mpc_gear is not None and self._mpc_gear_t is not None
+                and (self.get_clock().now() - self._mpc_gear_t).nanoseconds / 1e9 < 0.3)
+
     def _on_reverse(self, msg):
         self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
 
@@ -157,10 +175,17 @@ class ControlSelector(Node):
                 self._pub_gear.publish(self._recovery_gear)
             self._blend = 0.0
             return
-        # 通常時は DRIVE を出し続ける（上流が出さなくなったぶんをここが担う）
+        # 通常時は DRIVE を出し続ける（上流が出さなくなったぶんをここが担う）。
+        # ただし mpc_controller が明示的にギアを要求しているならそれを尊重する
+        # （脱出の後退。これが無いと DRIVE が REVERSE を潰す）。
         gear = GearCommand()
         gear.stamp = now.to_msg()
-        gear.command = GearCommand.DRIVE
+        mpc_reverse = False
+        if self._mpc_gear_fresh():
+            gear.command = self._mpc_gear.command
+            mpc_reverse = (gear.command == GearCommand.REVERSE)
+        else:
+            gear.command = GearCommand.DRIVE
         self._pub_gear.publish(gear)
 
         # 復帰直後の落ち着き待ち。ここで渡すと乱れた姿勢のまま追従器が変わる。
@@ -169,8 +194,11 @@ class ControlSelector(Node):
             self._pub.publish(a)
             return
 
-        # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）
-        if self._reverse_active() and fresh_a:
+        # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）。
+        # ⚠️ /control/mpc/reverse_request は **publisher が存在しない**（bt_navigator が
+        #    出しているのは /control/mpc/escape_command）。名前の不一致でこの機構は
+        #    一度も発火していなかった。中継されたギアが REVERSE であることで判定する。
+        if (self._reverse_active() or mpc_reverse) and fresh_a:
             self._blend = 0.0
             self._pub.publish(a)
             return

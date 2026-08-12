@@ -23,6 +23,11 @@ source "/aichallenge/workspace/install/setup.bash"
 # Topics with data (excluding 0-message topics from original bag)
 TOPICS=(
     "/control/command/control_cmd"
+    # 【2026-08-11 追加】脱出の前進相で車が後退したままだったのを race88 で見つけたが、
+    # ギアが原因かどうかを mcap から確認できなかった（このリストに無かった）。
+    # 向きはギアが決める（AWSIM は REVERSE + 正の speed で後退する）ので、
+    # 指令速度だけ見ても前進/後退の区別がつかない。
+    "/control/command/gear_cmd"
     "/clock"
     "/localization/acceleration"
     "/localization/kinematic_state"

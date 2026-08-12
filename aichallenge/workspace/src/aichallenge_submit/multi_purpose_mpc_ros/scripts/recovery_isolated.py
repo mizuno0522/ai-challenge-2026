@@ -89,9 +89,13 @@ def simulate(cfg: RecoveryConfig, wall_x: float, x0: float, y0: float,
         if phases >= cfg.max_phases:
             return False, t, phases            # 切り返し上限
 
-        # 操舵。前進で「その向きへ直したい」なら正、後退は効きが逆なので反転。
+        # 操舵。後退は効きが逆なので反転。
+        # 【符号をノードに同期・2026-08-10】head_err は「参照線よりどれだけ左を向いているか」
+        # なので、向きを戻す舵は **負** 。以前は +head_err で、5シナリオすべてで
+        # 開始時より方位誤差を増やしたまま「脱出できた」と出していた
+        # （+10°→+52°, +103°→+138°）。成功判定が速度だけなのでこの試験は気付けなかった。
         head_err = (yaw - path_yaw + math.pi) % (2 * math.pi) - math.pi
-        fwd = cfg.heading_gain * head_err
+        fwd = -cfg.heading_gain * head_err
         steer = fwd if not phase_reverse else -fwd
         steer = max(-cfg.steer_max, min(cfg.steer_max, steer))
         # 1相で回りすぎない（移植し忘れて逆走させた保護）

@@ -70,6 +70,22 @@ class StuckRecovery(Node):
         self._arm_speed = self.declare_parameter("arm_speed", 2.0).value
         self._armed = False
         self._race_started = False
+        # 【スタートラインで後退させない・2026-08-10 実測で追加】
+        # 上の arm_speed はまさにこれを防ぐための条件だったのに、`_race_started` を
+        # OR で足したことで迂回されていた。/awsim/state が Start になった時点で武装し、
+        # スタンディングスタートの車は 0.5m/s を超えるまで 1.5秒以上かかるので、
+        # 「指令9.60・車速0.00」が stuck_duration を満たしてしまう。
+        # 実測(run 20260810-231552, レース開始からの秒):
+        #     +1s  指令9.60 車速0.00（通常の発進待ち）
+        #     +2〜9s 復帰が作動 → 車速 -0.59m/s、起点から 1.02m **後退**
+        #     +13s ようやく前向きに起点を通過 ＝ 約10秒の損失
+        # ラップ1が上位との差の全部なので([[lap1_is_the_only_gap_left]])これは大きい。
+        # 一度でも走れた後は従来どおり即座に検知する。まだ走っていない間だけ、
+        # レース開始からこの時間は検知を待つ（グリッドで塞がれた場合も待つだけで、
+        # 猶予が切れれば復帰は効く）。
+        self._start_grace_sec = self.declare_parameter("start_grace_sec", 5.0).value
+        self._race_start_time = None
+        self._has_driven = False
         # 【前の車に詰まっているだけなら復帰しない・2026-08-02 実測で追加】
         # 検知条件「指令速度が高いのに車速がほぼ0」は、壁に楔状に嵌まった状態と
         # **前の車に塞がれて並んでいる状態**を区別できない。後者で後退しても
@@ -134,6 +150,11 @@ class StuckRecovery(Node):
         self._odom = None
         self._traj = None
         self._cmd_speed = 0.0          # 追従器が出している速度指令
+        self._plan = None              # 追従対象の軌道（速度つき）
+        self._plan_speed = 0.0         # 直近点の計画速度＝「計画は動けと言っている」
+        self._plan_stamp = None
+        # 計画がこの時間より古ければ無いものとして扱う（生成器が落ちた場合の保険）。
+        self._plan_stale_sec = self.declare_parameter("plan_stale_sec", 1.0).value
         self._heading_err = 0.0
         self._active = False
         self._phase_reverse = True
@@ -159,6 +180,22 @@ class StuckRecovery(Node):
         self.create_subscription(
             Trajectory, "/planning/scenario_planning/raw_trajectory",
             self._on_traj, traj_qos)
+        # 【「動きたい」は指令ではなく計画から取る・2026-08-10 実測で修正】
+        # 検知の wants_to_move は最終指令 /control/command/control_cmd を見ていたが、
+        # **車が楔に嵌まると追従器自身が 0.00 を出す**ので、この条件は原理的に
+        # 成立しない。run 20260810-231552 の実測（mcap をデコードして確認）:
+        #     t= 29.1〜604.2 の 575.1秒、最終指令の speed は中央値も最大も 0.00
+        #     同じ間 bt_navigator は v_traj=9.60 を出し続け、車は (89615.0, 43163.6)
+        #     から動かず wall ペナルティ 276.7秒。復帰は t=9秒の1回しか発火していない
+        #     （その時点ではまだ指令が出ていたため）
+        # これは bt_navigator の IsStuck を独立ノードへ移すときの取りこぼしで、
+        # 向こうは指令を一切見ず ego_speed と has_moved_ だけで判定している。
+        # condition_nodes.cpp にも「追従は v_cmd=12.50m/s を計算 / それでも実際の
+        # control_cmd は 93% が 0.00m/s」と実測が残っていた。
+        # 追従対象の軌道の速度を見れば、どの追従器を使っていても同じ意味になる。
+        self.create_subscription(
+            Trajectory, "/planning/scenario_planning/trajectory",
+            self._on_plan, traj_qos)
         self.create_subscription(
             Bool, "/control/recovery/enable", self._on_enable, 1)
         # AWSIM の走行状態。"Start"/"Running" 相当になるまでスタック検知そのものを
@@ -191,6 +228,28 @@ class StuckRecovery(Node):
         """最寄り点を1つ持っておく。方位誤差はここから毎tick計算する。"""
         self._traj = [(p.pose.position.x, p.pose.position.y) for p in msg.points] \
             if msg.points else None
+
+    def _on_plan(self, msg):
+        self._plan = [(p.pose.position.x, p.pose.position.y,
+                       float(p.longitudinal_velocity_mps)) for p in msg.points] \
+            if msg.points else None
+        self._plan_stamp = self.get_clock().now()
+
+    def _update_plan_speed(self, pose):
+        """自車の直近の計画点が要求している速度。止まれと計画されているなら 0 になる。"""
+        stale = (self._plan_stamp is None
+                 or (self.get_clock().now() - self._plan_stamp).nanoseconds / 1e9
+                 >= self._plan_stale_sec)
+        if not self._plan or stale:
+            self._plan_speed = 0.0
+            return
+        x, y = pose.position.x, pose.position.y
+        best, bv = float("inf"), 0.0
+        for px, py, pv in self._plan:
+            d = (px - x) ** 2 + (py - y) ** 2
+            if d < best:
+                best, bv = d, pv
+        self._plan_speed = abs(bv)
 
     def _update_heading_error(self, pose):
         if not self._traj:
@@ -257,12 +316,15 @@ class StuckRecovery(Node):
         if st in ("Start", "Running", "Race", "Started"):
             if not self._race_started:
                 self.get_logger().info(f"レース開始を検知（/awsim/state = {st}）")
+                self._race_start_time = self.get_clock().now()
             self._race_started = True
 
     # ------------------------------------------------------------------
     def _detect(self, now, v) -> bool:
         """「動きたいのに動けていない」が stuck_duration 続いたか。"""
-        wants_to_move = self._cmd_speed >= self._stuck_cmd_speed
+        # 指令か計画のどちらかが「動け」と言っていれば足りる。楔では指令が 0 に落ちる。
+        wants_to_move = (self._cmd_speed >= self._stuck_cmd_speed
+                         or self._plan_speed >= self._stuck_cmd_speed)
         not_moving = abs(v) < self._stuck_speed
         if not (wants_to_move and not_moving):
             self._slow_since = None
@@ -281,8 +343,11 @@ class StuckRecovery(Node):
         self._phase_xy = (pose.position.x, pose.position.y)
         self._phase_yaw = _yaw(pose.orientation)
         self._slow_since = None
+        # 指令と計画を両方残す。楔では指令が 0 に落ちるので、どちらで検知できたのかが
+        # 分からないと「効いているのか」を後から判定できない。
         self.get_logger().warn(
-            f"復帰開始: 後退から（方位誤差 {self._heading_err:+.2f}rad）")
+            f"復帰開始: 後退から（方位誤差 {self._heading_err:+.2f}rad, "
+            f"指令={self._cmd_speed:.2f} 計画={self._plan_speed:.2f}m/s）")
 
     def _finish(self, now, why):
         self._active = False
@@ -297,6 +362,7 @@ class StuckRecovery(Node):
         pose = self._odom.pose.pose
         v = float(self._odom.twist.twist.linear.x)
         self._update_heading_error(pose)
+        self._update_plan_speed(pose)
 
         if not self._armed and (self._race_started or abs(v) >= self._arm_speed):
             self._armed = True
@@ -305,9 +371,21 @@ class StuckRecovery(Node):
                     "レース開始" if self._race_started
                     else f"{self._arm_speed:.1f}m/s に到達"))
 
+        if abs(v) >= self._arm_speed:
+            self._has_driven = True
+
         if not self._active:
             self._pub_active.publish(Bool(data=False))
             if not self._enabled or not self._armed:
+                return
+            # まだ一度も走れていないなら、発進の猶予が切れるまでは検知しない。
+            # 開始時刻が取れていないときは猶予を課さない（塞がれて永久に武装しない、の裏返しで
+            # 「永久に検知しない」を作らないため）。
+            if (not self._has_driven and self._start_grace_sec > 0.0
+                    and self._race_start_time is not None
+                    and (now - self._race_start_time).nanoseconds / 1e9
+                    < self._start_grace_sec):
+                self._slow_since = None
                 return
             if self._cooldown_until is not None and now < self._cooldown_until:
                 return
@@ -357,9 +435,22 @@ class StuckRecovery(Node):
                 self._phase_xy = (pose.position.x, pose.position.y)
                 self._phase_yaw = _yaw(pose.orientation)
 
-        # 操舵。前進で「左へ向き直したい」なら左に切る＝正。後退は効きが逆なので反転。
+        # 操舵。後退は効きが逆（ヨーレート = v*tan(δ)/L で v<0）なので反転する。
         # |方位誤差| > 90度なら舵は飽和し、後退＋前進の繰り返しが自然と切り返しになる。
-        fwd_equiv = self._heading_gain * self._heading_err
+        #
+        # 【符号が逆だった・2026-08-10 実測とBTとの突き合わせで修正】
+        # _heading_err は「自車が参照線からどれだけ左を向いているか」(ego_yaw - path_yaw)。
+        # 元のコードは前進で steer = +heading_err、つまり**さらに左へ**切っていた。
+        # 検証1（scripts/recovery_isolated.py を拡張して脱出宣言時の方位誤差を測定）:
+        #     現行 +10°→+52°, +30°→+72°, +60°→+106°, +85°→+130°, +103°→+138°
+        #     反転 +10°→ +0°, +30°→ +0°, +60°→ +18°, +85°→ +43°, +103°→ +61°
+        #   現行は5シナリオ全部で「始めたときより曲がって」終わる。所要時間は反転側が同等以下。
+        # 検証2（bt_navigator の実績実装との突き合わせ）: あちらの ego_heading_error は
+        #   path_yaw - ego_yaw と**定義が逆**で、後退の舵は -kHeadingRecoverGain*e_psi。
+        #   こちらの記法に直すと +gain*_heading_err で、元のコードとは符号が反対だった。
+        # 実レース(run 20260810-235759)では復帰が25回連発し、開始時の方位誤差が
+        # ±1.4 → ±2.5 → ±3.0rad と発散していた（＝その場で回っていた）。
+        fwd_equiv = -self._heading_gain * self._heading_err
         steer = fwd_equiv if not self._phase_reverse else -fwd_equiv
         steer = max(-self._steer_max, min(self._steer_max, steer))
         # この相で既に回った量が上限に達していたら舵を抜く（真っ直ぐ下がる）。

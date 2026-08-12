@@ -61,6 +61,29 @@ class MPPIConfig:
     lp_cutoff_hz: float = 0.0
     lp_order: int = 2
 
+    # --- 【近接時だけ探索を広げる・2026-08-11 段階Aの実測で追加】 ---
+    # 既定の設定は **低速で回避候補を1本も生成できない**。停止した相手が3m先に居る
+    # 状況で K=256 本のロールアウトを直接数えた実測（横1.45m確保して縦に追い越す本数）:
+    #     自車0.5m/s  既定(dt0.08, sigma0.055) …   0/256   先読み 3.1m(a_max実測値時)
+    #                 sigma0.40 単独           …   0/256
+    #                 sigma0.40 + dt0.15       …  56/256
+    #     自車6.0m/s  既定                     … 110/256   ← 速度が出ていれば既定で足りる
+    # ＝ 閉塞時にだけ探索を広げればよく、常時広げてはいけない。清走での実測:
+    #     既定                 cte p95 0.18  方位p95 0.128  平均 8.0m/s
+    #     sigma0.40+dt0.15     cte p95 2.33  方位p95 2.399  平均 4.2m/s  ← 破綻寸前
+    # 0 で無効（既定＝従来と1bitも変わらない）。
+    close_sigma_steer: float = 0.0   # [rad] 近接時の操舵ノイズ
+    close_rollout_dt: float = 0.0    # [s]   近接時のロールアウト刻み
+    close_speed_mps: float = 1.5     # 自車がこれ以下、かつ
+    close_gap_m: float = 6.0         # 前方この距離以内に他車が居るとき発動
+    # 【予測用の加速上限・同日】ロールアウトは a_max=1.5 を使うが、AWSIM の実加速は
+    # 全開でも 0.36-0.58m/s²（[[stopping_costs_15_seconds]]）。3倍楽観な加速を前提に
+    # すると先読み距離が水増しされ、実際には到達できない回避案を評価してしまう。
+    # ⚠️ a_max は **出力の加速指令のクリップにも使われている**ので下げてはいけない
+    #    （下げると本当に加速しなくなる）。予測にだけ使う値をここで分ける。
+    # 0 で無効（a_max をそのまま使う＝従来動作）。
+    rollout_a_max: float = 0.0
+
     # --- 車両 ---
     length: float = 1.087
     delta_max: float = np.deg2rad(32.0)
@@ -74,12 +97,35 @@ class MPPIConfig:
     v_min_corner: float = 2.5
 
     # --- コスト重み ---
-    w_cte: float = 3.0
+    # ⚠️ 【ノードと必ず揃えること・2026-08-11】mppi_controller.py が declare_parameter で
+    #    w_cte / w_obs を上書きするので、ここが違うと **単体試験は走らない設定を測る**。
+    #    実際 w_cte=3.0(コア) と 150.0(ノード) で最適な w_obs が 10000 と 30000 に割れた。
+    #    w_obs は「線を離れる代償」との比で決まるので、w_cte と対で調整すること。
+    w_cte: float = 150.0
     w_head: float = 20.0
     w_speed: float = 6.0
     w_prog: float = 1.0
     w_bound: float = 400.0
-    w_obs: float = 800.0
+    # 【800 -> 10000・2026-08-11 段階Bの実測で変更】
+    # 800 では **止まった車をすり抜けるほうが安い**。相手が10m先・自車6m/s での
+    # コスト内訳（各群の最小値、K=256のロールアウトを直接分類して測定）:
+    #     すり抜け(横<0.5m)  総 4606 = 他車由来 1505 + それ以外 2446
+    #     回避(横>=1.45m)    総 9710 = 他車由来    0 + それ以外 9659
+    #   ＝ 線を離れる代償 7213 に対し、他車ペナルティは最大 1505 しかない。
+    #      避けるほうが2倍高いので、避けないのが最適解になっていた。
+    # 閉ループ（停止車を置いた通過試験）:
+    #     w_obs=  800  通過せず（真横 0.05〜0.45m ＝ すり抜け）
+    #     w_obs= 5000  詰まりからは通過(2.4s/1.46m)、接近時は不足(1.31m)
+    #     w_obs=10000  両方通過 2.3〜2.4秒・横 1.50〜1.56m （w_cte=3 のとき）
+    # ノード実設定(w_cte=150)で測り直した結果 -> **30000**:
+    #     w_obs=  800  不通過（横 0.06〜0.30m）
+    #     w_obs=10000  詰まりは通過(2.4s)、接近時 1.41m で不足
+    #     w_obs=30000  両方通過 2.3〜2.4秒・横 1.62〜1.63m  ← 採用
+    #     w_obs=60000  避けすぎ。詰まりの通過が 9.6秒・終端 2.7m/s に落ちる
+    # 清走への影響は無し（他車が居なければこの項は 0）:
+    #     障害物なし  cte p95 0.18 / ジッタ 0.0297 / 平均 8.0m/s ← 800 と完全に同一
+    #     他車2台     cte p95 0.19 -> 0.63、平均 8.0 -> 7.9m/s（＝避けている）
+    w_obs: float = 30000.0
     w_dsteer: float = 30.0
     w_steer: float = 40.0
     w_wall: float = 200.0
@@ -165,6 +211,7 @@ class MPPI:
         self.u_nom = np.zeros((cfg.horizon, 2))
         self.u_nom[:, 1] = cfg.v_max
         self._total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+        self._close_active = False   # 直近の solve で近接広探索が効いたか（診断用）
 
         # 入力リフティング用の補間行列。ノットのみサンプリングして N 点へ展開する。
         if cfg.steer_knots and cfg.steer_knots >= 2:
@@ -201,15 +248,19 @@ class MPPI:
         # 零位相にするため双方向にかける（片方向だと遅れがそのまま探索の偏りになる）
         return sosfiltfilt(self._sos, eps, axis=-1)
 
-    def _sample(self) -> np.ndarray:
-        """[K, N, 2] の制御サンプルを作る。操舵はノット空間で引いてから展開する。"""
+    def _sample(self, sigma_steer: Optional[float] = None) -> np.ndarray:
+        """[K, N, 2] の制御サンプルを作る。操舵はノット空間で引いてから展開する。
+
+        sigma_steer を渡すと、その周期だけ探索幅を差し替える（近接時の広探索）。
+        """
         cfg = self.cfg
         K, N = cfg.num_samples, cfg.horizon
+        sig = cfg.sigma_steer if sigma_steer is None else sigma_steer
         if self._lift is not None:
-            eps_knot = self._rng.normal(0.0, cfg.sigma_steer, size=(K, cfg.steer_knots))
+            eps_knot = self._rng.normal(0.0, sig, size=(K, cfg.steer_knots))
             d_steer = eps_knot @ self._lift.T                      # [K, N]
         else:
-            d_steer = self._rng.normal(0.0, cfg.sigma_steer, size=(K, N))
+            d_steer = self._rng.normal(0.0, sig, size=(K, N))
         d_v = self._rng.normal(0.0, cfg.sigma_vcmd, size=(K, N))
         # ロールアウト前にフィルタする。ここが LP-MPPI の要点で、
         # 平滑化を後段(smooth_window)に置くのとは別物。
@@ -220,19 +271,25 @@ class MPPI:
         u[:, :, 1] = np.clip(self.u_nom[None, :, 1] + d_v, 0.0, cfg.v_max)
         return u
 
-    def _rollout(self, state: np.ndarray, u: np.ndarray):
-        """運動学自転車モデルで K 本を一括前進。戻り値は [K, N] の軌跡。"""
+    def _rollout(self, state: np.ndarray, u: np.ndarray,
+                 rollout_dt: Optional[float] = None):
+        """運動学自転車モデルで K 本を一括前進。戻り値は [K, N] の軌跡。
+
+        rollout_dt を渡すとその周期だけ刻みを差し替える（近接時の先読み延長）。
+        """
         cfg = self.cfg
         K, N = u.shape[0], u.shape[1]
         x = np.full(K, state[0]); y = np.full(K, state[1])
         psi = np.full(K, state[2]); v = np.full(K, state[3])
-        dt = cfg.rollout_dt
+        dt = cfg.rollout_dt if rollout_dt is None else rollout_dt
+        # 予測にだけ使う加速上限（出力のクリップには a_max を使い続ける）
+        a_hi = cfg.rollout_a_max if cfg.rollout_a_max > 0.0 else cfg.a_max
 
         X = np.empty((K, N)); Y = np.empty((K, N))
         PSI = np.empty((K, N)); V = np.empty((K, N))
         for n in range(N):
             delta = u[:, n, 0]
-            a = np.clip(cfg.throttle_kp * (u[:, n, 1] - v), cfg.a_min, cfg.a_max)
+            a = np.clip(cfg.throttle_kp * (u[:, n, 1] - v), cfg.a_min, a_hi)
             v = np.maximum(0.0, v + a * dt)
             psi = psi + v * np.tan(delta) / cfg.length * dt
             x = x + v * np.cos(psi) * dt
@@ -241,7 +298,8 @@ class MPPI:
         return X, Y, PSI, V
 
     def _cost(self, X, Y, PSI, V, u, obstacles,
-              lateral_offset: float = 0.0, speed_cap: float = float("inf")) -> np.ndarray:
+              lateral_offset: float = 0.0, speed_cap: float = float("inf"),
+              rollout_dt: Optional[float] = None) -> np.ndarray:
         cfg, ref = self.cfg, self.ref
         K, N = X.shape
 
@@ -297,7 +355,9 @@ class MPPI:
         # 他車。経路フレームの楕円で見る。等方円だと横に大きすぎ、実際には安全な
         # 並走を脅威と誤認して壁側へ逃げる圧力になる。
         if obstacles is not None and len(obstacles):
-            t = (np.arange(N) + 1) * cfg.rollout_dt
+            # ⚠️ ロールアウト刻みを差し替えたときは他車の予測もその刻みに合わせる。
+            #    静止した相手では影響しないが、動く相手でずれると幻の位置を避ける。
+            t = (np.arange(N) + 1) * (rollout_dt or cfg.rollout_dt)
             for ox, oy, ovx, ovy in obstacles:
                 # 横速度は時定数で頭打ちにする（旋回中の他車が走路を斜めに横断する幻を防ぐ）
                 lat_scale = cfg.obs_pred_lat_tau * (1.0 - np.exp(-t / cfg.obs_pred_lat_tau))
@@ -335,9 +395,29 @@ class MPPI:
         """
         cfg = self.cfg
         state = np.asarray(state, dtype=float)
-        u = self._sample()
-        X, Y, PSI, V = self._rollout(state, u)
-        cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap)
+        # 【近接時だけ探索を広げる】既定は close_* が 0 なので従来と同一。
+        # 判定は「自車が遅い」かつ「進行方向の前方に他車が近い」。横に居るだけの車では
+        # 発動しない（真横の追い越し中に探索を広げるとジッタで自分の追い越しを壊す）。
+        sig, dt_c = None, None
+        if (cfg.close_sigma_steer > 0.0 or cfg.close_rollout_dt > 0.0):
+            if float(state[3]) <= cfg.close_speed_mps and obstacles:
+                c, s_ = np.cos(state[2]), np.sin(state[2])
+                for ox, oy, *_ in obstacles:
+                    dx, dy = ox - state[0], oy - state[1]
+                    lon = c * dx + s_ * dy
+                    lat = -s_ * dx + c * dy
+                    if 0.0 < lon <= cfg.close_gap_m and abs(lat) <= 3.0:
+                        sig = cfg.close_sigma_steer or None
+                        dt_c = cfg.close_rollout_dt or None
+                        self._close_active = True
+                        break
+                else:
+                    self._close_active = False
+            else:
+                self._close_active = False
+        u = self._sample(sig)
+        X, Y, PSI, V = self._rollout(state, u, dt_c)
+        cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap, dt_c)
 
         # 重み付き平均。最小コストを引いてから exp するのは数値安定のため。
         w = np.exp(-(cost - cost.min()) / cfg.temperature)

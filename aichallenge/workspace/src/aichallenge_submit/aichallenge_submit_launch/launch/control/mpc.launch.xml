@@ -20,8 +20,18 @@
   <arg name="use_mppi" default="false"/>
   <arg name="vehicle_id" default=""/>
   <!-- HYBRID_PP でも同じ理由でセレクタ経由にする（出口を1つに絞る） -->
+  <!-- 【USE_STUCK_RECOVERY を条件に足す・2026-08-10 実測で修正】
+       reference.launch.xml は use_stuck_recovery だけでも control_selector を起動するのに、
+       ここの条件に入っていなかったため NMPC が直接 /control/command/control_cmd へ出ていた
+       （run 20260810-231552 のログ: "use normal ackermann control command
+       (topic=/control/command/control_cmd)"）。結果:
+         ・セレクタの購読先 control_cmd_nmpc に1通も届かず、通常時のセレクタは無言
+         ・復帰中だけセレクタが同じトピックへ割り込む＝publisher が2つ
+         ・mpc_controller の suppress_gear が False のままなので DRIVE を出し続け、
+           復帰の REVERSE ギアを上書きする（control_selector.py のギアのコメントと同じ罠）
+       出口をセレクタ1つに絞る、という元の設計どおりに戻す。 -->
   <arg name="nmpc_command_topic"
-       default="$(eval &quot;'/control/command/control_cmd_nmpc' if ('$(var use_mppi)' == 'true' or '$(env HYBRID_PP false)' == 'true') else '/control/command/control_cmd'&quot;)"/>
+       default="$(eval &quot;'/control/command/control_cmd_nmpc' if ('$(var use_mppi)' == 'true' or '$(env HYBRID_PP false)' == 'true' or '$(env USE_STUCK_RECOVERY false)' == 'true') else '/control/command/control_cmd'&quot;)"/>
 
   <node pkg="multi_purpose_mpc_ros" exec="run_mpc_controller.bash"
         name="mpc_controller" output="screen"

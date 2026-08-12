@@ -89,7 +89,11 @@ class MppiControllerNode(Node):
             w_head=self.declare_parameter("w_head", 20.0).value,
             w_speed=self.declare_parameter("w_speed", 6.0).value,
             w_prog=self.declare_parameter("w_prog", 1.0).value,
-            w_obs=self.declare_parameter("w_obs", 800.0).value,
+            # 【800 -> 30000・2026-08-11 実測】800 では止まった車を **すり抜けるほうが安い**。
+            # 線を離れる代償に対して他車ペナルティが桁で足りていなかった。
+            # 閉ループの通過試験（この w_cte=150 の下で）: 800 不通過 / 30000 は 2.3〜2.4秒で通過
+            # （横 1.62m）/ 60000 は避けすぎて 9.6秒・2.7m/s。詳細は core/mppi.py の w_obs。
+            w_obs=self.declare_parameter("w_obs", 30000.0).value,
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
         )
         self._cfg = cfg
@@ -170,7 +174,15 @@ class MppiControllerNode(Node):
 
         self._cmd_pub = self.create_publisher(
             AckermannControlCommand, "/control/command/control_cmd_mppi", 1)
-        self._engage_pub = self.create_publisher(Bool, "/control/overtake_active", 1)
+        # 【専用トピックへ分離・2026-08-11 実測で修正】
+        # 以前は "/control/overtake_active" に出していたが、そこは
+        # bt_navigator_node.cpp:368 も publish している（MPC の overtake_mode 用）。
+        # control_selector は engage をそこで受けていたため、**BT の追い越し状態が
+        # 変わるたびに制御器が MPPI へ飛んでいた**。実測(1台走行・他車ゼロ):
+        #     MPPI は engaged=False 稼働率0.0% と報告しているのに
+        #     control mode -> MPPI / -> NMPC が各441回（約63秒で882回 ≒ 7Hz の振動）
+        # 制御器の切替は MPPI 自身の判断だけで決めるべきなので、口を分ける。
+        self._engage_pub = self.create_publisher(Bool, "/control/mppi_engaged", 1)
 
         self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
         self.get_logger().info(

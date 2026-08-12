@@ -191,6 +191,32 @@ class MPCController(Node):
     # 本当に閊えていて1cmも動けない場面で永久に反転できなくなる。
     ESCAPE_MIN_PHASE_SEC = 1.5    # s
     ESCAPE_MIN_PHASE_M = 1.0      # m
+    # 【前進相は「実際に前へ出てから」数える・2026-08-11 race88(敗北)の実測で追加】
+    # 後退から前進へ切り替えた瞬間、車はまだ -1.38m/s（AWSIM の後退上限）で下がって
+    # いる。a_max=1.37m/s^2 では速度が 0 になるまでに約1.0秒かかるので、
+    # bt_navigator の前進相 2.5秒のうち実際に前へ進めるのは1.4秒しかない。
+    # 実測(autoware(88).log t=218.33→220.84):
+    #     Escape phase switched FWD->REV (elapsed=2.5s, travelled=**0.08m**, peak=1.38m/s)
+    #     前進相の実車速が負だったサンプル 53/123 (43% ≒ 1.08秒)
+    #     peak=1.38 は abs() で測った**後退の**速度。前進なら 1.39 を超えられる
+    # 一方で後退相は 3.9秒で 4.26m ちゃんと下がれている。**動けないのは前進側だけ**で、
+    # その結果「14秒かけて正味4.80m」＝後退ぶんしか稼げず 🏳️諦める に落ちていた
+    # （race88 は9回検知して6回諦め）。[[stuck_escape_rocks_in_place]] の再発。
+    # ⚠️ 上の ESCAPE_MIN_PHASE_* のガードは held = (時間 and 距離) の **AND** なので、
+    #    「時間だけ使い切って何も進んでいない相」は保持されない。前進相はまさにこれ。
+    # 前へ出るまでは相が始まっていないものとして起点を送る。0 で無効（従来動作）。
+    #
+    # 【❌ 実測で退行。既定オフに戻した・2026-08-11】
+    # 狙った機構そのものは効いた（前進相の正味 0.08〜0.58m -> 1.00〜1.16m）。
+    # ところが**前進相ごとに最大1.5秒の待ちが増える**ので、脱出の12秒予算に入る
+    # 切り返しの回数が減り、脱出全体はかえって悪化する。
+    #   ローカル2台A/B: 12秒で稼げた正味 中央 2.9m -> 1.8m
+    #   クラウド        race88(OFF) 6.37周/v<0.5 18.1%/検知11・諦め 9
+    #                   race89(ON)  3.27周/v<0.5 35.2%/検知23・諦め18
+    # 「1相あたりの前進」を最大化しても「単位時間あたりの脱出」は改善しない、という
+    # 教訓ごと残す。再挑戦するなら待ち時間を短く(<=0.7s)して同じ2指標で測ること。
+    ESCAPE_FWD_LAUNCH_MAX_SEC = 0.0   # s。0 で無効。1.5 は退行したので既定に戻さないこと
+    ESCAPE_FWD_LAUNCH_MPS = 0.05      # m/s。これを超えたら「前へ出た」
     # 【失敗を重ねたら遠くまで下がる・2026-08-05】
     # bt_navigator 側は失敗回数で後退時間を最大2.5倍に伸ばしているが、こちらの上限が
     # 固定(3.0m/3.5s)なので **エスカレーションが1回目から潰されていた**。実測でも
@@ -484,6 +510,8 @@ class MPCController(Node):
             self.declare_parameter("reverse_cooldown", self.REVERSE_COOLDOWN)
             self.declare_parameter("escape_fwd_speed", self.ESCAPE_FWD_SPEED)
             self.declare_parameter("escape_min_phase_sec", self.ESCAPE_MIN_PHASE_SEC)
+            self.declare_parameter("escape_fwd_launch_max_sec", self.ESCAPE_FWD_LAUNCH_MAX_SEC)
+            self.declare_parameter("escape_fwd_launch_mps", self.ESCAPE_FWD_LAUNCH_MPS)
             self.declare_parameter("escape_min_phase_m", self.ESCAPE_MIN_PHASE_M)
             self.declare_parameter("reverse_dist_escalate", self.REVERSE_DIST_ESCALATE)
             self.declare_parameter("reverse_dist_cap", self.REVERSE_DIST_CAP)
@@ -669,6 +697,8 @@ class MPCController(Node):
                         "escape_fwd_speed": "ESCAPE_FWD_SPEED",
                         "escape_min_phase_sec": "ESCAPE_MIN_PHASE_SEC",
                         "escape_min_phase_m": "ESCAPE_MIN_PHASE_M",
+                        "escape_fwd_launch_max_sec": "ESCAPE_FWD_LAUNCH_MAX_SEC",
+                        "escape_fwd_launch_mps": "ESCAPE_FWD_LAUNCH_MPS",
                         "reverse_dist_escalate": "REVERSE_DIST_ESCALATE",
                         "reverse_dist_cap": "REVERSE_DIST_CAP",
                     }[param.name]
@@ -847,6 +877,8 @@ class MPCController(Node):
         self._reverse_start_xy: Optional[Tuple[float, float]] = None
         self._reverse_cooldown_until: Optional[rclpy.time.Time] = None
         self._reverse_peak_speed = 0.0
+        # 前進相で「実際に前へ出る」のを待つ猶予の期限（ESCAPE_FWD_LAUNCH_* 参照）。
+        self._fwd_launch_until: Optional[rclpy.time.Time] = None
         # 実行中の動作がどちらの向きだったか。_escape_direction が途中で反転したことを
         # 検出して距離・時間の計測を測り直すために持つ。
         self._escape_active_direction = 0.0
@@ -970,6 +1002,9 @@ class MPCController(Node):
         # command in either gear does nothing at all.
         self._gear_pub = self.create_publisher(
             GearCommand, "/control/command/gear_cmd", 1)
+        # セレクタ構成でのギア中継（_publish_gear のコメント参照）。
+        self._gear_relay_pub = self.create_publisher(
+            GearCommand, "/control/mpc/gear_cmd", 1)
 
         # NOTE:評価環境での可視化のためにダミーのトピック名を使用
         self._mpc_pred_pub = self.create_publisher(
@@ -1104,6 +1139,20 @@ class MPCController(Node):
         # gain を掛ける
         cmd.lateral.steering_tire_angle *= self._mpc_cfg.steering_tire_angle_gain_var
         self._command_pub.publish(cmd)
+        # 自分が出した指令を覚えておく（MPC の内部単位＝gain を掛ける前）。
+        # セレクタ構成の echo が「自分の指令そのもの」かどうかの判定に使う。
+        # 判定の意味は _apply_executed_command のコメント参照。
+        # 【単一値ではなく履歴で持つ・2026-08-11 実測で修正】
+        # echo は publish から約1tick遅れて返る。単一値にしておくと、照合する頃には
+        # ここが既に次の指令へ進んでおり、**自分の指令なのに一致しない**＝ゲートが
+        # ほぼ必ず素通りして、結局その古い echo が適用されていた。
+        # 直近数tickのどれかと一致すれば「自分のものが返ってきた」と判定する。
+        hist = getattr(self, "_own_cmd_hist", None)
+        if hist is None:
+            hist = self._own_cmd_hist = []
+        hist.append((float(u[0]), float(u[1])))
+        if len(hist) > 12:
+            del hist[:-12]
 
 
     def _odom_callback(self, msg: Odometry) -> None:
@@ -1294,8 +1343,90 @@ class MPCController(Node):
         mpc = getattr(self, "_mpc", None)
         if mpc is None:
             return
-        steer = float(msg.lateral.steering_tire_angle)
-        speed = float(msg.longitudinal.speed)
+        # 【echo は必ず物理範囲へ丸める・2026-08-11 実測で追加】
+        # ここは **セレクタ構成でだけ** 張られる購読なので、この経路には
+        #     mpc_controller -> control_cmd_nmpc -> selector -> control_cmd -> ここ
+        # という閉ループがある。一方 MPC.py:821-824 の操舵レート制限は
+        #     delta = clip(delta, previous_steering ± max_delta_change)
+        #     previous_steering = delta
+        # と **相対的にしかクリップしない**＝絶対値の歯止めが無い積分器で、基準が
+        # 一度でも実現不能な値になると二度と戻ってこない。
+        # 実測(run 20260811-200446, USE_MPPI=true): 舵角が START の1秒で
+        #   0.8178 -> 792 -> 1.31e6 rad と発散し、全舵角のまま6.5m這って
+        #   ヨーが70度回り壁へ。0周・総移動15.4m。同じビルドでセレクタ無しの
+        #   run 20260811-180152 は v=0 のまま20秒 +0.047rad で微動だにしない。
+        #   周期が 38Hz -> 8Hz へ落ちるのも、止まった後に QP が病的化した**結果**。
+        # 実車の車輪は delta_max を超えられない（AWSIM 側でも飽和する）ので、
+        # 丸めたほうがフィードバックとして正確でもある。1599行の後退脱出の
+        # 引き継ぎが既に同じ clip をしており、そちらに合わせる。
+        # 【MPC の内部状態をコールバックから触らない・2026-08-11 実測で修正】
+        # 起動は MultiThreadedExecutor(num_threads=2) で、制御ループは main スレッド、
+        # このコールバックは executor スレッド。ここで previous_steering / current_control
+        # (warm start) を直接書くと、**QP の組み立て中に作用点と初期解が差し替わる**。
+        # 実測(run 20260811-210147, USE_MPPI=true):
+        #     QP構築 6.00回/tick 求解 6.00回/tick 再試行が起きたtick 100%  ← 91窓中87窓
+        #   に対し、この購読が張られない構成(run 20260811-150715)は
+        #     QP構築 1.00回/tick 再試行 0%                                ← 2695窓中2624窓
+        #   毎tick 6回組み直すので asm が 4.4ms -> 19.3ms に見え、実周期が 13-16Hz へ。
+        #   ⚠️「asm が遅い」も「CPU競合」も誤読だった。健全runは *2台* (qualify 2)、
+        #     こちらは *1台* で、負荷が軽いほうが遅い。組み立て回数が6倍なだけ。
+        # 値は受け取っておき、**制御スレッドの先頭**(_apply_executed_command)で適用する。
+        # 【echo はワイヤ単位なので gain で割る・2026-08-11 実測で修正／これが真因】
+        # _publish_control_command は publish の直前に
+        #     cmd.lateral.steering_tire_angle *= steering_tire_angle_gain_var   (=1.639)
+        # を掛けている（後段の actuation_cmd_converter がそれを前提にしている）。
+        # つまり **トピック上の舵角は MPC の内部単位ではない**。それをそのまま
+        # previous_steering へ書き戻していたので、閉ループ1往復ごとに 1.639倍される。
+        #     0.047 * 1.639^n = 1.31e6  ->  n≈35往復 = 40Hz で 0.87秒
+        #   実測(run 20260811-200446)の「START の1秒で 0.8178 -> 792 -> 1.31e6 rad」と一致。
+        #   ±delta_max で丸めただけの版(run 20260811-210147)では echo が 0.559 で飽和し、
+        #   出力が 0.559*1.639 = 0.916 に張り付いた（実測 |max| 0.907・定常 0.892）。
+        #   車は全舵角のまま這って70度回り壁へ。0周・総移動10.3m。
+        # 同じファイルの 632行/781行は実単位→MPC単位で**gainで割って**いる。ここだけ
+        # 抜けていた。[[hybrid_five_defects_20260802]] の「単位/決定の重複」の系統。
+        # ⚠️ ここで **delta_max に丸めてはいけない**（2026-08-11 の2台A/Bで判明）。
+        #    config の delta_max はモデル側の値で車両の実際の舵角上限ではなく、
+        #    それを超える指令は楔から抜けるときに実際に使われている
+        #    （race94: ワイヤ上限0.916超えが66件・最大1.146、通常構成）。
+        #    丸めると楔で死ぬ。[[steering_clamp_rejected_delta_max_is_not_the_limit]]
+        #    さらに、丸めると下の「自分の指令か」の照合も壊れてゲートが素通りする。
+        #    必要なのは単位換算の除算だけで、これは情報を落とさない。
+        gain = float(self._mpc_cfg.steering_tire_angle_gain_var) or 1.0
+        self._executed_cmd = (float(msg.longitudinal.speed),
+                              float(msg.lateral.steering_tire_angle) / gain)
+
+    def _apply_executed_command(self) -> None:
+        """車へ実際に出ている指令へ内部状態を合わせる（制御スレッドから呼ぶ）。
+
+        自分が選ばれている間は自分の指令とほぼ一致するので実質無害。
+        選ばれていない間だけ意味を持つ。単位は publish しているものと同じ
+        （array_to_ackermann_control_command は u[1] をそのまま入れている）。
+        """
+        echoed = getattr(self, "_executed_cmd", None)
+        if echoed is None:
+            return
+        self._executed_cmd = None
+        mpc = getattr(self, "_mpc", None)
+        if mpc is None:
+            return
+        speed, steer = echoed
+        # 【自分の指令が返ってきただけなら何もしない・2026-08-11 実測で追加】
+        # この同期が意味を持つのは docstring のとおり **自分が選ばれていない間だけ**。
+        # 選ばれている間の echo は自分の指令が1tick遅れて返ってくるだけなのに、
+        # それで previous_steering を毎tick上書きすると、レート制限
+        #     delta = clip(delta, previous_steering ± max_delta_change)
+        # の基準が毎回**古い値へ巻き戻る**＝実効の操舵レートが落ちる。ここは
+        # [[steer_rate_is_the_lateral_bottleneck]] で横方向の律速と実測済みの箇所。
+        # 実測(run 20260811-212541, 単位修正後): 最高速は 1.76->9.50m/s まで戻ったが
+        # スタック検知40回・v<0.5 45.3%・ラップ1が463秒。
+        # なお MPPI は今日の全runで `稼働率0.0%`＝NMPC が常に選ばれており、
+        # この経路は一度も必要になっていない。一致している間は触らないのが正しい。
+        # ⚠️ 単一値との比較では効かない。echo は約1tick遅れて返るので、照合する頃には
+        #    最新値が次の指令へ進んでおり一致しない（実測でゲートがほぼ素通りしていた）。
+        #    直近12tickの履歴のどれかと一致すれば「自分のものが返ってきた」と見る。
+        for own in reversed(getattr(self, "_own_cmd_hist", [])):
+            if abs(steer - own[1]) < 1e-3 and abs(speed - own[0]) < 1e-2:
+                return
         mpc.previous_steering = steer
         last_u = getattr(self, "_last_u", None)
         if last_u is not None:
@@ -1403,12 +1534,47 @@ class MPCController(Node):
     def _publish_gear(self, command: int) -> None:
         # セレクタを挟む構成では発行者をセレクタ1つに絞る。3つが出していると
         # DRIVE が REVERSE を上書きして後退できない（2026-08-02 実測）。
+        # 【捨てずにセレクタへ渡す・2026-08-11 実測で修正】
+        # 抑止したまま「何も出さない」ので、セレクタ構成では**脱出の後退ギアが
+        # 車に一度も届いていなかった**（セレクタは DRIVE を無条件に出し続ける）。
+        # 実測(run 20260811-194255, USE_MPPI=true): 平均 0.02m/s・v<0.5 97.9%・0周。
+        # MPPI の稼働率は 0.0% だったので、壊していたのはセレクタ経路のこの穴。
+        # 出口は1つのままにしつつ、こちらの意図はセレクタへ転送する。
+        # 【中継は状態なので毎tick出し直す・2026-08-11 実測で追加】
+        # この関数は遷移でしか呼ばれない（呼び出しは4箇所、いずれも脱出の開始/終了）。
+        # ところが受け手の control_selector は `_mpc_gear_fresh()` = **0.3秒以内**を
+        # 要求する level 判定なので、後退ギアは publish から 0.3秒で失効し、残りの
+        # 約3.5秒の後退相はセレクタ既定の DRIVE に戻る。DRIVE + 正の速度指令は
+        # AWSIM では **前進** なので（[[awsim_control_interface_facts]]）、脱出の
+        # 後退相はそのまま障害物へ突っ込む動作になる。
+        # 実測(run 20260811-205422, USE_MPPI=true, 発散修正後): スタック検知21回・
+        # v<0.5 47.2%・最高 2.63m/s・0周。edge で出して level で読む非対称が原因。
+        # 意図は状態なので毎tick流す（_control から _republish_gear_relay で呼ぶ）。
+        self._gear_command = command
         if getattr(self, "_suppress_gear", False):
+            self._republish_gear_relay()
             return
         gear = GearCommand()
         gear.stamp = self.get_clock().now().to_msg()
         gear.command = command
         self._gear_pub.publish(gear)
+
+    def _republish_gear_relay(self) -> None:
+        """セレクタ構成で、いま要求しているギアを毎tick中継へ流し直す。
+
+        セレクタ側は鮮度(0.3s)で「まだその要求が生きているか」を判定するので、
+        黙ると DRIVE に戻る。この関数が黙るのは mpc_controller が止まったときだけで、
+        そのときは DRIVE へ戻るのがフェイルセーフとして正しい。
+        """
+        if not getattr(self, "_suppress_gear", False):
+            return
+        pub = getattr(self, "_gear_relay_pub", None)
+        if pub is None:
+            return
+        relay = GearCommand()
+        relay.stamp = self.get_clock().now().to_msg()
+        relay.command = getattr(self, "_gear_command", GearCommand.DRIVE)
+        pub.publish(relay)
 
     def _publish_reverse_command(self) -> None:
         cmd = AckermannControlCommand()
@@ -1479,6 +1645,27 @@ class MPCController(Node):
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
                 self._reverse_peak_speed = 0.0
+                # 前進へ移ったら、実際に前へ出るまで待つ猶予の期限を置く（絶対時刻なので
+                # 起点を送り続けても待ち時間は伸びない）。
+                self._fwd_launch_until = (
+                    now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)
+                    if (self._escape_direction > 0
+                        and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0) else None)
+
+            # 【前進相の計測は前へ出てから】後退の勢いを殺している間は相が始まっていない
+            # ものとして起点を送る。これをしないと相の 2.5秒のうち約1.0秒が減速に食われ、
+            # 正味 0.08m で「進んでいない」と判定されて後退へ戻される（定数のコメント参照）。
+            if (self._fwd_launch_until is not None
+                    and self._escape_active_direction > 0
+                    and self._odom is not None
+                    and now < self._fwd_launch_until
+                    and float(self._odom.twist.twist.linear.x) <= self.ESCAPE_FWD_LAUNCH_MPS):
+                self._reverse_started_at = now
+                self._reverse_start_xy = (pose.x, pose.y)
+                self.get_logger().warn(
+                    "Escape forward launch: まだ前へ出ていないので前進相の計測を待つ "
+                    f"(v={float(self._odom.twist.twist.linear.x):+.2f}m/s)",
+                    throttle_duration_sec=1.0)
 
             elapsed = (now - self._reverse_started_at).nanoseconds / 1e9
             travelled = float(np.hypot(pose.x - self._reverse_start_xy[0],
@@ -1568,6 +1755,11 @@ class MPCController(Node):
         self._reverse_started_at = now
         self._reverse_start_xy = (pose.x, pose.y)
         self._reverse_peak_speed = 0.0
+        # 前進から始まる脱出も同じ扱いにする（相の切替と入口を揃える）。
+        self._fwd_launch_until = (
+            now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)
+            if (self._escape_direction > 0 and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0)
+            else None)
         self.get_logger().warn(
             f"Escape started (dir={'FWD' if self._escape_direction > 0 else 'REV'})")
         self._publish_gear(
@@ -1963,6 +2155,13 @@ class MPCController(Node):
             self._stats.record()
 
         self._control_rate.sleep()
+
+        # セレクタ構成では要求ギアを毎tick流し直す（_publish_gear のコメント参照）。
+        # 抑止していない構成では即 return するので挙動は変わらない。
+        self._republish_gear_relay()
+        # 車へ実際に出ている指令の取り込みも、コールバックではなくここで行う
+        # （_on_executed_command のコメント参照）。購読が無い構成では何もしない。
+        self._apply_executed_command()
 
         if self._should_rebuild_reference_path():
             self._update_reference_path_from_topic()
