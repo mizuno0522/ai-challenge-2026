@@ -76,6 +76,19 @@ class TacticsConfig:
     # trigger_dist より大きく保つこと（仕掛けと同時に横へ出ると offset_rate の
     # ランプぶん出遅れる）。24 へ上げる案は trigger 20 とセットで否決（上記参照）。
     stalk_dist: float = 18.0       # [m] この車間以内で寄せ始める
+    # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
+    # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
+    # 2x2（仕掛け距離 × この旗）で測ると**両方の主効果が負で交互作用も無い**:
+    #     旧14m・ACC無し 174.3m/7.6%   旧14m・ACC維持 171.8m/7.7%
+    #     新20m・ACC無し 171.4m/9.7%   新20m・ACC維持 169.0m/9.9%
+    # ＝ ACC を残しても早い仕掛けは救えない。仮説は否定された。
+    # そもそも効きようがなかった: `required_offset()` は「間隔がちょうど
+    # pass_clearance になる横シフト量」を返すので、**「指令を出し切った」と
+    # 「間隔が pass_clearance に達した」は設計上ほぼ同じ条件**。しかも横シフトの
+    # ランプは offset_rate=2.5m/s で 0.9m を 0.36秒で終える。実測でも
+    # OVERTAKE 451tick 中 cap が効いたのは **18tick(4%)** だけだった。
+    # True にすれば動くが、複雑さに見合う効果は無い。
+    overtake_acc_until_clear: bool = False
     finish_margin: float = 3.0     # [m] 相手がこれだけ後方に下がったら完了
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
     side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
@@ -226,7 +239,27 @@ class RaceTactics:
                 self._enter(self.FREE)
                 self._target_offset = 0.0
             self._ramp(dt)
-            cap = float("inf")      # 抜くのだから速度は落とさない
+            # 【寄り切るまでは車間管理を残す・2026-08-13】
+            # 従来は OVERTAKE に入った瞬間から無条件 cap=inf だった（「抜くのだから
+            # 速度は落とさない」）。だがこれは **まだ相手の真後ろに居る間も
+            # 全開で詰めてよい** ことを意味し、突っ込んでから急減速する形になる。
+            # 実測（isolated で仕掛けを14m->20mに早めたとき）: 最低v 5.23 -> 3.54、
+            # 相手より遅い時間 7.6% -> 9.7% と退行した。早く仕掛けるほど
+            # 「ACC の無い区間」が長くなるので、この副作用が効いてくる。
+            # 横に寄り切るまでは FOLLOW と同じ cap を残し、寄り切ってから開放する。
+            cap = float("inf")
+            if cfg.overtake_acc_until_clear and lead is not None and not (abort or done):
+                g, llat, lspd = lead
+                sep = abs(ego_lat - llat)
+                # 開放条件は2つ。どちらかで足りる:
+                #   1) 実際に横の間隔が取れた（これが本来の目的）
+                #   2) 指令した横シフトを出し切った（走路の都合で 1 に届かない場合の
+                #      逃げ道。ここを塞ぐと [[pass_needs_more_separation_than_we_can_make]]
+                #      の「作れない分離を待ち続ける」に落ちて永久に開放されない）
+                ramped = abs(self.offset - self._target_offset) <= 1e-3
+                if sep < cfg.pass_clearance and not ramped:
+                    target_gap = cfg.min_gap + cfg.time_gap * v
+                    cap = max(0.0, lspd + cfg.gap_kp * (g - target_gap))
             return cap, self.offset, self._diag(lead, cap)
 
         # ---- 前に誰も居ない ----

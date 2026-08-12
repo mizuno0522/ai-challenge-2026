@@ -292,16 +292,21 @@ def main():
         sc.setdefault("half_width", args.half_width)
 
     if args.trigger_ab:
+        # 【2x2で切る】「仕掛ける距離」と「OVERTAKE中もACCを残すか」は交互作用が
+        # ある（早く仕掛けるほど ACC の無い区間が長くなる）。片方だけ振ると
+        # 交互作用が主効果に化けるので、4条件とも取る。
         # 大小関係 lookahead > stalk_dist > trigger_dist は必ず保つ。
-        old = dict(trigger_dist=14.0, stalk_dist=18.0, lookahead=20.0)
-        new = dict(trigger_dist=20.0, stalk_dist=24.0, lookahead=28.0)
-        a = bench("旧 14/18/20（仕掛けが遅い）", ref, SCENARIOS, args.seeds,
-                  tactics=old)
-        b = bench("新 20/24/28（早く仕掛ける）", ref, SCENARIOS, args.seeds,
-                  tactics=new)
+        far = dict(trigger_dist=20.0, stalk_dist=24.0, lookahead=28.0)
+        out = []
+        for lab, tac in (
+                ("旧14m・ACC無し(従来)", dict(overtake_acc_until_clear=False)),
+                ("旧14m・ACC維持", dict(overtake_acc_until_clear=True)),
+                ("新20m・ACC無し", dict(overtake_acc_until_clear=False, **far)),
+                ("新20m・ACC維持", dict(overtake_acc_until_clear=True, **far))):
+            out.append((lab, bench(lab, ref, SCENARIOS, args.seeds, tactics=tac)))
         print("\n--- まとめ ---")
-        for lab, r in (("旧 14/18/20", a), ("新 20/24/28", b)):
-            print(f"{lab:16s} 抜き {r['n_pass']}/{r['n']}  前進 {r['progress']:5.1f}m  "
+        for lab, r in out:
+            print(f"{lab:22s} 抜き {r['n_pass']}/{r['n']}  前進 {r['progress']:5.1f}m  "
                   f"遅い {100*r['frac_slower']:4.1f}%  走路外 {r['off_track']:.2f}m")
         return
 
