@@ -1,0 +1,1351 @@
+#include "bt_navigator/bt_nodes/action_nodes.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <memory>
+#include <vector>
+#include "rclcpp/rclcpp.hpp"
+
+namespace bt_navigator
+{
+
+// =====================================================================
+// 共有ヘルパー（追い越し／巡航／緊急停止で横オフセット処理を一元化）
+//
+// 設計の要点:
+//   横オフセット量 applied_offset を Blackboard の「永続状態」として持つ。
+//   各アクションは自分の目標値（追い越し=offset_d / 巡航=0）に向けて
+//   applied_offset を毎tickレート制限で近づけるだけ。これにより
+//     ・追い越し発動時のせり出し
+//     ・追い越し後のレーン復帰
+//     ・緊急停止との遷移
+//   がすべて時間的に連続になり、横方向のリファレンス不連続（急ステア）を防ぐ。
+//   ※MPC側の障害物回避(use_obstacle_avoidance)はOFF運用のため、この横オフセットが
+//     唯一の回避手段。連続性の担保は安全上クリティカル。
+// =====================================================================
+namespace
+{
+
+using Trajectory = autoware_auto_planning_msgs::msg::Trajectory;
+
+// current を target へ最大 max_delta だけ近づける（レート制限）
+double rate_limit(double current, double target, double max_delta)
+{
+  const double diff = target - current;
+  if (std::abs(diff) <= max_delta) return target;
+  return current + (diff > 0.0 ? max_delta : -max_delta);
+}
+
+// 脱出時に「向きのズレ」を舵へ変換するゲイン[rad/rad]。1.0 なら 26度ズレていれば
+// reverse_steer_max(0.45rad=26度)に飽和する。逆向き(180度)からの復帰では常に飽和し、
+// 後退と前進の繰り返しがそのまま切り返しになる。
+constexpr double kHeadingRecoverGain = 1.0;
+
+// 1回の後退フェーズで許す最大の回頭量[rad]。Δψ = s*tan(delta)/L なので、
+// 舵0.45rad・後退4mだと無制限なら約102度回ってしまい逆走の原因になる。
+// 40度あれば壁に対する角度は十分変えられる。
+constexpr double kMaxReverseYaw = 0.7;
+
+// 脱出方向を決めるときに「前方車が居る」とみなす距離[m]と、その車のために
+// 空けておく幅[m]（両車の半幅の和 1.45m に少し足したもの）。
+// 満オフセットを保持する距離[m]と、その先で0へ戻すまでの距離[m]。
+// 参照線を1周のどこでも連続に保つために要る（詳細は build_offset_trajectory）。
+constexpr double kOffsetHoldLength = 30.0;
+constexpr double kOffsetTaperLength = 20.0;
+
+constexpr double kEscapeRivalRange = 10.0;
+constexpr double kEscapeRivalWidth = 1.6;
+
+// 追い越し中、実クリアランスが足りないまま詰めてよい車間の「速度に依らない下限」[m]。
+// 実際の限界はこれに停止距離 closing^2/(2*abort_decel) を足したもの（ExecuteOvertakeAction）。
+// 車体長(約2m)ぶんは接近速度がゼロでも空けておく必要がある。
+//
+// 【固定6.0mから変更した理由・2026-07-31】旧値は SafetyLayer の release_gap と同じ
+// 6.0m 固定だったが、これは「直線手前のコーナーで相手の直後まで詰める」という
+// 追い越しに唯一有効な準備動作を禁止していた。直線長は30-44mしかなく、6m空けたまま
+// 直線へ入ると速度差0.84m/sでは詰めるだけで終わる（実測 run 20260731-232249：
+// 規則が52回発火し、前走車に張り付いたまま1度も抜けずスタック192tickへ）。
+constexpr double kNoCloseGapM = 6.0;
+
+// 壁までこれ以下しか無いなら、追い越しではなく復帰を優先する[m]。
+// 車体の外接円半径は 0.906m なので、1.20m は実マージン約0.3m の「もう寄れない」状態。
+// この判定は占有格子への実測レイ（ego_room_*）で行う。参照線からの横距離で
+// 判定してはいけない（コーナーでは2-3mずれるのが正常）。
+
+// これより遅い車は「レースの相手」ではなく「動く障害物」として扱う[m/s]。
+// クラウド予選の3台構成は 自車 + 対戦相手 + 遅いコンピューター車 で、後者は
+// 競争相手ではなく進路を塞ぐギミック。実測(run 20260730-213455 の V2X):
+//   d3 = 平均 2.18m/s、周回間の速度ばらつき 0.06m/s（毎周まったく同じ走り）
+//   d2 = 平均 4.23m/s、ばらつき 1.70m/s（対戦相手なので毎周違う）
+// 自車のクリーンなペースは 8-9.5m/s。5.0m/s(18km/h) を境にすると、
+// overtake-ab の 22km/h(=6.1m/s) だけが「相手」、16/12/8km/h は「障害物」になり、
+// 合否が割れた境界と一致する。
+
+// 反応時間[s]。自車速度に比例した余裕（限界車間の第2項）を作る。
+// 制御周期は実測 32-33Hz、MPC の1ステップと合わせて指令が効き始めるまで 0.1-0.2s
+// 相当の遅れがある。前走車が自分の都合で減速しても対応できる最低限として 0.3s。
+
+// Blackboardから double を取得（無ければ既定値）
+double get_bb_double(const BT::Blackboard::Ptr & bb, const std::string & key, double fallback)
+{
+  double v = fallback;
+  bb->get(key, v);
+  return v;
+}
+
+// ベース軌道の最至近点インデックス（全区間探索）
+size_t nearest_index(const Trajectory & traj, double px, double py)
+{
+  size_t idx = 0;
+  double best = std::numeric_limits<double>::max();
+  for (size_t i = 0; i < traj.points.size(); ++i) {
+    const double d = std::hypot(traj.points[i].pose.position.x - px,
+                                traj.points[i].pose.position.y - py);
+    if (d < best) { best = d; idx = i; }
+  }
+  return idx;
+}
+
+// 自車位置に対する最至近点探索（前回インデックス近傍限定版）。
+// 【重要】大きく横オフセットした状態でカーブを進むと、全区間からの素朴な
+// ユークリッド最近傍探索は弧長の前後関係を無視して誤ったインデックスへ
+// 飛ぶことがある（横に3〜4mずれた自車位置に対し、実際は数十m先/後ろの
+// カーブ区間の方が直線距離で近く見えてしまうケース）。これがオフセットの
+// 「巻き戻り」の原因になっていた（gate2で2台目以降の駐車カートに接触する
+// 症状として実測）。前回の探索結果の近傍だけを探すことで、弧長順序に
+// 反した飛躍を防ぐ。ヒントが無い（マニューバ開始直後）場合のみ全区間探索。
+size_t nearest_index_windowed(
+  const Trajectory & traj, double px, double py,
+  bool has_hint, size_t hint, size_t window = 30)
+{
+  if (!has_hint || traj.points.empty()) {
+    return nearest_index(traj, px, py);
+  }
+  const size_t lo = (hint > window) ? hint - window : 0;
+  const size_t hi = std::min(traj.points.size() - 1, hint + window);
+  size_t idx = lo;
+  double best = std::numeric_limits<double>::max();
+  for (size_t i = lo; i <= hi; ++i) {
+    const double d = std::hypot(traj.points[i].pose.position.x - px,
+                                traj.points[i].pose.position.y - py);
+    if (d < best) { best = d; idx = i; }
+  }
+  return idx;
+}
+
+// ベース軌道を、anchor(x,y) を起点に plateau[m] まで滑らかに横スライドさせた軌道を生成する。
+//   anchor直近(s_rel=0)では0、maneuver_length先で plateau に到達するコサインブレンド。
+//   自車(ego_x,ego_y)より後方の点は変形しない（進んできた軌跡を歪めない）。
+//
+//   【anchorを毎tick自車位置にすると何が起きるか】
+//   自車の"今の位置"を起点に取ると、毎tick「ここでオフセット0、この先で全開」が
+//   引き直され続け、自車は常にランプの立ち上がり直後（オフセットほぼ0）を
+//   見せられ続ける。前方車に著しく接近するまで実際の横移動がほとんど進まず、
+//   最後の数mでようやく曲がろうとして間に合わない（＝検知していないように見える）。
+//   マニューバ開始時の自車位置に一度だけ固定したanchorを使うことで、
+//   「そこからmaneuver_length走ったら満オフセット、以降は満オフセット維持」という
+//   固定されたレーンチェンジ区間になり、自車が前進するにつれて確実にオフセットへ
+//   追いつける。
+Trajectory build_offset_trajectory(
+  const Trajectory & base, double ego_x, double ego_y,
+  double plateau, double maneuver_length,
+  double anchor_x, double anchor_y,
+  bool has_closest_idx_hint = false, size_t closest_idx_hint = 0,
+  size_t * out_closest_idx = nullptr)
+{
+  Trajectory out = base;
+  if (out.points.empty() || maneuver_length <= 1e-3) return out;
+
+  const size_t closest_idx = nearest_index_windowed(
+    out, ego_x, ego_y, has_closest_idx_hint, closest_idx_hint);
+  const size_t anchor_idx = nearest_index(out, anchor_x, anchor_y);
+  if (out_closest_idx != nullptr) { *out_closest_idx = closest_idx; }
+
+  std::vector<double> s(out.points.size(), 0.0);
+  for (size_t i = 1; i < out.points.size(); ++i) {
+    const double dx = out.points[i].pose.position.x - out.points[i - 1].pose.position.x;
+    const double dy = out.points[i].pose.position.y - out.points[i - 1].pose.position.y;
+    s[i] = s[i - 1] + std::hypot(dx, dy);
+  }
+  const double s_anchor = s[anchor_idx];
+
+  for (size_t i = 0; i < out.points.size(); ++i) {
+    // 【自車位置で切らない・2026-07-30】以前はここで i < closest_idx を skip して
+    // 「自車より後方は変形しない」としていた。しかしオフセットはアンカー起点の
+    // 弧長で決まるため、自車がアンカーから数m進んだ時点で「自車の1つ手前の点は
+    // 未変形、自車の点は最大1.8mずれ」という段差が、点間隔1mの参照線の上に
+    // できる（＝自車の真下に約60度のキンク）。mpc_controller はこの軌道を
+    // resolution 0.6m で引き直して参照経路にするので、キンクの直上で
+    // get_current_waypoint() が拾う進行方向が壊れ、e_y の符号ごと狂う。
+    // 実測でも「publish 軌道は指令どおり1.80mずれているのに、車は逆側へ動く
+    // （追従比 -0.16〜-0.41、相関 -0.26）」という結果になっていた。
+    // アンカーより後方は s_rel<=0 でオフセット0なので、skip しなければ
+    // 段差は生じない。
+
+    const double s_rel = s[i] - s_anchor;
+    double offset = 0.0;
+    if (s_rel <= 0.0) {
+      offset = 0.0;
+    } else if (s_rel >= maneuver_length) {
+      // 【終端も0へ戻す】平坦部をラップ終端まで伸ばすと、1周を閉じたところ
+      // （s が最大の点と s=0 の点の境目）で同じ段差ができる。オフセットを
+      // 保持する区間の先でなだらかに0へ戻し、参照線をどこでも連続にする。
+      const double s_hold_end = maneuver_length + kOffsetHoldLength;
+      if (s_rel <= s_hold_end) {
+        offset = plateau;
+      } else if (s_rel < s_hold_end + kOffsetTaperLength) {
+        const double nt = (s_rel - s_hold_end) / kOffsetTaperLength;
+        offset = plateau * std::cos(0.5 * M_PI * nt);
+      } else {
+        offset = 0.0;
+      }
+    } else {
+      const double ns = s_rel / maneuver_length;
+      // 【重要】以前は対称な生コサインブレンド 0.5*(1-cos(pi*ns)) を使っていた。
+      // これは s_rel=0 と s_rel=maneuver_length の両方で傾き(=進行方向に対する
+      // 横方向レート、ほぼ操舵角に対応)が0になるS字カーブで、前半は目標側へ
+      // 切り込み、後半は「進行方向を基準線と平行に戻す」ためにわざわざ逆方向へ
+      // 切り戻す（曲率の符号が反転する）。gate2の接近距離が短い場面ではこの
+      // 後半の切り戻しがまだ終わらないうちに前方車へ到達してしまい、切り戻し分
+      // だけ実際の横方向クリアランスを損していた（実測: offset_d/maneuver_length/
+      // Q重み/steer_rate_max/gainをどれだけ変えても毎回寸分違わず同じ地点
+      // (gap≈1.97m)で頭打ちになる不変性の真因。目視確認でも「ステアリングを
+      // ずっと同じ側に切り続ければ普通に避けられる」ことが確認された）。
+      // 傾きが常に同符号（切り戻しなし）の1/4サインカーブへ変更する。
+      // s_rel=0では傾き0（現在の進行方向と滑らかに接続）、s_rel=maneuver_length
+      // に近づくにつれ傾きが最大（＝そこで基準線に対して斜めのまま）になるが、
+      // maneuver_length到達前に前方車へ到達する接近区間ではこちらが優位になる。
+      offset = plateau * (1.0 - std::cos(0.5 * M_PI * ns));  // 単調（切り戻しなし）のイーズインカーブ
+    }
+
+    // 進行方向に対する左側法線 (-dy, dx)
+    double nx = 0.0, ny = 0.0;
+    if (i + 1 < out.points.size()) {
+      const double dx = out.points[i + 1].pose.position.x - out.points[i].pose.position.x;
+      const double dy = out.points[i + 1].pose.position.y - out.points[i].pose.position.y;
+      const double len = std::hypot(dx, dy);
+      if (len > 1e-3) { nx = -dy / len; ny = dx / len; }
+    } else if (i > 0) {
+      const double dx = out.points[i].pose.position.x - out.points[i - 1].pose.position.x;
+      const double dy = out.points[i].pose.position.y - out.points[i - 1].pose.position.y;
+      const double len = std::hypot(dx, dy);
+      if (len > 1e-3) { nx = -dy / len; ny = dx / len; }
+    }
+
+    out.points[i].pose.position.x += nx * offset;
+    out.points[i].pose.position.y += ny * offset;
+  }
+  return out;
+}
+
+}  // anonymous namespace
+
+// =====================================================================
+// EmergencyStopAction (緊急減速：現在の横オフセットは保持しつつ速度をゼロ化)
+// =====================================================================
+EmergencyStopAction::EmergencyStopAction(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+BT::NodeStatus EmergencyStopAction::tick()
+{
+  std::shared_ptr<Trajectory> base_traj_ptr;
+  std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
+  if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
+      base_traj_ptr->points.empty() ||
+      !config().blackboard->get("current_odom", ego_odom_ptr) || !ego_odom_ptr)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  // 緊急停止中は横オフセットを急に戻さず「今のライン」を保持したまま減速する。
+  const double applied_offset = get_bb_double(config().blackboard, "applied_offset", 0.0);
+  const double maneuver_length = get_bb_double(config().blackboard, "param_maneuver_length", 25.0);
+
+  Trajectory stop_traj = build_offset_trajectory(
+    *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    applied_offset, maneuver_length,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y);
+
+  // 【段階的減速に変更・2026-07-28】以前はここで無条件に速度0を焼き込み、さらに
+  // emergency_stop_active を必ず立てて mpc_controller の専用停止経路
+  // (/control/mpc/stop_request → _enable_control=false → a_min一定減速) を駆動していた。
+  // これは車間がどれだけ残っていても必ず完全停止させる挙動で、a_max=1.0m/s^2 という
+  // 極めて鈍い再加速と組み合わさって「接近→急停止→のろのろ再加速→また接近」の
+  // 発振を生み、追い越しどころか前走車に張り付いたままラップが51s→70sへ落ちた。
+  //
+  // 車間に応じて目標速度を絞り、hard_stop_gap を割ったときだけ本当に止める。
+  // 速度は軌道の全点に焼き込む。mpc_controller は軌道の
+  // longitudinal_velocity_mps の最大値を速度上限として解釈するので、この経路だけで
+  // 実車速が落ちる（かつては速度フィールドが無視されていたため停止経路が必須だったが、
+  // _trajectory_speed_cap の導入で軌道側の速度指令が効くようになっている）。
+  double hard_stop_gap = 2.0;
+  double brake_gain = 0.8;
+  getInput("hard_stop_gap", hard_stop_gap);
+  getInput("brake_gain", brake_gain);
+
+  double gap = std::numeric_limits<double>::max();
+  config().blackboard->get("blocking_vehicle_gap", gap);
+
+  const double v_target = (gap <= hard_stop_gap)
+    ? 0.0
+    : std::max(0.0, brake_gain * (gap - hard_stop_gap));
+
+  const float v_target_f = static_cast<float>(v_target);
+  for (auto & p : stop_traj.points) {
+    if (p.longitudinal_velocity_mps > v_target_f) {
+      p.longitudinal_velocity_mps = v_target_f;
+    }
+    p.acceleration_mps2 = 0.0f;
+  }
+  config().blackboard->set("output_trajectory", stop_traj);
+
+  // 完全停止が要るときだけ mpc_controller の専用停止経路を叩く。ここを常時立てると
+  // 上の段階的な速度指令が意味を失い（_enable_control=false は軌道を無視して
+  // a_min で止めきる）、元の急停止に戻ってしまう。
+  const bool need_hard_stop = (gap <= hard_stop_gap);
+  config().blackboard->set("emergency_stop_active", need_hard_stop);
+
+  // THROTTLEマクロに渡すClockは呼び出しを跨いで生存させる必要がある。
+  // *rclcpp::Clock::make_shared() のような毎tick生成の一時オブジェクトは、
+  // マクロ内部のラムダがダングリング参照を捕捉しSIGSEGVを引き起こすため厳禁。
+  static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
+  RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                       throttle_clock, 500,
+                       "🛑 EmergencyStop: gap=%.2fm -> v_target=%.2fm/s%s "
+                       "(holding lateral offset %.2fm).",
+                       gap, v_target, need_hard_stop ? " [HARD STOP]" : "", applied_offset);
+  return BT::NodeStatus::SUCCESS;
+}
+
+// =====================================================================
+// EscapeManeuverAction (スタック脱出：後退なし、横オフセット+低速前進のみ)
+// =====================================================================
+EscapeManeuverAction::EscapeManeuverAction(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+BT::NodeStatus EscapeManeuverAction::tick()
+{
+  std::shared_ptr<Trajectory> base_traj_ptr;
+  std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
+  if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
+      base_traj_ptr->points.empty() ||
+      !config().blackboard->get("current_odom", ego_odom_ptr) || !ego_odom_ptr)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  double escape_offset = 1.5;
+  double escape_side = -1.0;
+  double offset_rate = 0.5;
+  double maneuver_length = 8.0;
+  double escape_speed_kmh = 8.0;
+  double reverse_sec = 1.5;
+  double forward_sec = 2.5;
+  double forward_progress_m = 0.5;
+  double reverse_steer_gain = 0.30;
+  double reverse_steer_max = 0.45;
+  getInput("forward_sec", forward_sec);
+  getInput("forward_progress_m", forward_progress_m);
+  getInput("escape_offset", escape_offset);
+  getInput("escape_side", escape_side);
+  getInput("offset_rate", offset_rate);
+  getInput("maneuver_length", maneuver_length);
+  getInput("escape_speed", escape_speed_kmh);
+  getInput("reverse_sec", reverse_sec);
+  getInput("reverse_steer_gain", reverse_steer_gain);
+  getInput("reverse_steer_max", reverse_steer_max);
+  const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
+
+  // ベース軌道からの符号付き横ずれ（正=左）。壁に当たるのはコース中心線から
+  // 外れた結果なので、脱出の向きはこれを基準に決める（固定方向だと、外れている
+  // のと同じ側へさらに寄せてしまい、下がってはまた同じ壁へ突っ込む）。
+  const double ego_lat = get_bb_double(config().blackboard, "ego_lateral_from_base", 0.0);
+
+  // 【後退フェーズ】壁に鼻から刺さると、横オフセットを付けた「前進」だけでは前方に
+  // 逃げ場がなく抜けられない。まず少し下がって隙間を作ってから横へ逃げる。
+  // MPCは弧長パラメータ化のモデルで後退を表現できない（v_min=0固定）ため、実際の
+  // 後退指令は mpc_controller が /control/mpc/reverse_request を受けて代行する。
+  // ここは「後退したい」という意思表示だけを行う。
+  uint64_t episode = 0;
+  config().blackboard->get("stuck_episode", episode);
+  if (!has_episode_ || episode != last_episode_) {
+    last_episode_ = episode;
+    has_episode_ = true;
+    in_reverse_phase_ = (reverse_sec > 0.0);
+    phase_elapsed_ = 0.0;
+    reverse_cycles_ = 0;
+  }
+
+  // 【切り返し】後退 -> 横オフセット前進 -> まだ抜けられなければまた後退、と交互に繰り返す。
+  // 以前は「エピソードにつき後退1回」だったため、1回(1.5秒/最大2m)で抜けられないと
+  // 以後ずっと前進フェーズに居続け、車速がstuck解除閾値に届かないので新しいエピソードも
+  // 発生せず、二度と後退しないまま永久に固まっていた（3台走行のd1で160秒間、周回・
+  // スタック検知・後退要求の全カウンタが停止するのを実測）。
+  const double ego_x = ego_odom_ptr->pose.pose.position.x;
+  const double ego_y = ego_odom_ptr->pose.pose.position.y;
+
+  // 現在のヨー角（後退中の回りすぎを抑えるために使う）
+  const double ego_yaw = [&]() {
+    const auto & q = ego_odom_ptr->pose.pose.orientation;
+    return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+  }();
+  if (in_reverse_phase_ && !has_reverse_start_yaw_) {
+    reverse_start_yaw_ = ego_yaw;
+    has_reverse_start_yaw_ = true;
+  }
+
+  phase_elapsed_ += dt;
+  if (in_reverse_phase_) {
+    if (phase_elapsed_ >= reverse_sec) {
+      in_reverse_phase_ = false;
+      has_reverse_start_yaw_ = false;
+      phase_elapsed_ = 0.0;
+      forward_start_x_ = ego_x;
+      forward_start_y_ = ego_y;
+    }
+  } else if (phase_elapsed_ >= forward_sec && reverse_sec > 0.0) {
+    // 【進捗で判定する】前進できているなら後退へ戻さない。時間だけで戻していた頃は、
+    // 前進脱出が毎回停止状態から10km/h上限で加速するため forward_sec 内に
+    // stuck解除速度(1.0m/s)へ届かず、進んでいる最中に引き戻されて延々と切り返しを
+    // 繰り返していた（前方が空いていても発生する。3台走行で22サイクルを実測）。
+    const double moved = std::hypot(ego_x - forward_start_x_, ego_y - forward_start_y_);
+    phase_elapsed_ = 0.0;
+    if (moved < forward_progress_m) {
+      in_reverse_phase_ = true;
+      has_reverse_start_yaw_ = false;
+      ++reverse_cycles_;
+    } else {
+      // 進めているので前進を継続し、次の区間をあらためて評価する。
+      forward_start_x_ = ego_x;
+      forward_start_y_ = ego_y;
+    }
+  }
+
+  if (in_reverse_phase_) {
+    // 【後退中の操舵】まっすぐ下がると車体の向きが変わらないので、前進を再開した
+    // 瞬間に同じ壁・同じ車へ戻ってしまう（実測でこのループを確認）。コース中心線へ
+    // 戻る向きへ切る。後退時は操舵の効きが前進と逆で、左に切ると車首は右を向く
+    // （ヨーレート = v*tan(delta)/L, 後退で v<0 のため符号が反転する）。中心線より
+    // 左(ego_lat>0)にいるなら車首を右へ向けたいので左に切る＝符号は ego_lat と同じ。
+    // 失敗を重ねるほど深く切る。ego_lat が小さい（＝中心線付近で他車に閊えている）と
+    // 比例項だけではほぼ直進後退になり、向きが変わらないまま同じ場所へ戻ってしまう。
+    const double escalate = std::min(1.0 + 0.5 * static_cast<double>(reverse_cycles_), 2.5);
+    // 【向きを最優先で戻す・2026-07-29】横ずれ(ego_lat)だけで舵を決めていたため、
+    // 車が逆を向いた状態からは復帰できなかった（横ずれが小さいと舵もほぼ0で、
+    // 切り返しても向きが変わらない。実測 run 20260729-223911 で25回スタック）。
+    // 進行方向のズレ e_psi があるときはそちらを主項にする。前進で e_psi>0（左へ
+    // 向き直すべき）なら左に切る＝正。後退は効きが逆なので符号を反転する
+    // （ヨーレート = v*tan(delta)/L, v<0）。|e_psi|>90度なら舵は飽和し、
+    // 後退＋前進の繰り返しが自然と切り返し（3点ターン）になる。
+    const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+    const double fwd_equiv = kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalate;
+    double steer = std::clamp(-fwd_equiv, -reverse_steer_max, reverse_steer_max);
+
+    // 【後退で回りすぎない】後退中のヨー変化は Δψ = s*tan(delta)/L で、
+    // ホイールベース1.087mだと 舵0.45rad のまま4m下がるだけで約102度回る。
+    // 後退距離を2->4mへ倍にした結果、1回の後退で車体が真横〜逆向きまで
+    // 回ってしまい、そのまま逆走→復帰不能になっていた（利用者の目視報告と一致）。
+    // このフェーズで既に振れたヨー角が上限に達したら、以降は舵を戻して
+    // まっすぐ下がる（下がる距離は稼ぎつつ、向きは壊さない）。
+    const double swept = std::abs(std::remainder(ego_yaw - reverse_start_yaw_, 2.0 * M_PI));
+    if (swept >= kMaxReverseYaw) {
+      steer = 0.0;
+      static rclcpp::Clock swept_clock(RCL_STEADY_TIME);
+      RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), swept_clock, 1000,
+                           "↪️ 後退の回頭を打ち切り: 既に%.0f度回った(上限%.0f度)ので直進で下がる",
+                           swept * 180.0 / M_PI, kMaxReverseYaw * 180.0 / M_PI);
+    }
+    if (reverse_cycles_ >= 2 && std::abs(steer) < 0.15) {
+      // 何度も失敗していて、なお操舵がほぼ0なら向きを変えられていない。
+      // 中心線側（ego_lat の符号）へ最低限の切れ角を与える。
+      steer = (ego_lat >= 0.0 ? 1.0 : -1.0) * 0.25;
+    }
+    config().blackboard->set("reverse_request", true);
+    config().blackboard->set("reverse_steer", steer);
+    config().blackboard->set("escape_direction", -1.0);
+    // 後退中の軌道は使われない（mpc_controllerがMPCごと迂回する）が、下流が空の
+    // トピックを見ないようベース軌道をそのまま流しておく。
+    config().blackboard->set("output_trajectory", *base_traj_ptr);
+    static rclcpp::Clock reverse_clock(RCL_STEADY_TIME);
+    RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                         reverse_clock, 500,
+                         "🔙 スタック脱出: 後退中 (%.1f/%.1fs, cycle=%d, ego_lat=%.2fm, steer=%.3frad)",
+                         phase_elapsed_, reverse_sec, reverse_cycles_, ego_lat, steer);
+    return BT::NodeStatus::SUCCESS;
+  }
+
+  double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
+
+  // 新規のスタック episode 開始（直前までオフセット0=通常走行だった）ならアンカーを固定する。
+  if (std::abs(applied) < 1e-3) {
+    anchor_x_ = ego_odom_ptr->pose.pose.position.x;
+    anchor_y_ = ego_odom_ptr->pose.pose.position.y;
+    has_closest_idx_hint_ = false;
+  }
+
+  // 【エスカレーション】同じ強さの切り返しを繰り返しても抜けられない場面が実測で多く
+  // （最大227秒＝50サイクル以上を空費）、失敗するたびに横オフセットを強める。人間が
+  // 「もっと大きく切り返す」のと同じで、反復回数ではなく1回の実効量を増やす方が効く。
+  const double escalation = std::min(1.0 + 0.5 * static_cast<double>(reverse_cycles_), 2.5);
+  escape_offset *= escalation;
+
+  // 【脱出方向】escape_side=0 は自動。参照経路を「自車が外れている側と逆」へずらすと、
+  // MPCの目標が壁から離れる方向へ動き、自車は中心線へ引き戻される。固定で常に右へ
+  // ずらしていた頃は、右の壁に当たったときにさらに右へ寄せてしまっていた。
+  double side = escape_side;
+  if (std::abs(side) < 1e-3) {
+    // 【空いている側へ逃げる・2026-07-29】以前は「自車が外れている側の逆」＝常に
+    // 中心線へ戻る向きだった。コリドーは左右非対称（実測 ub 最大4.0m / lb 最小-2.4m）
+    // なので、中心線側が狭い場合はわざわざ狭い方へ突っ込むことになる。前方車が
+    // 居ればなおさらで、実際に「空いている方向に進まない」症状として観測された。
+    // 自車位置から左右それぞれに実際に残っている幅を出し、広い方を選ぶ。
+    // 前方が近い相手が居る側はその幅から差し引く（相手の居る側へは逃げない）。
+    const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
+    const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+    const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
+    double room_left = (ub - margin) - ego_lat;
+    double room_right = ego_lat - (lb + margin);
+
+    bool rival_valid = false;
+    double rival_gap = std::numeric_limits<double>::max();
+    double rival_lat = 0.0;
+    config().blackboard->get("front_vehicle_valid", rival_valid);
+    config().blackboard->get("front_vehicle_gap", rival_gap);
+    config().blackboard->get("front_vehicle_lateral", rival_lat);
+    if (rival_valid && rival_gap < kEscapeRivalRange) {
+      if (rival_lat > ego_lat) {
+        room_left = std::min(room_left, rival_lat - ego_lat - kEscapeRivalWidth);
+      } else {
+        room_right = std::min(room_right, ego_lat - rival_lat - kEscapeRivalWidth);
+      }
+    }
+    side = (room_left >= room_right) ? 1.0 : -1.0;
+    static rclcpp::Clock side_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), side_clock, 1000,
+                         "🧭 脱出方向=%s (左の空き%.2fm / 右の空き%.2fm, ego_lat=%.2fm)",
+                         side >= 0.0 ? "左" : "右", room_left, room_right, ego_lat);
+  }
+  // 目標は必ずコリドー内に収める。escape_offset をそのまま出すと、既に壁際に
+  // 居るときに壁の向こう側を目標にしてしまう。
+  double target_offset = (side >= 0.0 ? 1.0 : -1.0) * std::abs(escape_offset);
+  {
+    const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
+    const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+    const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
+    target_offset = std::clamp(target_offset, lb + margin, ub - margin);
+  }
+  applied = rate_limit(applied, target_offset, offset_rate * dt);
+  config().blackboard->set("applied_offset", applied);
+
+  size_t new_closest_idx = 0;
+  Trajectory out = build_offset_trajectory(
+    *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    applied, maneuver_length,
+    anchor_x_, anchor_y_,
+    has_closest_idx_hint_, closest_idx_hint_, &new_closest_idx);
+  closest_idx_hint_ = new_closest_idx;
+  has_closest_idx_hint_ = true;
+
+  // 【前進フェーズもMPCを迂回して直接操舵する】参照線をずらしてMPCに追従させる方式では、
+  // steer_rate_max=0.35rad/s の制約で脱出用の舵角に達するまで約1.3秒かかり、
+  // 切り返しの前進区間がほぼ舵の立ち上がりだけで終わってしまう。さらにQPが
+  // infeasible化しやすい姿勢（壁際・大きな横ずれ）でこそ脱出が必要なのに、
+  // その状況が一番MPCの苦手な条件になる。脱出中は後退と同じく直接指令に切り替える。
+  // 前進時は操舵の効きが後退と逆なので、中心線へ戻すには ego_lat と逆符号に切る。
+  {
+    // 後退フェーズと同じ「前進換算の舵」を使う（あちらは符号を反転して使う）。
+    // 向きのズレ e_psi を主項にしないと逆向きから復帰できない。上のコメント参照。
+    const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+    const double fwd_steer = std::clamp(
+      kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalation,
+      -reverse_steer_max, reverse_steer_max);
+    config().blackboard->set("reverse_request", true);   // = 脱出指令が出ている
+    config().blackboard->set("reverse_steer", fwd_steer);
+    config().blackboard->set("escape_direction", 1.0);
+  }
+
+  // 再衝突を避けるため低速に制限する。後退はMPC側がv_min=0固定のため非対応。
+  const float speed_cap_mps = static_cast<float>(escape_speed_kmh / 3.6);
+  for (auto & p : out.points) {
+    if (p.longitudinal_velocity_mps > speed_cap_mps) {
+      p.longitudinal_velocity_mps = speed_cap_mps;
+    }
+  }
+  config().blackboard->set("output_trajectory", out);
+
+  static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
+  RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                       throttle_clock, 500,
+                       "🆘 スタック脱出中: offset %.2f/%.2fm, speed_cap=%.1fkm/h",
+                       applied, target_offset, escape_speed_kmh);
+  return BT::NodeStatus::SUCCESS;
+}
+
+// =====================================================================
+// FollowBaseTrajectoryAction (通常巡航 + レーン復帰)
+//   目標オフセット=0へレート制限で戻す。追い越し直後はここが復帰動作を担う。
+// =====================================================================
+FollowBaseTrajectoryAction::FollowBaseTrajectoryAction(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+BT::NodeStatus FollowBaseTrajectoryAction::tick()
+{
+  std::shared_ptr<Trajectory> base_traj_ptr;
+  std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
+  if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
+      base_traj_ptr->points.empty() ||
+      !config().blackboard->get("current_odom", ego_odom_ptr) || !ego_odom_ptr)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  double offset_rate = 1.0;
+  double maneuver_length = 25.0;
+  getInput("offset_rate", offset_rate);
+  getInput("maneuver_length", maneuver_length);
+  const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
+
+  // 現在の横オフセットを 0 に向けてレート制限で戻す（＝滑らかなレーン復帰）
+  double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
+  applied = rate_limit(applied, 0.0, offset_rate * dt);
+
+  // 【復帰中もコリドーで頭打ちにする・2026-07-31 実測で追加】
+  // ここは追い越し完了後にオフセットを 0 へ戻す唯一の経路だが、コリドーを一度も
+  // 見ていなかった。offset_rate=1.5m/s に対し車速は 9m/s あるので、戻り切る前に
+  // 数十m進む。クラウド実測(run 20260730-213455 t=292)では -0.90m を抱えたまま
+  // 巡航速度(指令9.17m/s)で s=281m へ入り、壁まで1.33mまで寄って接触している。
+  // その区間のコリドーは片側 1.95m しかなく、0.90m のオフセットは最初から入らない。
+  // 戻る方向にしか動かないので、ここで縮める分には相手へ寄ることはない。
+  {
+    const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
+    const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+    const double margin = get_bb_double(config().blackboard, "param_corridor_margin", 0.8);
+    applied = std::clamp(applied, -std::max(0.0, -lb - margin), std::max(0.0, ub - margin));
+  }
+  config().blackboard->set("applied_offset", applied);
+
+  if (std::abs(applied) < 1e-3) {
+    // 完全に復帰済み：ベース軌道をそのまま出力（通常レーン走行）
+    config().blackboard->set("output_trajectory", *base_traj_ptr);
+    return BT::NodeStatus::SUCCESS;
+  }
+
+  // まだ戻り途中：減衰していくオフセットで軌道を生成し、徐々にレーンへ戻す
+  Trajectory out = build_offset_trajectory(
+    *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    applied, maneuver_length,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y);
+  config().blackboard->set("output_trajectory", out);
+
+  static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
+  RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                       throttle_clock, 500,
+                       "↩️ Returning to lane. Current offset: %.2fm", applied);
+  return BT::NodeStatus::SUCCESS;
+}
+
+// =====================================================================
+// FollowVehicleAction (車間追従：抜けない間は前方車に速度を合わせて張り付く)
+// =====================================================================
+FollowVehicleAction::FollowVehicleAction(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+BT::NodeStatus FollowVehicleAction::tick()
+{
+  std::shared_ptr<Trajectory> base_traj_ptr;
+  std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
+  if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
+      base_traj_ptr->points.empty() ||
+      !config().blackboard->get("current_odom", ego_odom_ptr) || !ego_odom_ptr)
+  {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  // 追従対象が居ないなら何もしない。DrivingLayerのFallbackが通常巡航へ落とす。
+  bool front_valid = false;
+  config().blackboard->get("front_vehicle_valid", front_valid);
+  if (!front_valid) {
+    return BT::NodeStatus::FAILURE;
+  }
+
+  double target_gap = 6.0;
+  double min_gap = 3.0;
+  double gap_gain = 0.6;
+  double max_follow_speed_kmh = 45.0;
+  double offset_rate = 1.0;
+  double maneuver_length = 25.0;
+  getInput("target_gap", target_gap);
+
+  getInput("min_gap", min_gap);
+  getInput("gap_gain", gap_gain);
+  getInput("max_follow_speed", max_follow_speed_kmh);
+  getInput("offset_rate", offset_rate);
+  getInput("maneuver_length", maneuver_length);
+
+  // 【スタート窓では車間を開けにいかない・2026-08-01 本番実測で追加】
+  // グリッドは全車が 1-4m で並ぶので、target_gap(9m) を保とうとすると
+  // 発進直後に指令速度がゼロになる。実測(run 20260801-000646):
+  //   9.7s 車間追従: gap=4.00m (target=9.00m) ego=3.26m/s -> v_cmd=0.00m/s
+  // ブーストがスタート窓の免除で 8.5s に発火した直後にこれが入り、加速を自分で
+  // 打ち消していた（0->8m/s に 151.8秒）。封鎖判定と TTC はスタート窓で緩めたのに、
+  // 止める経路が3つあるうちの *この1つを塞ぎ忘れていた*。
+  // 窓の間は詰まっているのが当然なので、開けにいかず現在の車間を目標にする
+  // （＝相手より遅くはならない）。実際に触れる距離は min_gap が別途守る。
+  {
+    bool in_start = false;
+    config().blackboard->get("in_start_window", in_start);
+    if (in_start) {
+      double gap_now = target_gap;
+      config().blackboard->get("front_vehicle_gap", gap_now);
+      target_gap = std::max(min_gap, std::min(target_gap, gap_now));
+    }
+  }
+  const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
+
+  double gap = std::numeric_limits<double>::max();
+  double closing_speed = 0.0;
+  config().blackboard->get("front_vehicle_gap", gap);
+  config().blackboard->get("front_vehicle_closing_speed", closing_speed);
+
+  const double ego_speed = std::hypot(
+    ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+  // closing_speed は車間が縮まる速さ。負なら前方車のほうが速く離れていく。
+  const double rival_speed = std::max(0.0, ego_speed - closing_speed);
+
+  // 前方車の速度に、車間誤差ぶんの補正を足したものを目標速度にする。
+  // gap > target_gap なら少し速く（詰める）、gap < target_gap なら遅く（開ける）。
+  double v_cmd = rival_speed + gap_gain * (gap - target_gap);
+  if (gap < min_gap) {
+    // 最終防衛線。SafetyLayerの緊急停止に至る前に自分から止まる。
+    v_cmd = 0.0;
+  }
+  v_cmd = std::clamp(v_cmd, 0.0, max_follow_speed_kmh / 3.6);
+
+  // 追従中はレーシングラインへ戻る（横オフセットを0へ）。追い越しに使える横の空きは
+  // ExecuteOvertakeAction がコリドーを見て判断するので、ここで勝手に寄せない。
+  double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
+  applied = rate_limit(applied, 0.0, offset_rate * dt);
+  config().blackboard->set("applied_offset", applied);
+
+  Trajectory out = (std::abs(applied) < 1e-3)
+    ? *base_traj_ptr
+    : build_offset_trajectory(
+        *base_traj_ptr,
+        ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+        applied, maneuver_length,
+        ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y);
+
+  const float v_cmd_f = static_cast<float>(v_cmd);
+  for (auto & p : out.points) {
+    if (p.longitudinal_velocity_mps > v_cmd_f) {
+      p.longitudinal_velocity_mps = v_cmd_f;
+    }
+  }
+  config().blackboard->set("output_trajectory", out);
+
+  static rclcpp::Clock follow_clock(RCL_STEADY_TIME);
+  RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), follow_clock, 1000,
+                       "🚗💨 車間追従: gap=%.2fm (target=%.2fm) ego=%.2fm/s "
+                       "rival=%.2fm/s -> v_cmd=%.2fm/s",
+                       gap, target_gap, ego_speed, rival_speed, v_cmd);
+  return BT::NodeStatus::SUCCESS;
+}
+
+// =====================================================================
+// ExecuteOvertakeAction (追い越し：目標オフセットへレート制限でせり出す)
+// =====================================================================
+ExecuteOvertakeAction::ExecuteOvertakeAction(const std::string & name, const BT::NodeConfig & config)
+  : BT::SyncActionNode(name, config) {}
+
+BT::NodeStatus ExecuteOvertakeAction::tick()
+{
+  std::shared_ptr<Trajectory> base_traj_ptr;
+  std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
+  if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
+      base_traj_ptr->points.empty() ||
+      !config().blackboard->get("current_odom", ego_odom_ptr) || !ego_odom_ptr)
+  {
+    static rclcpp::Clock missing_input_clock(RCL_STEADY_TIME);
+    RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                         missing_input_clock, 1000,
+                         "ExecuteOvertakeAction: Missing required inputs from Blackboard.");
+    return BT::NodeStatus::FAILURE;
+  }
+
+  double offset_magnitude = 1.8;
+  double maneuver_length = 25.0;
+  double offset_rate = 1.0;
+  double rival_side_threshold = 0.2;
+  double default_pass_side = -1.0;
+  double overtake_safety_margin = 2.5;
+  // 【45.0・2026-07-30】旧既定25.0はライバルの巡航(30-32km/h)を下回っており、
+  // 追い越しに着手した瞬間に相手より遅くなっていた。詳細は BtNavigatorNode の
+  // target_speed 宣言箇所のコメント参照。
+  double target_speed_kmh = 45.0;
+  double max_lateral_accel = 5.0;
+  double min_overtake_clearance = 1.45;
+  double corridor_margin = 0.8;
+  double min_straight_margin = 10.0;
+  double max_entry_m = 8.0;
+  double stopped_rival_speed = 1.5;
+  double low_speed_overtake_speed = 4.0;
+  getInput("low_speed_overtake_speed", low_speed_overtake_speed);
+  getInput("min_overtake_clearance", min_overtake_clearance);
+  getInput("min_straight_margin", min_straight_margin);
+  getInput("max_entry_m", max_entry_m);
+  getInput("stopped_rival_speed", stopped_rival_speed);
+  getInput("corridor_margin", corridor_margin);
+  getInput("offset_d", offset_magnitude);
+  getInput("maneuver_length", maneuver_length);
+  getInput("offset_rate", offset_rate);
+  getInput("rival_side_threshold", rival_side_threshold);
+  getInput("default_pass_side", default_pass_side);
+  getInput("overtake_safety_margin", overtake_safety_margin);
+  getInput("target_speed", target_speed_kmh);
+  getInput("max_lateral_accel", max_lateral_accel);
+  const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
+
+  // build_offset_trajectory はオフセットをベース軌道の(x,y)へ弧長（＝アンカーからの
+  // 走行距離）基準で焼き込む。つまりこのマニューバの横方向追従は"時間"ではなく
+  // "距離"で進む。offset_d/maneuver_lengthから、このコサインブレンド曲線が要求する
+  // 最大曲率 kappa_max = offset_d * pi^2 / (2 * maneuver_length^2) を逆算し、
+  // 横加速度 ay = v^2 * kappa が max_lateral_accel を超えない速度 v_safe を求める。
+  // 巡航速度のまま着手すると、接近距離が短い場面（gate2のvehicle2など）では
+  // 実際に追従しきる前に前方車へ到達し、未クリアランスのまま接触する
+  // （offset_d/maneuver_length/Q[e_y]をどれだけ調整しても解消しなかった実測結果）。
+  // 【実効マニューバ長】BtNavigatorNode::update_overtake_viability() が速度から
+  // 決めた値を使う。着手可否の計算と実際に焼き込むマニューバが同じ長さでないと、
+  // 「抜けると判断して着手したのに、指令は入らない長さ」になる。低速では短く
+  // なるので、停止車の手前12mからでも回り込める（実測 run 20260729-225046 の
+  // 失敗ケース）。着手済みのあいだは着手時の値を保持する（途中で長さが変わると
+  // 焼き込み済みの曲線と食い違う）。
+  double maneuver_length_eff =
+    get_bb_double(config().blackboard, "maneuver_length_effective", maneuver_length);
+  {
+    const double applied_now = get_bb_double(config().blackboard, "applied_offset", 0.0);
+    if (std::abs(applied_now) < 1e-3) {
+      committed_maneuver_length_ = maneuver_length_eff;  // 着手のたびに確定
+    } else if (committed_maneuver_length_ > 1e-3) {
+      maneuver_length_eff = committed_maneuver_length_;  // 実行中は固定
+    }
+  }
+  const double kappa_max = std::abs(offset_magnitude) * M_PI * M_PI /
+                            (2.0 * maneuver_length_eff * maneuver_length_eff);
+  // 【コース曲率をここに足してはいけない・2026-07-31 実測で撤回】
+  // setup_in_corner でコーナー内からの着手を許した際、横加速度の予算はコースと
+  // マニューバの和で取るべきだと考えて kappa_ahead_max を足したが、これは誤り。
+  // max_lateral_accel(5.0) は「直線でマニューバ単体が使う予算」として調整された値で、
+  // コース自体は MPC が ay_max=18 で走っている。同じ 5.0 の枠に両方を入れると
+  // コーナーでの v_safe が 4.8m/s まで落ち、着手しても下の「まず減速してから曲がる」
+  // 分岐から出られない。実測(run 20260731-224902)では着手2回とも実行0tickで終わり、
+  // 4周目が 57.5s（比較対象の 47.4s から +10s）に悪化した。
+  // コーナーで膨らむリスクは、オフセットをコリドーで丸める側（壁まで0.39m確保）で
+  // 押さえる。MPC 自身の横加速度制約もその上に乗る。
+  const double v_safe = (kappa_max > 1e-6)
+    ? std::sqrt(max_lateral_accel / kappa_max)
+    : std::numeric_limits<double>::max();
+
+  double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
+
+  // 【参照線から大きく外れている間は追い越しをやめる・2026-08-01】
+  // スタック脱出は「前進速度 0.6m/s かつ姿勢誤差 < 0.8rad」で解除され、*横位置を
+  // 見ていない*。そのため参照線から 3m 外れたまま MPC へ制御が戻り、MPC は
+  // 横誤差3m・低速という最も苦手な条件を渡される。実測(run 20260731-234927、公式判定)
+  // では壁ペナルティ12件すべてがこの状態で、指令オフセット 0.49m に対し実際の横位置は
+  // -3.04m / +3.22m。追い越し中の 11% の時間で 2m 以上外れており、コリドー半幅の
+  // 最小は 1.79m しかない。ペナルティはラップ2に5件・3に3件と連鎖し、1周目と
+  // 5-6周目はゼロ＝一度崩れると数周引きずる。
+  // ここで追い越しを降りると FollowBaseTrajectoryAction へ落ち、オフセットは0へ、
+  // 速度はベース軌道の値に戻る。MPC の仕事を「線へ戻る」ことだけに絞る。
+  //
+  // 判定には ego_lateral_from_base を使ってはいけない。あれは参照線からの横距離で、
+  // コーナーでは 2-3m ずれるのが正常（2026-07-29 の実測「ego_lateral=+2.45m は
+  // 左カーブで自然に生じるもので安全を意味しない」）。正常な旋回中の追い越しまで
+  // 中断してしまう。占有格子へ自車の姿勢でレイを飛ばした実測の空き（ego_room_*）で
+  // 判定すれば、コーナリング由来のズレに汚染されない。
+  // 【この中断も実測で差し戻した・2026-08-01】上のコリドー頭打ちと同じ ego_room_* を
+  // 使っており、同じ理由（真横へのレイがコーナーで狭く出る）で誤発火する。
+  // 壁際で追い越しを降ろすと、その場に留まってスタックへ落ちる経路が増えた。
+  // 「一度崩れると参照線に戻れない」という破綻自体は実在する（run 20260731-234927:
+  // 壁ペナルティ12件、ラップ2に5件・3に3件、指令0.49mに対し実横位置-3.04m）。
+  // ただし直し方はここではない。スタック脱出の解除条件が
+  //     ego_speed_signed > 0.6 && heading_err < 0.8
+  // で *横位置を見ていない* ことが起点なので、脱出後に線へ戻すフェーズを
+  // 別に設けるのが筋（condition_nodes.cpp の IsStuck 解除部を参照）。
+
+  // マニューバ未開始（レーン復帰済み/初回）なら、着手してよいかとその方向をここで一度だけ決める。
+  if (std::abs(applied) < 1e-3) {
+    // 【着手可否のTTCチェックは未着手時の一度きり】
+    // これを毎tick再評価する別ゲート(旧: DrivingLayer側のInverter+IsCollisionImminent)に
+    // していた頃は、TTC=gap/closing_speedのgapがV2X由来で2.00m/3.00m/4.01mのように
+    // 粗く量子化されているせいでTTCが閾値をまたいでチラつき、着手→中断(0へ巻き戻し)を
+    // 繰り返して間に合わなくなっていた。未着手のときだけ判定し、一度着手したら
+    // （毎tick再チェックせず）最後までやり切る。安全上の最終停止はSafetyLayer
+    // （独立してラッチするIsCollisionImminent）が担う。
+    // 【TTCではなく幾何で判定する・2026-07-29】旧実装は
+    //   gap / closing_speed < overtake_safety_margin なら見送り
+    // だったが、closing_speed は「相手が遅いほど大きい」ので、追い越したい場面
+    // ほど着手を拒否する。実測(run 20260729-195249)では gap=19.5m/closing=8.19m/s
+    // で TTC=2.4s < 3.0s となり毎回見送られ、そのまま緊急停止で相手の1m後ろに
+    // 停止してから着手＝横に動けない、という詰み方をしていた。
+    // 正しい問いは「相手に到達するまでに横オフセットを作り切れるか」であり、
+    // それは BtNavigatorNode::update_overtake_viability() が
+    //   必要分離が取れる && gap >= maneuver_length*(closing/ego) + 分離
+    //   && gap >= 断念しても止まれる距離
+    // として毎tick計算している。SafetyLayer を降ろす条件と同一の数字を使うことで、
+    // 「セーフティは譲ったのに着手はしない」という宙ぶらりんを構造的に防ぐ。
+    bool viable = false;
+    config().blackboard->get("overtake_viable", viable);
+    if (!viable) {
+      // 着手そのものが危険（止まるべき状況）：今回は見送り、次tickで再判定する。
+      return BT::NodeStatus::FAILURE;
+    }
+    (void)overtake_safety_margin;
+
+    // 【避ける側を先に決める】コリドー判定は「どちら側へ何m出せるか」を見るので、
+    // side_sign_ が決まっていないと成立しない。以前はこの決定がコリドー判定の後に
+    // あり、初回は side_sign_=0 のまま評価されて分離が常に |front_lat| に潰れ、
+    // ほぼ全ての追い越しを誤って見送っていた（実測ログで確認）。
+    // 【直線の入口でだけ抜く・boost_supervisor と同じ判定】
+    // 走行中のライバルを抜くには
+    //   ・十分な長さの直線が「この先に続いている」こと（マニューバ+抜き切りが収まる）
+    //   ・自分がその直線の「入口付近」に居ること
+    // の両方が要る。窓内の最大曲率だけを見ていた頃は、直線の終わり際で着手して
+    // オフセットを抱えたままコーナーへ突入し接触した（実測）。boost_supervisor が
+    // "Boosting at the far end of a straight carries the extra speed into the following
+    // corner" として同じ対策を取っているのと同型の問題。
+    //
+    // 【例外：止まっている相手】相手がほぼ停止しているなら、これは速度差を作る
+    // 追い越しではなく静止障害物の回避であり、直線を待つ必要はない。横の余裕さえ
+    // あればどこでも回避してよい（Safety Gate scenario2 がまさにこの状況）。
+    {
+      double front_gap_dbg = 0.0, front_closing = 0.0;
+      config().blackboard->get("front_vehicle_gap", front_gap_dbg);
+      config().blackboard->get("front_vehicle_closing_speed", front_closing);
+      const double ego_v = std::hypot(
+        ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+      const double rival_speed = std::max(0.0, ego_v - front_closing);
+
+      // 【低速なら直線を待たない・2026-07-29】直線条件の根拠は「コースの曲率に
+      // マニューバの要求曲率が上乗せされ、横加速度の予算を超えて膨らむ」ことなので、
+      // その予算を使い切らない速度域では課す理由が無い。実測(run 20260729-195249)では
+      // 4m/s の相手に追いついた自車が「直線待ち」で見送り続け、車間が潰れて
+      // 相手の真後ろ1mで停止 -> 停止した車は横移動できず -> スタック脱出の
+      // 後退と追い越しのオフセット指令が噛み合わない、という詰み方をしていた。
+      // 許可速度は「この先の実測曲率で ay が max_lateral_accel に収まる速度」と
+      // low_speed_overtake_speed の小さい方。前者だけだと直線では無限大になって
+      // 直線条件そのものが消え、後者だけだとヘアピンで横加速度の予算を超える。
+      const double kappa_ahead =
+        std::max(get_bb_double(config().blackboard, "kappa_ahead_max", 0.39), 1e-3);
+      const double low_speed_pass =
+        std::min(low_speed_overtake_speed, std::sqrt(max_lateral_accel / kappa_ahead));
+      const bool both_slow = ego_v <= low_speed_pass && rival_speed <= low_speed_pass;
+
+      // 【記録から選んだ地点で抜く・2026-08-01】有効なら直線ゲートを置き換える。
+      // 「今ここで抜けるか」を瞬間の幾何で判断する方式は 07-31〜08-01 に何通りも
+      // 試してすべて悪化させた（16km/h でペナルティ 6→11→15件）。指標が
+      // 参照線基準・自車姿勢基準・真横レイのいずれも別々の理由で汚染されるため。
+      // 地点を先に決めれば瞬間値の精度に依存しない。選定は bt_navigator_node 側で
+      // 「(自車の計画速度 - 相手の記録速度) × 相手の反対側に取れる幅」を最大化して行う。
+      bool planned = false;
+      config().blackboard->get("use_planned_pass", planned);
+      if (planned) {
+        const double pass_dist = get_bb_double(config().blackboard, "plan_pass_dist", -1.0);
+        // 寄り切りに要る距離ぶん手前まで来たら着手する。それより遠ければまだ待つ。
+        if (pass_dist < 0.0 || pass_dist > maneuver_length_eff + min_straight_margin) {
+          static rclcpp::Clock plan_wait_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), plan_wait_clock, 2000,
+                               "🚫 追い越し見送り: 予定地点まで%.0fm (着手は%.0fm手前から)",
+                               pass_dist, maneuver_length_eff + min_straight_margin);
+          return BT::NodeStatus::FAILURE;
+        }
+      }
+      // 【動く障害物は直線を待たない・2026-07-31】直線条件の根拠は「速度差を作って
+      // 抜く」ことにあるが、相手が自車の半分以下の速度しか出していないなら、それは
+      // 競争ではなく障害物の回避であり、速度差は最初から十分にある。待つほど
+      // 車間が潰れ、緊急停止からスタックへ落ちる。既存の stopped_rival_speed(1.5m/s)
+      // は静止物しか拾えず、クラウドのコンピューター車(2.18m/s)が漏れていた。
+      // 横の余裕はコリドー丸めと min_overtake_clearance が別途保証する。
+      if (!planned && rival_speed > stopped_rival_speed && !both_slow) {
+        const double run =
+          get_bb_double(config().blackboard, "straight_run_ahead_m", 0.0);
+        const double entry =
+          get_bb_double(config().blackboard, "distance_into_straight_m", 0.0);
+        const double need_run = maneuver_length_eff + min_straight_margin;
+        // (a) 従来どおり「いま直線の入口付近に居る」
+        const bool in_straight_entry = (run >= need_run) && (entry <= max_entry_m);
+
+        // (b) 【手前のコーナーで寄せ始める・2026-07-31 追加】
+        // 横に寄り切るのに要る距離は maneuver_length_eff（≒速度×3.5s）で、
+        // このコースの直線長とほぼ同じ。直線に入ってから着手すると、寄り切った
+        // 時点で直線が終わっている（実測 run 20260731-223853：見送り理由の全件が
+        // 「この先の直線=0.0〜6.1m」、追い越し成立0回、5-6周目が56.7s）。
+        // 手前のコーナーで寄せ始めれば、直線に入る時点で既に横に出た状態を作れる。
+        // 条件は「寄り切りが直線の始まりに間に合う」＝ 直線までの距離 <= 寄り切り距離。
+        // ただしコーナー中は寄せるぶんの曲率がコースの曲率に上乗せされるので、
+        // v_safe 側でコース曲率を足して速度を抑える（下の kappa_total を参照）。
+        const double dist_to_straight =
+          get_bb_double(config().blackboard, "distance_to_next_straight_m", 0.0);
+        const double next_run =
+          get_bb_double(config().blackboard, "next_straight_run_m", 0.0);
+        const bool setup_in_corner =
+          (next_run >= need_run) && (dist_to_straight <= maneuver_length_eff);
+
+        if (!in_straight_entry && !setup_in_corner) {
+          static rclcpp::Clock straight_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), straight_clock, 2000,
+                               "🚫 追い越し見送り: 直線待ち "
+                               "(この先の直線=%.1fm 必要%.1fm, 入口から%.1fm 上限%.1fm, "
+                               "次の直線まで%.1fm(長さ%.1fm) 寄り切り%.1fm, "
+                               "自車=%.1fm/s 相手速度=%.1fm/s, 低速許可は両方%.1fm/s以下 "
+                               "[kappa_ahead=%.3f])",
+                               run, need_run, entry, max_entry_m,
+                               dist_to_straight, next_run, maneuver_length_eff,
+                               ego_v, rival_speed, low_speed_pass, kappa_ahead);
+          return BT::NodeStatus::FAILURE;
+        }
+        if (!in_straight_entry) {
+          static rclcpp::Clock setup_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), setup_clock, 1000,
+                               "🏁 手前のコーナーで仕掛ける: 次の直線まで%.1fm(長さ%.1fm), "
+                               "寄り切り%.1fm, 自車=%.1fm/s",
+                               dist_to_straight, next_run, maneuver_length_eff, ego_v);
+        }
+      }
+    }
+    //
+    // 【鉄則：クリアランスが大きい側から抜く・2026-07-28 に修正】
+    // 以前はここで前方車の横位置だけを見て側を決め、判断がつかなければ
+    // default_pass_side（右）に倒していた。コース上のどちら側に余裕があるかを
+    // 一切見ていないため、余裕の無い側＝コーナーのイン側へ突っ込んで接触していた。
+    // インを差すとより小さい半径を要求され、横加速度が足りずに膨らむ。
+    //
+    // 両側について「満オフセット到達時に得られる中心線間の分離」を実際に計算し、
+    // 大きい方を採る。separation の式には front_lat が入るので、
+    //   ・その側にどれだけ余裕があるか（room）
+    //   ・前方車が反対側に寄っているか
+    // の両方が自動的に織り込まれる。旧ロジックの意図（前走車の反対側を抜く）は
+    // この式に含まれており、別途の分岐は不要。
+    double allowed_for_side = 0.0;
+    {
+      double front_lat = 0.0;
+      config().blackboard->get("front_vehicle_lateral", front_lat);
+      const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
+      const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+
+      // 各側で実際に出せるオフセット量（コリドーで頭打ち）。
+      const double allowed_left  = std::min(std::abs(offset_magnitude),
+                                            std::max(0.0, ub - corridor_margin));
+      const double allowed_right = std::min(std::abs(offset_magnitude),
+                                            std::max(0.0, -lb - corridor_margin));
+      // それぞれで見込める中心線間の分離。
+      const double sep_left  = std::abs(  allowed_left  - front_lat);
+      const double sep_right = std::abs(-allowed_right - front_lat);
+
+      // 【自車が既に居る側を優先する・2026-07-29】分離の大小だけで決めると、
+      // 自車が反対側に寄っているときに前走車の真横を横切る経路になる。実測
+      // (run 20260729-223448 の2回目)では ego_lat=+1.31m の状態で右(-1.80m)へ
+      // 振る判断になり、横切る途中で TRUE_rival_clearance が 0.02m まで詰まって
+      // 追い越しが崩れた。両側とも必要分離を満たすなら、横移動量が小さい側を採る。
+      // 片側しか満たさないならそちらしか選べないので従来どおり分離で決める。
+      // 予定地点方式なら、側は選定時に決めた値で固定する。maneuver 中に
+      // 前方車の見かけの横位置が反転して側が入れ替わる問題を構造的に避ける。
+      double planned_side = 0.0;
+      bool use_plan_side = false;
+      config().blackboard->get("use_planned_pass", use_plan_side);
+      if (use_plan_side) {
+        planned_side = get_bb_double(config().blackboard, "plan_pass_side", 0.0);
+      }
+      const double ego_lat_now = get_bb_double(config().blackboard, "ego_lateral_from_base", 0.0);
+      const bool left_ok = sep_left >= min_overtake_clearance;
+      const bool right_ok = sep_right >= min_overtake_clearance;
+      if (use_plan_side && std::abs(planned_side) > 0.5) {
+        side_sign_ = (planned_side >= 0.0) ? 1.0 : -1.0;
+        allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+      } else if (left_ok && right_ok) {
+        const double cross_left = std::abs(allowed_left - ego_lat_now);
+        const double cross_right = std::abs(-allowed_right - ego_lat_now);
+        side_sign_ = (cross_left <= cross_right) ? 1.0 : -1.0;
+        allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+      } else if (sep_left > sep_right) {
+        side_sign_ = 1.0;   // 左が広い
+        allowed_for_side = allowed_left;
+      } else if (sep_right > sep_left) {
+        side_sign_ = -1.0;  // 右が広い
+        allowed_for_side = allowed_right;
+      } else {
+        // 完全に同値のときだけ既定側に倒す（実質は初期化前の縮退ケース）。
+        side_sign_ = (default_pass_side >= 0.0) ? 1.0 : -1.0;
+        allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+      }
+      (void)rival_side_threshold;  // 側の決定は分離の大小で行うため未使用
+    }
+
+    // 【コリドーで頭打ちにする + 抜けない場所では見送る】
+    // bt_navigator は元来まったく地図を見ず、offset_d をそのまま指令していた。実測では
+    // 追い越し時の中心線間クリアランス中央値が0.52mしか出ておらず（車体が触れない
+    // 最低条件は両車の半幅の和=1.45m）、offset_dを上げても壁に寄るだけで解が無かった。
+    // その地点の走行可能幅から「実際に出せるオフセット」を求め、それでも必要な分離が
+    // 取れないなら追い越しを見送って車間追従（FollowBaseTrajectoryAction）へ落とす。
+    {
+      double front_lat = 0.0;
+      config().blackboard->get("front_vehicle_lateral", front_lat);
+      // 上で選んだ「広い側」で見込める中心線間の横分離。これでも足りないなら、
+      // 両側とも足りないということなので追い越しを見送り、車間追従へ落とす。
+      const double separation = std::abs(side_sign_ * allowed_for_side - front_lat);
+      if (separation < min_overtake_clearance) {
+        static rclcpp::Clock skip_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), skip_clock, 1000,
+                             "🚫 追い越し見送り: 広い側でも分離%.2fm しか取れない "
+                             "(必要%.2fm, side=%s, allowed=%.2fm, front_lat=%.2fm)",
+                             separation, min_overtake_clearance,
+                             side_sign_ >= 0.0 ? "左" : "右", allowed_for_side, front_lat);
+        return BT::NodeStatus::FAILURE;
+      }
+      offset_magnitude = allowed_for_side;
+      committed_offset_magnitude_ = allowed_for_side;  // 着手後もこの丸めを保持する
+      static rclcpp::Clock side_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), side_clock, 1000,
+                           "↔️ 追い越し側=%s (分離%.2fm, allowed=%.2fm, front_lat=%.2fm)",
+                           side_sign_ >= 0.0 ? "左" : "右",
+                           separation, allowed_for_side, front_lat);
+    }
+
+    // 【まず減速してから曲がる】このマニューバの要求曲率(kappa_max)を安全に追従
+    // できる速度(v_safe)まで、まだ落ちていなければオフセット0のまま直進減速する。
+    // ここで着手（anchor確定・side決定）してしまうと、横方向の追従は弧長基準で
+    // 進むため、巡航速度のまま接近距離を使い切ってしまい、未クリアランスのまま
+    // 前方車に到達する（gate2で実測）。IsRivalAheadがSUCCESSし続ける限りこの
+    // ExecuteOvertakeActionがtickされ続けるので、v_safe以下に落ちるまで
+    // 毎tickここでSUCCESS（減速のみ）を返し続け、DrivingLayer側のFallbackが
+    // FollowBaseTrajectoryAction（巡航速度に戻す）へ落ちないようにする。
+    const double ego_speed = std::hypot(
+      ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+    if (ego_speed > v_safe) {
+      Trajectory brake_traj = *base_traj_ptr;
+      const float v_safe_f = static_cast<float>(v_safe);
+      for (auto & p : brake_traj.points) {
+        if (p.longitudinal_velocity_mps > v_safe_f) {
+          p.longitudinal_velocity_mps = v_safe_f;
+        }
+      }
+      config().blackboard->set("output_trajectory", brake_traj);
+      static rclcpp::Clock prep_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), prep_clock, 500,
+                           "🐢 Preparing overtake: braking %.2f -> %.2fm/s (v_safe) "
+                           "before committing to the lateral maneuver", ego_speed, v_safe);
+      return BT::NodeStatus::SUCCESS;
+    }
+
+    // 【訂正】以前ここに「自車が“今”前方車に対してどちら側にいるかを最優先する」
+    // ロジックを試験的に入れていたが、実測（現場を目視確認）の結果これは誤りだった。
+    // このコーナーでは自車が着手時点でego_lateral=+2.45mの側（中央線基準でプラス側）
+    // にいたが、これは単にコース形状（左カーブ）で自然に生じる横ズレであり、
+    // 「プラス側=安全」を意味しなかった。実際には正の法線方向（左）側にすぐ壁があり、
+    // 負の法線方向（右）側が走行可能な空間だった。自車の現在位置基準の判断はコース
+    // 形状由来のノイズを安全方向の判断と混同してしまうため使わない。
+    // 前方車が中央からどちらかへ寄っていれば、その反対側（空いている側）を抜く。
+    // 中央寄りで判断できない場合は default_pass_side（既定は右）を使う。
+    // 【重要】ここは前方車の位置だけで決めており、コース上の壁・境界は見ていない。
+    // このトラックでは右側に十分なスペースがあることを前提に既定側を右にしている。
+    // side_sign_ は上のコリドー判定の直前で決定済み。
+    // レーンチェンジ区間の起点をこの瞬間の自車位置に固定する。
+    // 以後このマニューバが続く限り、この固定点からmaneuver_length走った所で
+    // 満オフセットに達し、それより先はずっと満オフセットを維持する
+    // （＝自車位置基準で毎tick引き直すと満オフセットに追いつけない問題の対策）。
+    anchor_x_ = ego_odom_ptr->pose.pose.position.x;
+    anchor_y_ = ego_odom_ptr->pose.pose.position.y;
+    // 新しいマニューバの開始。closest_idxのヒントも作り直す（前回マニューバの
+    // 古いインデックスを引きずらない）。
+    has_closest_idx_hint_ = false;
+  }
+
+  // 【毎tick コリドーで丸め直す・2026-07-31 実測で追加】
+  // 従来はコリドーによる丸めが未着手ブランチの中だけで行われ、着手した次のtickには
+  // ローカル変数 offset_magnitude が生の offset_d(1.8m) に戻っていた。その結果
+  //   ・着手地点で許されたのは 1.48m なのに -1.80m を指令し続ける
+  //   ・指令を抱えたまま、着手時より狭い区間へ入っても縮まない
+  // という二重の穴があり、クラウド実測(run 20260730-213455)の壁接触3件はすべて
+  // 「壁まで1.00-1.33m」＝丸めが効いていれば起きない位置で発生していた。
+  // 着手時の丸め値を保持し、さらに今この瞬間のコリドーでも頭打ちにする。
+  // 縮む向きの変更は rate_limit を通るので、急に引き戻して相手に寄ることはない。
+  {
+    const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
+    const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+    double live_allowed = (side_sign_ >= 0.0)
+      ? std::max(0.0, ub - corridor_margin)
+      : std::max(0.0, -lb - corridor_margin);
+
+    // 【自車位置から実測した空きでも頭打ちにする・2026-08-01】
+    // corridor_ub/lb は参照線からの幅なので、車が参照線から外れているぶんが
+    // 織り込まれない。コーナーでは実測で 2-3m 外れており、そこへ corridor 基準の
+    // オフセットを出すと足し算になって壁に当たる。公式判定でもペナルティ24件中
+    // 21件が wall だった（run 20260731-233508/234115/234927/235750）。
+    // ego_room_* は占有格子へ自車の姿勢でレイを飛ばした実測値。そこから車体の
+    // 外接円半径ぶん(corridor_margin と同値)を引いたものが、今この瞬間に
+    // その方向へ出せる上限。
+    // 【この頭打ちは実測で差し戻した・2026-08-01】
+    //     live_allowed = min(live_allowed, |applied| + max(0, ego_room - corridor_margin))
+    // としたところ、16km/h の相手でペナルティ 6件 -> 15件、スタック 64 -> 155tick に
+    // 悪化した（基準 run 20260731-234115 vs run 20260801-002941、いずれも制御32Hz）。
+    // 原因はレイの向き。ego_room_* は車体の *真横* へ飛ばして測っているので、
+    // コーナーでは走行可能な方向ではなく内側の壁までの距離を返し、実際より狭いと
+    // 判定する。その過小評価で「もう寄れない」と判断し、回避できずにスタックが増えた。
+    // 使うなら、真横ではなく「これから通る経路の法線方向」で測る必要がある。
+    // ego_room_left/right の publish 自体は残してある（誤りは使い方の側）。
+    // 【着手時の値では固定しない・2026-07-31 の overtake-ab 実測】最初この丸めを
+    // min(着手時, 現在) にしたところ、狭い区間で着手した 0.51m が最後まで上限に
+    // なり、その先の広い区間へ出ても広がらないので分離1.45mに一度も届かず、
+    // 追い越しが1回も成立しなかった（6周中2周が56.7s/71.4s、接触は0）。
+    // corridor_ub/lb は「この先 maneuver+hold ぶんの区間で維持できる幅」として
+    // publish されているので、現在値だけで頭打ちにすれば
+    // 「出た先が壁」は防ぎつつ、広い所では出せる量まで戻せる。
+    offset_magnitude = std::min(std::abs(offset_magnitude), live_allowed);
+    (void)committed_offset_magnitude_;
+  }
+
+  // 現在の横オフセットを target_offset へ向けてレート制限でせり出す
+  const double target_offset = side_sign_ * std::abs(offset_magnitude);
+  applied = rate_limit(applied, target_offset, offset_rate * dt);
+  config().blackboard->set("applied_offset", applied);
+
+  size_t new_closest_idx = 0;
+  Trajectory out = build_offset_trajectory(
+    *base_traj_ptr,
+    ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
+    applied, maneuver_length_eff,
+    anchor_x_, anchor_y_,
+    has_closest_idx_hint_, closest_idx_hint_, &new_closest_idx);
+  closest_idx_hint_ = new_closest_idx;
+  has_closest_idx_hint_ = true;
+
+  // 【target_speedが無視されていたバグの修正】この関数はXMLでtarget_speedを
+  // 受け取りポートにも定義しているが、これまで一度もgetInputされておらず
+  // 完全に無視されていた。そのためbase_trajectory由来の巡航速度のまま
+  // 追い越し区間へ突入しており、MPC(e_psi重視でe_y追従が弱いQチューニング)が
+  // 横オフセット指令に追いつく時間を確保できず、実クリアランス不足のまま
+  // 前方車（駐車カート）へ接触していた（実測でgate2衝突の直接要因）。
+  // ベース軌道より速い場合のみ減速適用（すでに遅い区間を無理に加速させない）。
+  // マニューバ中も v_safe（このoffset_d/maneuver_lengthが要求する曲率を安全に
+  // 追従できる上限速度）を超えさせない。target_speedはそれとは独立した
+  // 追加の上限として扱う（両者のうち小さい方を採用）。
+  double speed_cap_mps = std::min(target_speed_kmh / 3.6, v_safe);
+
+  double ego_lateral_from_base = 0.0;
+  config().blackboard->get("ego_lateral_from_base", ego_lateral_from_base);
+  double front_vehicle_lateral_dbg = 0.0;
+  config().blackboard->get("front_vehicle_lateral", front_vehicle_lateral_dbg);
+  // 【実クリアランスは自車の姿勢基準で測る・2026-07-31 実測で変更】
+  // 旧: |ego_lateral_from_base - front_vehicle_lateral|。どちらも「参照線からの横距離」
+  // だが、自車と相手は 5-20m 離れた別の弧長位置に居るため、コースが曲がっていれば
+  // 差を取っても実際の横方向の余裕にならない。実測(run 20260731-232249、756サンプル)で
+  // 中央値 0.57m と出ていたが、真の相対横距離は 2.35m あった（誤差 p90 11.44m）。
+  // この過小評価のせいで「詰めない」規則が常時発動し、前走車に張り付いたまま
+  // 抜けず、やがて緊急停止 -> スタック -> 後退の泥沼に入っていた。
+  // front_vehicle_lateral_rel は bt_navigator_node が V2X の生位置から自車の姿勢で
+  // 直接測った値なので、参照線も弧長も経由しない。
+  //
+  // 【自車姿勢基準に変えて差し戻した・2026-08-01】front_vehicle_lateral_rel（V2Xの生位置を
+  // 自車の姿勢で測った横成分）に置き換えたが、これは誤り。相手が遠くカーブの先に居ると
+  // 「横成分」が巨大になる（実測 run 20260801-001254 で中央値9.44m・最大38.86m）。
+  // その結果、下の追突防止の速度制限が事実上ずっと無効化され、16km/h のペナルティが
+  // 6件 -> 11件に悪化した。
+  // 正しい問いは「並んだときに幅が足りるか」で、それは *同じ弧長位置* で比べないと
+  // 答えられない。ego_lateral_from_base と front_vehicle_lateral はどちらも
+  // 「その車の位置での参照線からの横距離」なので、両車が線の形をなぞる限り、
+  // 差は「自車が相手の位置まで進んだときの横の隙間」を近似する。これが元の設計意図。
+  //
+  // 【この差し戻しに至る前の誤検証について】自車姿勢基準の指標を「今後3秒の最接近距離と
+  // 相関 +0.617、参照線基準は +0.043」として採用したが、この検証は循環していた。
+  // 自車姿勢基準の横成分は距離が離れるほど大きくなるので、距離と相関するのは当然で、
+  // 横方向の余裕を測れている証拠にはならない。
+  const double true_rival_clearance =
+    std::abs(ego_lateral_from_base - front_vehicle_lateral_dbg);
+  const double ego_speed_now = std::hypot(
+    ego_odom_ptr->twist.twist.linear.x, ego_odom_ptr->twist.twist.linear.y);
+  const double arc_length_from_anchor = std::hypot(
+    ego_odom_ptr->pose.pose.position.x - anchor_x_,
+    ego_odom_ptr->pose.pose.position.y - anchor_y_);
+  double dbg_gap = 0.0, dbg_closing = 0.0;
+  config().blackboard->get("front_vehicle_gap", dbg_gap);
+  config().blackboard->get("front_vehicle_closing_speed", dbg_closing);
+
+  // 【横に出切るまでは相手に詰めない・2026-07-31 実測で追加】
+  // true_rival_clearance（＝いま現実に空いている中心線間の横距離）は、これまで
+  // ログに出すだけで一度も判断に使われていなかった。着手可否が使う「分離」は
+  // 満オフセット到達後の予測値なので、寄り切る前は現実と大きく食い違う。
+  // クラウド実測(run 20260730-213455 t=397.8)では 分離1.51m(必要1.45m)で青信号が
+  // 出ている裏で true_rival_clearance は 0.57-0.77m しかなく、その状態のまま
+  // closing 0.9m/s で詰めて追突している（gap 5.1m -> 1.68m）。
+  // 幅が足りないうちは相手の速度までしか出さない＝車間を維持したまま横に出る。
+  // 相手の後方に十分な車間があるうち（下の min_gap 以遠）は、詰めないと永遠に
+  // 追い越しが始まらないので制限しない。
+  // 【詰めてよい限界は速度で決まる・2026-07-31 実測で変更】
+  // 旧: gap < kNoCloseGapM(6.0m 固定) なら常に相手の速度へ落とす。
+  // これは「直線に入る前のコーナーで相手の直後まで詰める」という、追い越しに
+  // 唯一有効な準備動作を構造的に禁止していた。直線の長さは 30-44m しかなく、
+  // 6m 空けたまま直線に入ると、速度差 0.84m/s では詰めるだけで直線を使い切る。
+  // 正しい限界は速度で決まる。三項に分ける:
+  //     限界 = 車体長 + 反応距離(自車速度 * kHeadwaySec) + 速度差^2/(2*abort_decel)
+  //
+  // 【自車の絶対速度の項が要る理由・2026-07-31】速度差だけで決めると、自車8m/s・
+  // 相手7.9m/s のとき限界が 2.0m になる。前走車はクラウド実測で 7.8-15.2km/h の
+  // 遅い車であり、コーナー手前で自分の都合で減速する。その瞬間に 8m/s で 2m 後ろに
+  // 居れば追突は避けられない。速度差が消える距離ではなく、自車速度に比例した
+  // 余裕が要る。
+  //   コーナー(自車2m/s, 速度差0.5m/s): 2.0 + 0.6 + 0.06 = 2.7m まで詰めてよい
+  //   直線  (自車8m/s, 速度差2.0m/s): 2.0 + 2.4 + 1.00 = 5.4m 空ける
+  // 「遅いところでは詰め、速いところでは空ける」＝コーナーで並びかけて直線で抜く。
+  // 【速度依存の限界車間・障害物扱いは実測で差し戻した・2026-08-01】
+  //     限界 = 2.0m + 0.3s*自車速度 + closing^2/(2*abort_decel)
+  //     障害物(相手<5m/s)には速度を合わせず 4m/s を下限にする
+  //     障害物には直線を待たずに着手する
+  // の3点を同時に入れた結果、16km/h の相手でペナルティ 6件 -> 11件に悪化した
+  // （基準 run 20260731-234115 vs run 20260801-001254、いずれも制御32Hz）。
+  // 「コーナーで詰めて直線で抜く」という狙い自体は正しいはずだが、この形では
+  // 車間を詰めた状態で壁際の判断が増え、崩れる回数が増えた。戻すときは3点を
+  // 同時にではなく1点ずつ、16km/h と 12km/h で測ること。
+  const double min_gap = kNoCloseGapM;
+  if (true_rival_clearance < min_overtake_clearance && dbg_gap < min_gap) {
+    const double rival_speed = std::max(0.0, ego_speed_now - dbg_closing);
+    // 【障害物には速度を合わせない・2026-07-31】クラウドの3台構成は
+    // 「自車 + 対戦相手 + 遅いコンピューター車」で、後者は競争相手ではなく
+    // 進路を塞ぐギミックである（実測: d3 は平均7.8km/h、周回間のばらつき0.06m/sで
+    // 完全に同じ走りを繰り返す。対戦相手 d2 は15.2km/hでばらつき1.70m/s）。
+    // 障害物に速度を合わせると自車まで 2-3m/s に落ち、その速度では横に動けず
+    // 緊急停止 -> スタック -> 後退 -> 接触の連鎖に入る（実測 run 20260731-232249:
+    // 12km/h の相手にラップ141秒、スタック192tick、接触5件）。
+    // 横へ寄る操作が成立する速度は下回らせない。
+    speed_cap_mps = std::min(speed_cap_mps, rival_speed);
+    static rclcpp::Clock hold_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), hold_clock, 1000,
+                         "🤝 横に出切るまで詰めない: true_clearance=%.2fm (必要%.2fm), "
+                         "gap=%.2fm < 限界%.2fm (closing=%.2fm/s) -> speed_cap=%.2fm/s",
+                         true_rival_clearance, min_overtake_clearance, dbg_gap, min_gap,
+                         dbg_closing, speed_cap_mps);
+  }
+
+  for (auto & p : out.points) {
+    if (p.longitudinal_velocity_mps > speed_cap_mps) {
+      p.longitudinal_velocity_mps = static_cast<float>(speed_cap_mps);
+    }
+  }
+  config().blackboard->set("output_trajectory", out);
+  static rclcpp::Clock throttle_clock(RCL_STEADY_TIME);
+  RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"),
+                       throttle_clock, 500,
+                       "🔄 Overtaking. offset %.2f/%.2fm (ego_lat_from_base=%.2fm, front_lat=%.2fm, "
+                       "TRUE_rival_clearance=%.2fm, v_safe=%.2fm/s, "
+                       "ego_speed=%.2fm/s, speed_cap=%.2fm/s, arc_from_anchor=%.2fm/%.2fm, "
+                       "gap=%.2fm, closing=%.2fm/s)",
+                       applied, target_offset, ego_lateral_from_base, front_vehicle_lateral_dbg,
+                       true_rival_clearance, v_safe,
+                       ego_speed_now, speed_cap_mps, arc_length_from_anchor, maneuver_length,
+                       dbg_gap, dbg_closing);
+  return BT::NodeStatus::SUCCESS;
+}
+
+} // namespace bt_navigator

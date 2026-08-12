@@ -1,0 +1,259 @@
+"""車間追従(ACC)と追い越しのステートマシン。MPPI に (speed_cap, lateral_offset) を返す。
+
+なぜ bt_navigator から移すのか
+------------------------------
+bt_navigator は「参照経路を横にずらして MPC に追わせる」方式だった。実測すると
+**指令の23%しか横に出ない**（オフセット実現率 +0.23）。原因は経路を追わせる形にある:
+QP の実行可能性やコリドー中央目標との相殺で、経路をずらしても追従目標が動かない
+場面がある。2026-08-01 に4通り（e_y の目標を線へ / 操舵レート上げ / コリドー拡幅 /
+加速度上げ）を実測したが、いずれもこの比を 0.33 より上へ動かせなかった。
+
+ここでは横シフトを「追わせる経路」ではなく **MPPI のコスト空間のバイアス**として渡す
+（`w_cte * (cte - lateral_offset)^2`）。サンプルの選抜はコストの大小だけで決まるので、
+指令が構造的に消える経路が無い。走路の外へ出る要求は境界・壁コストが同じ土俵で押し返す。
+
+単独走行では (inf, 0.0) を返し、ソロ挙動を完全に維持する。
+
+状態遷移
+--------
+    FREE ──lead を捕捉── FOLLOW ──条件が揃う── OVERTAKE ──抜き切る── FREE
+                            ↑                      │
+                            └──── 中断 ────────────┘
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass
+class TacticsConfig:
+    # --- lead 判定 ---
+    lookahead: float = 20.0        # [m] 前方この弧長内の他車を lead 候補にする
+    lane_halfwidth: float = 1.6    # [m] 自車ラインから±これ以内 = 進路を塞いでいる
+    # [s] lead 判定で他車の横移動をこの時間だけ外挿する。瞬間の横位置だけで見ると、
+    # レースラインへ収束してくる途中の車を「塞いでいない」と判定し、両車が同じ線へ
+    # 同時に収束して衝突コースになる。過大に見るのは「早めに減速」側なので安全。
+    lead_predict_time: float = 1.5
+
+    # --- 車間追従(ACC) ---
+    time_gap: float = 0.45         # [s] 目標車間 = min_gap + time_gap * v
+    min_gap: float = 3.0           # [m] 静止時の最小車間（カート2m + 余白）
+    gap_kp: float = 0.8            # [1/s] 車間誤差 -> 許容速度の補正ゲイン
+
+    # --- 追い越し ---
+    trigger_dist: float = 14.0     # [m] この車間以内で始動を検討する
+    commit_time: float = 0.6       # [s] これだけ追従してから仕掛ける（相手を見極める）
+    pass_clearance: float = 1.7    # [m] 抜く相手との必要横クリアランス（車幅1.45+余白）
+    offset_min: float = 1.0        # [m] これ未満は「別のライン」にならない
+    max_offset: float = 2.5        # [m] 走路に収まる上限
+    offset_rate: float = 2.5       # [m/s] 横シフトのランプ速度
+    stalk_offset: float = 0.8      # [m] FOLLOW 中に抜ける側へ薄く寄せておく量
+    stalk_dist: float = 18.0       # [m] この車間以内で寄せ始める
+    finish_margin: float = 3.0     # [m] 相手がこれだけ後方に下がったら完了
+    side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
+    side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
+    # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
+    # 点間隔は約1mで、25m先までの最大曲率を取ると「このコースのどこにいても
+    # 25m以内にコーナーがある」ため条件が常に不成立になった（実測 0.22〜0.29 に対し
+    # 上限 0.13）。寄り切りに要るのは十数mなので、そのぶんだけ見る。
+    kappa_window_m: float = 12.0
+
+    # --- 直線条件（速度差と詰まり時間で連続的に開放する） ---
+    # 固定の kappa_max は「自車が全開で走る前提」の値で、このコースでは全周の2割しか
+    # 通らない。相手が遅ければ急な区間でも抜けるので、稼げる速度差に応じて開放する。
+    kappa_max: float = 0.06        # [1/m] 通常時の上限（R16.7m）
+    kappa_hard_max: float = 0.13   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
+    ot_gain_min: float = 1.2       # [m/s] 稼げる速度差がこれ未満なら仕掛けない
+    ot_gain_full: float = 4.0      # [m/s] この速度差で上限を hard まで全開放
+    stale_time: float = 5.0        # [s] FOLLOW がこれだけ続いたら詰まりとみなし全開放
+
+    # --- 自車の健全性ガード ---
+    # 【相手速度基準に相対化する】ACC は相手速度まで自車を落とすので、絶対速度で
+    # 始動を禁じると「相手が遅いほど追い越せない」逆転になる。ガードの本意は
+    # 「壁で停止/スピン中に仕掛けない」なので、絶対下限だけ残す。
+    min_speed_floor: float = 1.2   # [m/s] 真に止まっているときは仕掛けない
+    max_head_err: float = 0.6      # [rad] 方位が乱れているときは仕掛けない
+    abort_speed: float = 1.0       # [m/s] 追い越し中にこれ未満へ失速したら…
+    abort_time: float = 1.5        # [s]   …これだけ続いたら中断
+    abort_head_err: float = 1.0    # [rad] 方位がこれ超なら即中断
+
+
+class RaceTactics:
+    FREE, FOLLOW, OVERTAKE = "FREE", "FOLLOW", "OVERTAKE"
+
+    def __init__(self, cfg: TacticsConfig):
+        self.cfg = cfg
+        self.state = self.FREE
+        self.offset = 0.0          # 実際に出している横シフト（ランプ後）
+        self._target_offset = 0.0
+        self._since = 0.0          # 現在の状態に居る時間 [s]
+        self._slow_since = 0.0
+        self.lead_gap = float("inf")
+        self.lead_lat = 0.0
+        self.lead_speed = 0.0
+
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _project(ref, x, y):
+        """点を参照経路の (弧長, 横位置) に落とす。横は左が正。"""
+        wp = int(ref.grid.query(np.array([x]), np.array([y]))[0])
+        dx, dy = x - ref.x[wp], y - ref.y[wp]
+        lat = math.cos(ref.psi[wp]) * dy - math.sin(ref.psi[wp]) * dx
+        return wp, ref.s[wp], lat
+
+    def _find_lead(self, ref, ego_s, ego_lat, rivals, total_s):
+        """進路を塞いでいる前走車を選ぶ。横移動を外挿してから判定する。"""
+        cfg = self.cfg
+        best = None
+        for rx, ry, rvx, rvy in rivals:
+            wp, s, lat = self._project(ref, rx, ry)
+            ds = s - ego_s
+            if ds < -total_s / 2.0:
+                ds += total_s
+            elif ds > total_s / 2.0:
+                ds -= total_s
+            if ds <= 0.0 or ds > cfg.lookahead:
+                continue
+            # 横速度を参照方位へ分解して外挿する
+            c, sn = math.cos(ref.psi[wp]), math.sin(ref.psi[wp])
+            lat_rate = -sn * rvx + c * rvy
+            lat_pred = lat + lat_rate * cfg.lead_predict_time
+            if min(abs(lat), abs(lat_pred)) > cfg.lane_halfwidth + abs(ego_lat):
+                continue
+            speed = math.hypot(rvx, rvy)
+            if best is None or ds < best[0]:
+                best = (ds, lat, speed)
+        return best
+
+    @staticmethod
+    def _window(ref, wp, dist_m):
+        """wp から前方 dist_m ぶんの waypoint 番号。点間隔は経路によって違うので実測する。"""
+        n = len(ref.x)
+        spacing = max(1e-3, float(ref.s[1] - ref.s[0]))
+        k = max(2, int(dist_m / spacing))
+        return [(wp + i) % n for i in range(k)]
+
+    def _side_room(self, ref, wp, side):
+        """シフト先に何m出せるか。先読み窓の最も狭い1点で決める。"""
+        cfg = self.cfg
+        idx = self._window(ref, wp, cfg.side_room_m)
+        if side > 0:
+            return max(0.0, float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
+        return max(0.0, -float(np.max(ref.lb[idx])) - cfg.side_room_clearance)
+
+    def _kappa_limit(self, gain):
+        """稼げる速度差と詰まり時間から、許す曲率上限を連続的に開放する。"""
+        cfg = self.cfg
+        if self._since >= cfg.stale_time and self.state == self.FOLLOW:
+            return cfg.kappa_hard_max
+        t = (gain - cfg.ot_gain_min) / max(cfg.ot_gain_full - cfg.ot_gain_min, 1e-6)
+        t = min(max(t, 0.0), 1.0)
+        return cfg.kappa_max + t * (cfg.kappa_hard_max - cfg.kappa_max)
+
+    # ------------------------------------------------------------------
+    def update(self, ref, state, cte, head, rivals, dt, v_corner_limit):
+        """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。"""
+        cfg = self.cfg
+        total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+        ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
+        v = state[3]
+        self._since += dt
+
+        lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
+
+        # ---- 追い越し中 ----
+        if self.state == self.OVERTAKE:
+            self._slow_since = self._slow_since + dt if v < cfg.abort_speed else 0.0
+            abort = (self._slow_since >= cfg.abort_time or abs(head) > cfg.abort_head_err)
+            done = lead is None or lead[0] > cfg.finish_margin + cfg.lookahead
+            if abort or done:
+                self._enter(self.FREE)
+                self._target_offset = 0.0
+            self._ramp(dt)
+            cap = float("inf")      # 抜くのだから速度は落とさない
+            return cap, self.offset, self._diag(lead, cap)
+
+        # ---- 前に誰も居ない ----
+        if lead is None:
+            if self.state != self.FREE:
+                self._enter(self.FREE)
+            self._target_offset = 0.0
+            self._ramp(dt)
+            return float("inf"), self.offset, self._diag(None, float("inf"))
+
+        gap, lat, rival_speed = lead
+        self.lead_gap, self.lead_lat, self.lead_speed = gap, lat, rival_speed
+        if self.state == self.FREE:
+            self._enter(self.FOLLOW)
+
+        # ---- 車間追従(ACC) ----
+        target_gap = cfg.min_gap + cfg.time_gap * v
+        cap = max(0.0, rival_speed + cfg.gap_kp * (gap - target_gap))
+
+        # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
+        side = 1.0 if lat <= 0.0 else -1.0
+        room = self._side_room(ref, ego_wp, side)
+        other = self._side_room(ref, ego_wp, -side)
+        if other > room + 0.5:      # 相手側でも明確に広ければそちらへ
+            side, room = -side, other
+
+        # FOLLOW 中は真後ろで待たず、抜ける側へ薄く寄せておく。本番の追突は2回とも
+        # 真後ろ追従中に前走車が破綻したもので、縦の制動しか逃げ道が無かった。
+        if gap <= cfg.stalk_dist and room >= cfg.stalk_offset:
+            self._target_offset = side * cfg.stalk_offset
+        else:
+            self._target_offset = 0.0
+
+        # ---- 追い越しの始動条件 ----
+        # 必要なシフト量は固定値ではなく「相手の横位置から必要なぶんだけ」出す。
+        need = abs(lat) + cfg.pass_clearance if lat * side < 0 else cfg.pass_clearance
+        need = min(max(need, cfg.offset_min), cfg.max_offset)
+        gain = max(0.0, v_corner_limit - rival_speed)   # 抜いて稼げる速度差
+        kappa_ahead = float(np.max(np.abs(
+            ref.kappa[self._window(ref, ego_wp, cfg.kappa_window_m)])))
+
+        reasons = []
+        if gap > cfg.trigger_dist:
+            reasons.append("車間遠い")
+        if self._since < cfg.commit_time:
+            reasons.append("見極め中")
+        if room < need:
+            reasons.append(f"幅不足{room:.2f}/{need:.2f}")
+        if gain < cfg.ot_gain_min:
+            reasons.append(f"速度差不足{gain:.1f}")
+        if kappa_ahead > self._kappa_limit(gain):
+            reasons.append(f"曲率{kappa_ahead:.3f}>{self._kappa_limit(gain):.3f}")
+        if v < cfg.min_speed_floor:
+            reasons.append("停止中")
+        if abs(head) > cfg.max_head_err:
+            reasons.append("方位乱れ")
+
+        if not reasons:
+            self._enter(self.OVERTAKE)
+            self._target_offset = side * need
+            self._slow_since = 0.0
+            self._ramp(dt)
+            return float("inf"), self.offset, self._diag(lead, float("inf"))
+
+        self._ramp(dt)
+        return cap, self.offset, self._diag(lead, cap, reasons)
+
+    # ------------------------------------------------------------------
+    def _enter(self, s):
+        if s != self.state:
+            self.state = s
+            self._since = 0.0
+
+    def _ramp(self, dt):
+        step = self.cfg.offset_rate * dt
+        d = self._target_offset - self.offset
+        self.offset += max(-step, min(step, d))
+
+    def _diag(self, lead, cap, reasons=None):
+        cap_s = "∞" if cap == float("inf") else f"{cap:.1f}"
+        lead_s = "なし" if lead is None else f"{lead[0]:.1f}m/{lead[2]:.1f}m/s"
+        r = ("・".join(reasons)) if reasons else "-"
+        return (f"{self.state} lead={lead_s} cap={cap_s} "
+                f"off={self.offset:+.2f}/{self._target_offset:+.2f} 見送り[{r}]")

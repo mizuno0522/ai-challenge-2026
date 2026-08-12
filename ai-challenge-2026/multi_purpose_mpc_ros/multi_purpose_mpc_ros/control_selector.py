@@ -1,0 +1,192 @@
+"""NMPC と MPPI の指令を切り替えて /control/command/control_cmd へ出す。
+
+なぜ独立したノードにするのか
+----------------------------
+2つの制御器を同じトピックへ publish させると、1周期に矛盾した指令が2つ流れる。
+どちらが最後に届くかで挙動が変わり、A/B が成立しない。出口を1つに絞る。
+
+切り替えは段差になるので 0.25秒かけてクロスフェードする。ただし**相手側の指令が
+新鮮なときだけ**混ぜる。片側が止まっている（起動直後・落ちた・アイドルレートが低すぎる）
+ときに古い値と混ぜると、かえって段差が大きくなるため。
+
+engage 信号は MPPI 側が `/control/overtake_active` に出す。MPPI が選ばれていない間も
+この信号は出し続ける必要がある（選ばれていないと止まる実装にすると、一度 NMPC へ
+戻ったあと二度と MPPI に入れなくなる）。
+"""
+
+import rclpy
+from rclpy.node import Node
+from autoware_auto_control_msgs.msg import AckermannControlCommand
+from autoware_auto_vehicle_msgs.msg import GearCommand
+from std_msgs.msg import Bool, Float32MultiArray
+
+
+class ControlSelector(Node):
+    def __init__(self):
+        super().__init__("control_selector")
+
+        self._crossfade_sec = self.declare_parameter("crossfade_sec", 0.25).value
+        # 相手側の指令がこの時間以内に届いていなければ混ぜない（生の切り替えになる）。
+        self._peer_stale_sec = self.declare_parameter("peer_stale_sec", 0.2).value
+        self._rate = self.declare_parameter("publish_rate", 40.0).value
+
+        self._cmd_nmpc = None
+        self._cmd_mppi = None
+        self._t_nmpc = None
+        self._t_mppi = None
+        self._use_mppi = False
+        self._blend = 0.0          # 0.0 = NMPC, 1.0 = MPPI
+        self._last_tick = None
+
+        self.create_subscription(
+            AckermannControlCommand, "/control/command/control_cmd_nmpc",
+            self._on_nmpc, 1)
+        self.create_subscription(
+            AckermannControlCommand, "/control/command/control_cmd_mppi",
+            self._on_mppi, 1)
+        self.create_subscription(
+            Bool, "/control/overtake_active", self._on_engage, 1)
+        # 【後退脱出は最優先・2026-08-01】後退は bt_navigator の要求を受けて
+        # mpc_controller が NMPC 側の出力として代行する。これをクロスフェードで
+        # MPPI と混ぜると後退指令が薄まり、楔から抜けられなくなる。要求が来ている
+        # 間はフェードを飛ばして NMPC を素通しする。
+        self._reverse_until = None
+        self.create_subscription(
+            Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
+
+        # 【復帰は絶対優先・2026-08-01】stuck_recovery ノードが active を立てている間は
+        # その指令だけを素通しする。クロスフェードで混ぜると後退指令が薄まって楔から
+        # 抜けられない。ギアもこのノードのものを転送する（後退にはギアが要る）。
+        self._recovery_cmd = None
+        self._recovery_gear = None
+        self._recovery_active = False
+        self.create_subscription(
+            AckermannControlCommand, "/control/recovery/control_cmd",
+            self._on_recovery_cmd, 1)
+        self.create_subscription(
+            GearCommand, "/control/recovery/gear_cmd", self._on_recovery_gear, 1)
+        self.create_subscription(
+            Bool, "/control/recovery/active", self._on_recovery_active, 1)
+        self._pub_gear = self.create_publisher(
+            GearCommand, "/control/command/gear_cmd", 1)
+
+        self._pub = self.create_publisher(
+            AckermannControlCommand, "/control/command/control_cmd", 1)
+        self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
+        self.get_logger().info(
+            f"control_selector ready (crossfade={self._crossfade_sec}s, rate={self._rate}Hz)")
+
+    # ------------------------------------------------------------------
+    def _on_nmpc(self, msg):
+        self._cmd_nmpc = msg
+        self._t_nmpc = self.get_clock().now()
+
+    def _on_mppi(self, msg):
+        self._cmd_mppi = msg
+        self._t_mppi = self.get_clock().now()
+
+    def _on_engage(self, msg: Bool):
+        if bool(msg.data) != self._use_mppi:
+            self._use_mppi = bool(msg.data)
+            self.get_logger().warn(
+                f"control mode -> {'MPPI (overtake)' if self._use_mppi else 'NMPC (clean)'} "
+                f"({self._crossfade_sec}s クロスフェード)")
+
+    def _on_recovery_cmd(self, msg):
+        self._recovery_cmd = msg
+
+    def _on_recovery_gear(self, msg):
+        self._recovery_gear = msg
+
+    def _on_recovery_active(self, msg):
+        if bool(msg.data) != self._recovery_active:
+            self._recovery_active = bool(msg.data)
+            self.get_logger().warn(
+                f"control mode -> {'RECOVERY (最優先)' if self._recovery_active else '通常'}")
+
+    def _on_reverse(self, msg):
+        self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
+
+    def _reverse_active(self) -> bool:
+        return (self._reverse_until is not None
+                and self.get_clock().now() < self._reverse_until)
+
+    def _fresh(self, t) -> bool:
+        if t is None:
+            return False
+        return (self.get_clock().now() - t).nanoseconds / 1e9 < self._peer_stale_sec
+
+    # ------------------------------------------------------------------
+    def _tick(self):
+        now = self.get_clock().now()
+        dt = 0.0 if self._last_tick is None else \
+            (now - self._last_tick).nanoseconds / 1e9
+        self._last_tick = now
+
+        target = 1.0 if self._use_mppi else 0.0
+        if self._crossfade_sec > 1e-3 and dt > 0.0:
+            step = dt / self._crossfade_sec
+            self._blend += max(-step, min(step, target - self._blend))
+        else:
+            self._blend = target
+
+        a, b = self._cmd_nmpc, self._cmd_mppi
+        fresh_a, fresh_b = self._fresh(self._t_nmpc), self._fresh(self._t_mppi)
+
+        # 復帰中は他の一切を無視してこのノードの指令を出す
+        if self._recovery_active and self._recovery_cmd is not None:
+            self._pub.publish(self._recovery_cmd)
+            if self._recovery_gear is not None:
+                self._pub_gear.publish(self._recovery_gear)
+            self._blend = 0.0
+            return
+
+        # 後退脱出中はフェードを飛ばして NMPC を素通しする（混ぜると抜けられない）
+        if self._reverse_active() and fresh_a:
+            self._blend = 0.0
+            self._pub.publish(a)
+            return
+
+        # 片側しか生きていなければ、そちらをそのまま流す。混ぜると古い値が段差になる。
+        if fresh_a and not fresh_b:
+            self._pub.publish(a)
+            self._blend = 0.0
+            return
+        if fresh_b and not fresh_a:
+            self._pub.publish(b)
+            self._blend = 1.0
+            return
+        if not fresh_a and not fresh_b:
+            return          # どちらも来ていない。何も出さない（前段のフェイルセーフに任せる）
+
+        w = self._blend
+        msg = AckermannControlCommand()
+        msg.stamp = now.to_msg()
+        msg.lateral.stamp = msg.stamp
+        msg.longitudinal.stamp = msg.stamp
+        msg.lateral.steering_tire_angle = (
+            (1.0 - w) * a.lateral.steering_tire_angle + w * b.lateral.steering_tire_angle)
+        msg.lateral.steering_tire_rotation_rate = (
+            (1.0 - w) * a.lateral.steering_tire_rotation_rate
+            + w * b.lateral.steering_tire_rotation_rate)
+        msg.longitudinal.speed = (
+            (1.0 - w) * a.longitudinal.speed + w * b.longitudinal.speed)
+        msg.longitudinal.acceleration = (
+            (1.0 - w) * a.longitudinal.acceleration + w * b.longitudinal.acceleration)
+        self._pub.publish(msg)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = ControlSelector()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,330 @@
+"""スタックからの復帰を単独で担うノード（後退アーク＋前進アークの切り返し）。
+
+なぜ独立させるのか
+------------------
+これまで復帰は bt_navigator（検知と操舵の決定）と mpc_controller（後退指令の代行）の
+2ノードに分かれていた。MPC の spatial bicycle model は弧長でパラメータ化されていて
+後退を表現できないため、bt_navigator が「後退したい」と要求し MPC が代行する、という
+形になっていた。
+
+この構造は **MPC を使わない構成では丸ごと消える**。実測(2026-08-01)で
+`control_method=pure_pursuit` にすると、壁に当たった車がスタックから一切抜け出せなく
+なった。Pure Pursuit は前方の注視点を追う幾何的な追従器で、後退の概念を持たない。
+
+上位チームが例外なく `stuck_recovery_controller_node` を独立で持っているのはこのため
+（1位・6位・別系統の全チームで確認）。復帰は**どの追従器を使っていても効かねばならず、
+かつ他の誰よりも優先されねばならない**ので、出口の直前で割り込む独立ノードが正しい。
+
+⚠️ 復帰を2箇所に持ってはいけない。1位のログには「MPPI内蔵の前進ピボットが外部の
+後退と競合して楔を悪化させ、スタック88秒ループの一因になった」と明記されている。
+このノードを使うときは MPC 側の後退代行を無効化すること（`use_internal_reverse:=false`）。
+
+出力
+----
+`/control/recovery/control_cmd` と `/control/recovery/gear_cmd`、および
+`/control/recovery/active`(Bool)。実際に車両へ出すのは control_selector で、
+active が立っている間はクロスフェードを飛ばしてこのノードの指令を素通しさせる
+（混ぜると後退指令が薄まって楔から抜けられない）。
+"""
+
+import math
+
+import rclpy
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from std_msgs.msg import Bool, String
+from autoware_auto_control_msgs.msg import AckermannControlCommand
+from autoware_auto_planning_msgs.msg import Trajectory
+from autoware_auto_vehicle_msgs.msg import GearCommand
+from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
+
+
+def _yaw(q) -> float:
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                      1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+class StuckRecovery(Node):
+    def __init__(self):
+        super().__init__("stuck_recovery")
+
+        # --- 検知 ---
+        # 「動きたいのに動けない」を見る。指令が出ていないだけの停止（信号待ちに相当）で
+        # 発動すると、止まるべき場面で勝手に後退してしまう。
+        self._stuck_speed = self.declare_parameter("stuck_speed", 0.5).value
+        self._stuck_cmd_speed = self.declare_parameter("stuck_cmd_speed", 1.0).value
+        self._stuck_duration = self.declare_parameter("stuck_duration", 1.5).value
+        # 【一度も走り出していないうちは発動しない・2026-08-01 実測で追加】
+        # スタート地点では追従器が即座に 9.6m/s を指令する一方、車はまだ止まっている。
+        # 「動きたいのに動けない」の条件がそのまま成立するため、**スタートラインで
+        # 後退を始める**（実測。繰り返すうちに車が回って逆走になった）。
+        # bt_navigator の IsStuck にはスタート窓の保護があったが、独立ノードへ移す
+        # ときに移植し忘れていた（後退の回頭量上限に続いて2件目）。
+        # 一度この速度に達するまで武装しない＝「レースが始まって走れていた」ことを
+        # 確認してから復帰を許す。時間ではなく速度で見るのは、グリッドで詰まって
+        # 発進が遅れる場合に窓だけが先に開くのを避けるため。
+        # レースが始まったことは AWSIM の状態から直接見る。速度だけを条件にすると、
+        # グリッドで塞がれて発進できない場合に永久に武装せず、本当に必要なときに
+        # 復帰が効かない。状態が取れないときの保険として速度も併用する。
+        self._arm_speed = self.declare_parameter("arm_speed", 2.0).value
+        self._armed = False
+        self._race_started = False
+
+        # --- 切り返し ---
+        # 【後退は距離でしか短くできない・実測】AWSIM は後退速度を 1.39m/s で頭打ちに
+        # するので、速度を上げても時間は縮まらない。距離だけが効く。
+        # 【3.0 -> 5.0・2026-08-01 PP構成の実測】MPC 時代に決めた 3.0m は「抜けられる
+        # 最短距離」として時間短縮のために選んだ値だったが、Pure Pursuit は壁へ深く
+        # 刺さるため足りない。実測では1回の後退で抜け切れず切り返しが5〜6回に及んだ
+        # （方位誤差 +1.79rad からの復帰など）。1回で抜けるほうが結局速い。
+        self._reverse_speed = self.declare_parameter("reverse_speed", 1.5).value
+        self._reverse_accel = self.declare_parameter("reverse_accel", 1.37).value
+        self._reverse_max_distance = self.declare_parameter("reverse_max_distance", 5.0).value
+        self._reverse_max_duration = self.declare_parameter("reverse_max_duration", 5.0).value
+        self._forward_speed = self.declare_parameter("forward_speed", 2.0).value
+        self._forward_max_duration = self.declare_parameter("forward_max_duration", 2.5).value
+        # 前進フェーズでこれだけ進めていれば「抜けた」とみなす。時間だけで後退へ戻すと、
+        # 停止から加速中の車を毎回引き戻して延々と切り返しを繰り返す（実測で22サイクル）。
+        self._forward_progress = self.declare_parameter("forward_progress", 0.5).value
+        self._max_phases = self.declare_parameter("max_phases", 8).value
+        self._cooldown = self.declare_parameter("cooldown", 2.0).value
+        self._escape_speed = self.declare_parameter("escape_speed", 2.0).value
+
+        # --- 操舵 ---
+        # 【向きを最優先で戻す・実測】横ずれだけで舵を決めると、車が逆を向いた状態から
+        # 復帰できない（横ずれが小さいと舵もほぼ0で、切り返しても向きが変わらない）。
+        # 後退は操舵の効きが前進と逆（ヨーレート = v*tan(δ)/L で v<0）なので符号を反転する。
+        self._steer_max = self.declare_parameter("steer_max", 0.45).value
+        # 【1回の後退で回りすぎない・移植し忘れて逆走させた・2026-08-01】
+        # 後退中のヨー変化は Δψ = s*tan(δ)/L。ホイールベース1.087mだと舵0.45rad のまま
+        # 5m下がると約127度回り、前進フェーズでコースを逆向きに走り出す（実測）。
+        # bt_navigator の EscapeManeuverAction には元々この保護があったが、独立ノードへ
+        # 移すときに落としていた。回頭量がこれに達したら舵を0にして真っ直ぐ下がる。
+        self._max_reverse_yaw = self.declare_parameter("max_reverse_yaw", 0.7).value
+        self._heading_gain = self.declare_parameter("heading_gain", 1.0).value
+        self._wheel_base = self.declare_parameter("wheel_base", 1.087).value
+        self._gain = self.declare_parameter("steering_tire_angle_gain_var", 1.639).value
+        self._rate = self.declare_parameter("control_rate", 30.0).value
+
+        self._odom = None
+        self._traj = None
+        self._cmd_speed = 0.0          # 追従器が出している速度指令
+        self._heading_err = 0.0
+        self._active = False
+        self._phase_reverse = True
+        self._phase_started = None
+        self._phase_xy = None
+        self._phase_yaw = None
+        self._phases = 0
+        self._slow_since = None
+        self._cooldown_until = None
+
+        self.create_subscription(
+            Odometry, "/localization/kinematic_state", self._on_odom, 1)
+        # 追従器の指令。「動きたいのに動けない」の判定に使う。セレクタの出口ではなく
+        # 各追従器の出力を見ると構成に依存するので、最終出力を見る。
+        self.create_subscription(
+            AckermannControlCommand, "/control/command/control_cmd", self._on_cmd, 1)
+        # 進行方向のズレは自分で計算する。bt_navigator に依存させると、
+        # bt_navigator を使わない構成（PP + ラティス）で復帰が効かなくなる。
+        # 生成器は BEST_EFFORT で出すので QoS を合わせる（既定の RELIABLE では1通も届かない）。
+        traj_qos = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
+                              history=QoSHistoryPolicy.KEEP_LAST, depth=1)
+        self.create_subscription(
+            Trajectory, "/planning/scenario_planning/raw_trajectory",
+            self._on_traj, traj_qos)
+        self.create_subscription(
+            Bool, "/control/recovery/enable", self._on_enable, 1)
+        # AWSIM の走行状態。"Start"/"Running" 相当になるまでスタック検知そのものを
+        # 行わない。スタート地点では追従器が即座に 9.6m/s を指令する一方で車はまだ
+        # 止まっており、「動きたいのに動けない」がそのまま成立してしまうため。
+        self.create_subscription(String, "/awsim/state", self._on_awsim_state, 1)
+
+        self._pub_cmd = self.create_publisher(
+            AckermannControlCommand, "/control/recovery/control_cmd", 1)
+        self._pub_gear = self.create_publisher(
+            GearCommand, "/control/recovery/gear_cmd", 1)
+        self._pub_active = self.create_publisher(Bool, "/control/recovery/active", 1)
+
+        self._enabled = True
+        self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
+        self.get_logger().info(
+            f"stuck_recovery ready (後退{self._reverse_max_distance}m/"
+            f"{self._reverse_max_duration}s, 切り返し上限{self._max_phases}回)")
+
+    # ------------------------------------------------------------------
+    def _on_odom(self, msg):
+        self._odom = msg
+
+    def _on_cmd(self, msg):
+        self._cmd_speed = float(msg.longitudinal.speed)
+
+    def _on_traj(self, msg):
+        """最寄り点を1つ持っておく。方位誤差はここから毎tick計算する。"""
+        self._traj = [(p.pose.position.x, p.pose.position.y) for p in msg.points] \
+            if msg.points else None
+
+    def _update_heading_error(self, pose):
+        if not self._traj:
+            return
+        x, y = pose.position.x, pose.position.y
+        best, bi = float("inf"), 0
+        for i, (px, py) in enumerate(self._traj):
+            d = (px - x) ** 2 + (py - y) ** 2
+            if d < best:
+                best, bi = d, i
+        n = len(self._traj)
+        ax, ay = self._traj[bi]
+        bx, by = self._traj[(bi + 1) % n]
+        path_yaw = math.atan2(by - ay, bx - ax)
+        e = _yaw(pose.orientation) - path_yaw
+        self._heading_err = (e + math.pi) % (2 * math.pi) - math.pi
+
+    def _on_enable(self, msg):
+        self._enabled = bool(msg.data)
+
+    def _on_awsim_state(self, msg):
+        """レースが始まったか。Grounded/Ready の間は検知しない。
+
+        autostart_orchestrator は "Grounded, Ready, Start" を開始条件として待ち、
+        終了を "Finish" で判定している。ここでは「まだ走っていない」状態を列挙して
+        除外する（未知の状態名が来たら走っているものとして扱う＝復帰を止めない側）。
+        """
+        st = str(msg.data).strip()
+        if st and st not in ("Grounded", "Ready", "Initializing", "Waiting"):
+            if not self._race_started:
+                self.get_logger().info(f"レース開始を検知（/awsim/state = {st}）")
+            self._race_started = True
+
+    # ------------------------------------------------------------------
+    def _detect(self, now, v) -> bool:
+        """「動きたいのに動けていない」が stuck_duration 続いたか。"""
+        wants_to_move = self._cmd_speed >= self._stuck_cmd_speed
+        not_moving = abs(v) < self._stuck_speed
+        if not (wants_to_move and not_moving):
+            self._slow_since = None
+            return False
+        if self._slow_since is None:
+            self._slow_since = now
+            return False
+        return (now - self._slow_since).nanoseconds / 1e9 >= self._stuck_duration
+
+    def _start(self, now, pose):
+        self._active = True
+        self._phase_reverse = True
+        self._phases = 0
+        self._phase_started = now
+        self._phase_xy = (pose.position.x, pose.position.y)
+        self._phase_yaw = _yaw(pose.orientation)
+        self._slow_since = None
+        self.get_logger().warn(
+            f"復帰開始: 後退から（方位誤差 {self._heading_err:+.2f}rad）")
+
+    def _finish(self, now, why):
+        self._active = False
+        self._cooldown_until = now + rclpy.duration.Duration(seconds=self._cooldown)
+        self.get_logger().warn(f"復帰終了: {why}（切り返し{self._phases}回）")
+
+    # ------------------------------------------------------------------
+    def _tick(self):
+        if self._odom is None:
+            return
+        now = self.get_clock().now()
+        pose = self._odom.pose.pose
+        v = float(self._odom.twist.twist.linear.x)
+        self._update_heading_error(pose)
+
+        if not self._armed and (self._race_started or abs(v) >= self._arm_speed):
+            self._armed = True
+            self.get_logger().info(
+                "復帰を武装（{}）。以後スタックを監視する。".format(
+                    "レース開始" if self._race_started
+                    else f"{self._arm_speed:.1f}m/s に到達"))
+
+        if not self._active:
+            self._pub_active.publish(Bool(data=False))
+            if not self._enabled or not self._armed:
+                return
+            if self._cooldown_until is not None and now < self._cooldown_until:
+                return
+            if self._detect(now, v):
+                self._start(now, pose)
+            return
+
+        elapsed = (now - self._phase_started).nanoseconds / 1e9
+        moved = math.hypot(pose.position.x - self._phase_xy[0],
+                           pose.position.y - self._phase_xy[1])
+
+        # 抜けたか。前進中に十分な速度が出ていれば本当に抜けている。
+        if not self._phase_reverse and abs(v) >= self._escape_speed:
+            self._finish(now, "脱出できた")
+            self._pub_active.publish(Bool(data=False))
+            return
+        if self._phases >= self._max_phases:
+            self._finish(now, "切り返し上限")
+            self._pub_active.publish(Bool(data=False))
+            return
+
+        # 相の切り替え
+        if self._phase_reverse:
+            if elapsed >= self._reverse_max_duration or moved >= self._reverse_max_distance:
+                self._phase_reverse = False
+                self._phase_started = now
+                self._phase_xy = (pose.position.x, pose.position.y)
+                self._phase_yaw = _yaw(pose.orientation)
+        else:
+            if elapsed >= self._forward_max_duration:
+                if moved < self._forward_progress:
+                    self._phase_reverse = True     # まだ抜けていない。もう一度下がる
+                    self._phases += 1
+                self._phase_started = now
+                self._phase_xy = (pose.position.x, pose.position.y)
+                self._phase_yaw = _yaw(pose.orientation)
+
+        # 操舵。前進で「左へ向き直したい」なら左に切る＝正。後退は効きが逆なので反転。
+        # |方位誤差| > 90度なら舵は飽和し、後退＋前進の繰り返しが自然と切り返しになる。
+        fwd_equiv = self._heading_gain * self._heading_err
+        steer = fwd_equiv if not self._phase_reverse else -fwd_equiv
+        steer = max(-self._steer_max, min(self._steer_max, steer))
+        # この相で既に回った量が上限に達していたら舵を抜く（真っ直ぐ下がる）。
+        if self._phase_yaw is not None:
+            turned = abs((_yaw(pose.orientation) - self._phase_yaw + math.pi)
+                         % (2 * math.pi) - math.pi)
+            if turned >= self._max_reverse_yaw:
+                steer = 0.0
+
+        cmd = AckermannControlCommand()
+        stamp = now.to_msg()
+        cmd.stamp = stamp
+        cmd.lateral.stamp = stamp
+        cmd.longitudinal.stamp = stamp
+        cmd.lateral.steering_tire_angle = float(steer / self._gain)
+        # 【向きは速度の符号ではなくギアで決まる・実測】AWSIM は
+        # REVERSE ギア + **正の** speed/acceleration で後退する。負の速度指令は
+        # どちらのギアでも何も起きない。
+        cmd.longitudinal.speed = float(
+            self._reverse_speed if self._phase_reverse else self._forward_speed)
+        cmd.longitudinal.acceleration = float(self._reverse_accel)
+        self._pub_cmd.publish(cmd)
+
+        gear = GearCommand()
+        gear.stamp = stamp
+        gear.command = GearCommand.REVERSE if self._phase_reverse else GearCommand.DRIVE
+        self._pub_gear.publish(gear)
+        self._pub_active.publish(Bool(data=True))
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = StuckRecovery()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()
