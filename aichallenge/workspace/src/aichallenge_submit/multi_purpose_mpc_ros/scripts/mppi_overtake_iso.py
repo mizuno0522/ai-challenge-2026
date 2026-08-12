@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""「動いている相手を抜けるか」をシミュレータ抜きで測る（isolated overtake test）。
+
+なぜ要るのか
+------------
+`mppi_isolated.py` は追従品質（cte/ジッタ）を、既存の閉塞試験は **停止した相手**の
+通過を測る。w_obs=30000 はその停止車の通過試験だけで決めた値
+（[[mppi_w_obs_was_an_order_too_small]]）。
+
+しかし実レースの A/B で負けたのは **動いている相手** に対してで、症状は
+「横位置は 2.09→2.85m と増えるのに追い越し成功率は 60%→17%」
+（[[mppi_costs_progress_for_offset]]）＝**横へ出る代わりに前進を失っている**。
+
+停止車と走行車では最適な重みが原理的に違う:
+
+    停止車 … 減速しても相手は逃げないので、いつかは横へ出るしかない。
+             ＝ w_obs を上げれば「早く横へ出る」に効く。
+    走行車 … **減速すれば他車コストは永久に 0 になる**（追いつかないので
+             ロールアウトが楕円に入らない）。対する咎めは w_speed だけ。
+             ＝ w_obs を上げると「抜く」ではなく「引く」が最適解になりうる。
+
+ここはその「引く」が起きているかを直接測る。相手は参照線上を等速で走り、
+自車は本番と同じ RaceTactics + MPPI で追う（ノードの配線と同じ順序）。
+
+使い方:
+    python3 mppi_overtake_iso.py                       # 既定を複数地点で
+    python3 mppi_overtake_iso.py --sweep w_obs 3000 10000 30000
+    python3 mppi_overtake_iso.py --decompose           # コスト内訳を分類して出す
+"""
+
+import argparse
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+_PKG = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_PKG))
+from multi_purpose_mpc_ros.core.mppi import (            # noqa: E402
+    MPPI, MPPIConfig, ReferenceArrays, _NearestWaypointGrid)
+from multi_purpose_mpc_ros.core.race_tactics import (    # noqa: E402
+    RaceTactics, TacticsConfig)
+
+CSV = _PKG / "env/final_ver3/traj_mincurv_opt2.csv"
+
+
+def load_ref(half_width: float = 3.0) -> ReferenceArrays:
+    """列: s_m, x_m, y_m, psi_rad, kappa_radpm, vx_mps, ax_mps2
+
+    半幅は既定 3.0m。ノードは地図から左右非対称の実測値を作るが
+    (`max_width=6.0` で頭打ち)、ここでは一定にして地点間の比較を素にする。
+    ⚠️ 2.2m にすると side_room=1.35 < pass_clearance=1.7 で
+       **追い越しが一度も始動しない**（試験が空回りする）。
+    """
+    raw = np.loadtxt(CSV, delimiter=",", skiprows=1)
+    s, x, y, psi, kappa = raw[:, 0], raw[:, 1], raw[:, 2], raw[:, 3], raw[:, 4]
+    ub = np.full_like(x, half_width)
+    lb = np.full_like(x, -half_width)
+    return ReferenceArrays(x, y, psi, kappa, s, ub, lb,
+                           _NearestWaypointGrid(x, y, 0.25))
+
+
+def _project(ref, x, y):
+    wp = int(ref.grid.query(np.array([x]), np.array([y]))[0])
+    dx, dy = x - ref.x[wp], y - ref.y[wp]
+    lat = math.cos(ref.psi[wp]) * dy - math.sin(ref.psi[wp]) * dx
+    return wp, float(ref.s[wp]), lat
+
+
+class Rival:
+    """参照線上を等速で走る相手。lat は線からの横位置[m]（左が正）で固定。"""
+
+    def __init__(self, ref, s0: float, speed: float, lat: float = 0.0):
+        self.ref, self.speed, self.lat = ref, speed, lat
+        self.s = s0
+        self._total = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+
+    def _wp(self):
+        return int(np.searchsorted(self.ref.s, self.s % self._total,
+                                   side="right")) % len(self.ref.x)
+
+    def step(self, dt):
+        self.s = (self.s + self.speed * dt) % self._total
+
+    def state(self):
+        """(x, y, vx, vy) を返す。MPPI/Tactics が受け取る rivals の要素。"""
+        i = self._wp()
+        c, sn = math.cos(self.ref.psi[i]), math.sin(self.ref.psi[i])
+        # 横位置は参照方位の法線方向（左が正）へずらす
+        x = float(self.ref.x[i]) - sn * self.lat
+        y = float(self.ref.y[i]) + c * self.lat
+        return (x, y, self.speed * c, self.speed * sn)
+
+
+def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
+             gap0: float, v_rival: float, v_ego0: float = 7.0,
+             rival_lat: float = 0.0, dt: float = 1.0 / 30.0,
+             t_max: float = 25.0, plant_a_max: float = 0.55,
+             half_width: float = 3.0):
+    """1回の遭遇を閉ループで回す。戻り値は遭遇単位の指標。
+
+    判定は [[encounter_metric]] に合わせる：抜けたか・何秒で・その間どれだけ
+    前へ進んだか。**「横に出られたか」だけを見ない**（それは A/B で改善しても
+    成功率が落ちた量）。
+
+    ⚠️ `plant_a_max` が要る理由。MPPI の `a_max=1.5` をそのまま車の加速に使うと
+    **AWSIM の実測 0.36-0.58m/s²（[[stopping_costs_15_seconds]]）の約3倍**で走る。
+    それだと「減速してもすぐ取り返せる」世界になり、実レースで負けた
+    「横へ出る代わりに前進を失う」（[[mppi_costs_progress_for_offset]]）が
+    **原理的に再現しない**。落とした速度が戻らない世界で測る。
+    減速側 `a_min=-3.0` は据え置き（ブレーキは実際に効く）。
+    """
+    mppi = MPPI(cfg, ref)
+    tactics = RaceTactics(tcfg)
+
+    i0 = start_wp % len(ref.x)
+    state = np.array([float(ref.x[i0]), float(ref.y[i0]),
+                      float(ref.psi[i0]), v_ego0])
+    rival = Rival(ref, float(ref.s[i0]) + gap0, v_rival, rival_lat)
+
+    steps = int(t_max / dt)
+    vs, gaps, lats = [], [], []
+    passed_t = None
+    engaged_ticks = 0
+    dist = 0.0            # 実走距離。弧長は最近傍wpが飛ぶと壊れるので使わない
+
+    for k in range(steps):
+        wp, _s_ego, ego_lat = _project(ref, state[0], state[1])
+        cte = ego_lat
+        head = (state[2] - ref.psi[wp] + math.pi) % (2 * math.pi) - math.pi
+        rivals = [rival.state()]
+        v_corner = float(mppi.v_target_ref[wp])
+
+        cap, offset, _ = tactics.update(ref, state, cte, head, rivals, dt, v_corner)
+        if tactics.state == RaceTactics.OVERTAKE:
+            engaged_ticks += 1
+
+        steer, accel, _ = mppi.solve(state, rivals, lateral_offset=offset,
+                                     speed_cap=cap)
+
+        v = max(0.0, state[3] + min(accel, plant_a_max) * dt)
+        psi = state[2] + v * math.tan(steer) / cfg.length * dt
+        state = np.array([state[0] + v * math.cos(psi) * dt,
+                          state[1] + v * math.sin(psi) * dt, psi, v])
+        rival.step(dt)
+        dist += v * dt
+
+        # 縦の相対位置は**相手の車体フレーム**で測る。参照線の弧長差だと、
+        # コースが自分自身に接近する区間で最近傍wpが飛んで符号ごと壊れる
+        # （初版はこれで前進6.3mと209mが混在した）。
+        rx, ry, rvx, rvy = rivals[0]
+        rn = math.hypot(rvx, rvy)
+        if rn < 1e-6:
+            i = rival._wp()
+            c, sn = math.cos(ref.psi[i]), math.sin(ref.psi[i])
+        else:
+            c, sn = rvx / rn, rvy / rn
+        ds = c * (rx - state[0]) + sn * (ry - state[1])   # +なら相手が前
+        vs.append(v); gaps.append(ds); lats.append(ego_lat)
+
+        # 抜けた＝相手を finish_margin 以上後方に置いた
+        if passed_t is None and ds <= -tcfg.finish_margin:
+            passed_t = k * dt
+
+    vs = np.array(vs); gaps = np.array(gaps); lats = np.array(lats)
+    return dict(
+        passed=passed_t is not None,
+        pass_s=float(passed_t) if passed_t is not None else t_max,
+        v_mean=float(np.mean(vs)),
+        v_min=float(np.min(vs)),
+        # 相手より遅く走った時間の割合＝「引いた」量。これが本命の指標。
+        frac_slower=float(np.mean(vs < v_rival)),
+        progress=float(dist),
+        gap_min=float(np.min(gaps)),
+        gap_end=float(gaps[-1]),
+        lat_max=float(np.max(np.abs(lats))),
+        # 走路外へ出た量。抜けても外に出ていたら実車では壁
+        off_track=float(max(0.0, np.max(np.abs(lats)) - half_width)),
+        engaged=float(engaged_ticks / max(1, steps)),
+    )
+
+
+# ----------------------------------------------------------------------
+# 既定シナリオ。1地点＝1標本にしないため、性格の違う開始地点を複数取る。
+# ⚠️ [[two_car_harness_variance_invalidates_n1]] と同じ理由。ここは決定論だが、
+#    「たまたまその地点で効く重み」を最適だと誤認する経路は残る。
+#    相手の速度は 4.5-6.0m/s を主にする。上位チームの追走速度が 7.2-8.2、
+#    先頭は 6.85 に制限される（[[gap_is_chasing_speed_not_pace]]）ので、
+#    実レースで抜く相手はその辺りに居る。3.5 以下ばかりで測ると簡単すぎて
+#    どの重みでも 8/8 通り、試験が判別力を持たない（初版がそうだった）。
+# ⚠️【無効なシナリオを混ぜないこと・2026-08-12 に踏んだ】
+#    開始 wp 120 / 280 / 380 は高曲率区間で、MPPI が 7.5m/s のままコーナーを
+#    膨らんで参照線から **5m** 外れる（厳密な最短距離で確認済み。格子引きの誤りでは
+#    ない）。これは他車回避ではなく清走のコーナリングの話で、
+#    **本番の MPPI は追い越しコミットの数秒しか握らない**（清走は MPC）。
+#    しかも戦術層は kappa>0.13 で追い越しを見送るので、この地点では本番なら
+#    そもそも MPPI に渡らない。
+#    実際 w_obs を 3000〜60000 と20倍振っても停止車シナリオの数値は**桁まで同一**＝
+#    他車コストが一度も立っていない（相手の遥か外を通っている）。
+#    これらを合計に入れると「走路外」も「抜き n/12」も MPPI の役目と無関係な量に
+#    引きずられる。`valid=False` で合計から外す。
+SCENARIOS = [
+    dict(name="地点40・10m先/4.5",  start_wp=40,  gap0=10.0, v_rival=4.5),
+    dict(name="地点40・6m先/5.5",   start_wp=40,  gap0=6.0,  v_rival=5.5),
+    dict(name="地点200・10m先/4.5", start_wp=200, gap0=10.0, v_rival=4.5),
+    dict(name="地点200・8m先/6.0",  start_wp=200, gap0=8.0,  v_rival=6.0),
+    dict(name="左0.8m・8m先/4.5",   start_wp=40,  gap0=8.0,  v_rival=4.5,
+         rival_lat=0.8),
+    dict(name="右0.8m・8m先/4.5",   start_wp=200, gap0=8.0,  v_rival=4.5,
+         rival_lat=-0.8),
+    dict(name="[無効]地点380/4.5",  start_wp=380, gap0=10.0, v_rival=4.5,
+         valid=False),
+    dict(name="[無効]地点380/5.5",  start_wp=380, gap0=7.0,  v_rival=5.5,
+         valid=False),
+    dict(name="[無効]地点120/5.0",  start_wp=120, gap0=9.0,  v_rival=5.0,
+         valid=False),
+    dict(name="[無効]地点280/5.0",  start_wp=280, gap0=9.0,  v_rival=5.0,
+         valid=False),
+    dict(name="[無効]停止車12m",    start_wp=120, gap0=12.0, v_rival=0.0,
+         valid=False),
+    dict(name="[無効]停止車8m",     start_wp=280, gap0=8.0,  v_rival=0.0,
+         valid=False),
+]
+
+
+def bench(label, ref, scenarios, seeds=2, **over):
+    rows = []
+    for sc in scenarios:
+        rs = []
+        kw = {k: v for k, v in sc.items() if k not in ("name", "valid")}
+        for sd in range(seeds):
+            cfg = MPPIConfig(seed=sd, **over)
+            rs.append(run_case(ref, cfg, TacticsConfig(), **kw))
+        # seed 間は中央値。passed だけは「両方抜けた」を要求せず多数決。
+        agg = {k: float(np.median([r[k] for r in rs]))
+               for k in rs[0] if k != "passed"}
+        agg["passed"] = sum(r["passed"] for r in rs) >= (seeds + 1) // 2
+        agg["name"] = sc["name"]
+        agg["valid"] = sc.get("valid", True)
+        rows.append(agg)
+
+    valid = [r for r in rows if r["valid"]]
+    n_pass = sum(r["passed"] for r in valid)
+    print(f"\n=== {label} ===")
+    print(f"{'シナリオ':20s} {'抜':2s} {'秒':>5s} {'前進m':>6s} "
+          f"{'平均v':>5s} {'最低v':>5s} {'遅い%':>5s} {'横max':>5s} {'外':>4s}")
+    for r in rows:
+        ps = f"{r['pass_s']:5.1f}" if r["passed"] else "  --"
+        print(f"{r['name']:20s} {'○' if r['passed'] else '×':2s} {ps} "
+              f"{r['progress']:6.1f} {r['v_mean']:5.2f} {r['v_min']:5.2f} "
+              f"{100*r['frac_slower']:5.1f} {r['lat_max']:5.2f} "
+              f"{r['off_track']:4.2f}")
+    prog = float(np.mean([r["progress"] for r in valid]))
+    slower = float(np.mean([r["frac_slower"] for r in valid]))
+    off = float(np.mean([r["off_track"] for r in valid]))
+    print(f"{'合計(有効のみ)':20s} 抜き {n_pass}/{len(valid)}  平均前進 {prog:.1f}m  "
+          f"相手より遅い時間 {100*slower:.1f}%  走路外 {off:.2f}m")
+    return dict(n_pass=n_pass, n=len(valid), progress=prog,
+                frac_slower=slower, off_track=off)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seeds", type=int, default=2)
+    ap.add_argument("--half-width", type=float, default=3.0)
+    ap.add_argument("--t-max", type=float, default=25.0)
+    ap.add_argument("--plant-a-max", type=float, default=0.55,
+                    help="車側の加速上限[m/s^2]。AWSIM実測 0.36-0.58")
+    ap.add_argument("--sweep", nargs="+", default=None,
+                    help="<param> <値...> の形で MPPIConfig の1つを振る")
+    args = ap.parse_args()
+
+    ref = load_ref(args.half_width)
+    for sc in SCENARIOS:
+        sc.setdefault("t_max", args.t_max)
+        sc.setdefault("plant_a_max", args.plant_a_max)
+        sc.setdefault("half_width", args.half_width)
+
+    if args.sweep:
+        name, vals = args.sweep[0], [float(v) for v in args.sweep[1:]]
+        base = bench("基準", ref, SCENARIOS, args.seeds)
+        out = [("基準", base)]
+        for v in vals:
+            out.append((f"{name}={v:g}",
+                        bench(f"{name}={v:g}", ref, SCENARIOS, args.seeds,
+                              **{name: v})))
+        print("\n--- まとめ ---")
+        for lab, r in out:
+            print(f"{lab:20s} 抜き {r['n_pass']}/{r['n']}  "
+                  f"前進 {r['progress']:5.1f}m  遅い {100*r['frac_slower']:4.1f}%")
+    else:
+        bench("基準（現行の重み）", ref, SCENARIOS, args.seeds)
+
+
+if __name__ == "__main__":
+    main()

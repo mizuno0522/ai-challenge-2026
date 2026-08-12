@@ -80,6 +80,35 @@ class TacticsConfig:
     abort_head_err: float = 1.0    # [rad] 方位がこれ超なら即中断
 
 
+def required_offset(lat: float, side: float, cfg: TacticsConfig) -> float:
+    """抜くために自車が線から出るべき横シフト量[m]（正の大きさ）。
+
+    要るのは自車と相手の**間隔**が `pass_clearance` 以上になること。自車は側
+    `side` の `need` [m] に立ち、相手は線から `lat`（左が正）に居るので:
+
+        相手が反対側 (lat*side < 0) … 間隔 = need + |lat| → need = clearance - |lat|
+        相手が同じ側 (lat*side > 0) … 間隔 = need - |lat| → need = clearance + |lat|
+
+    【2026-08-12 二分岐が逆だったのを修正】旧実装は**反対側**のときに |lat| を
+    足していた。`side` は必ず相手の逆に取る（`side = 1 if lat <= 0 else -1`）ので
+    これは通常ケースのほぼ全部に効く経路で、相手が線から 0.8m ずれているだけで
+    need = 2.5m に膨らみ、走路の余裕 2.15m を超えて `幅不足2.15/2.50` となり
+    **追い越しが恒久的に始動できなかった**（isolated 試験で 20秒間ずっと FOLLOW、
+    相手と同じ 4.5m/s で追走したまま）。実際に要るのは 0.9m で、そのとき間隔は
+    0.8 + 0.9 = 1.7m と足りている。相手がレースライン上ぴったりに居ることは
+    まず無いので、常時効く。
+
+    ⚠️ [[pass_needs_more_separation_than_we_can_make]] と同じ「要求＞作れる量」の
+       構造に見えるが、あちらは作れる側が足りない話。ここは**要求側が誤って
+       膨らんでいた**ので、ゲートを下げずに要求を正すのが筋。
+    """
+    if lat * side < 0.0:
+        need = cfg.pass_clearance - abs(lat)
+    else:
+        need = cfg.pass_clearance + abs(lat)
+    return min(max(need, cfg.offset_min), cfg.max_offset)
+
+
 class RaceTactics:
     FREE, FOLLOW, OVERTAKE = "FREE", "FOLLOW", "OVERTAKE"
 
@@ -207,9 +236,7 @@ class RaceTactics:
             self._target_offset = 0.0
 
         # ---- 追い越しの始動条件 ----
-        # 必要なシフト量は固定値ではなく「相手の横位置から必要なぶんだけ」出す。
-        need = abs(lat) + cfg.pass_clearance if lat * side < 0 else cfg.pass_clearance
-        need = min(max(need, cfg.offset_min), cfg.max_offset)
+        need = required_offset(lat, side, cfg)
         gain = max(0.0, v_corner_limit - rival_speed)   # 抜いて稼げる速度差
         kappa_ahead = float(np.max(np.abs(
             ref.kappa[self._window(ref, ego_wp, cfg.kappa_window_m)])))
