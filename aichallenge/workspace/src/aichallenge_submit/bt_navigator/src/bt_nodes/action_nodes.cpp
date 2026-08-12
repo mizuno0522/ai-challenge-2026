@@ -866,6 +866,10 @@ BT::NodeStatus EscapeManeuverAction::tick()
     } else {
       reverse_cycles_ = 0;
       escape_pattern_ = 0;
+      // 別の場所での新しい詰まりなら、前の場所で前進が塞がっていた記憶は捨てる
+      // （recurring のときは同じ詰まりの続きなので引き継ぐ。race114 は 9.6秒ぶりの
+      //   再発が延々と続き、そのたびに前進が塞がったままだった）。
+      forward_was_blocked_ = false;
     }
   }
   last_active_s_ = now_s_esc;
@@ -969,6 +973,20 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 実効回頭は自転車モデルの約1/3しかない＝実測 予測-21.2度に対し実測-4.1度）。
     // Gemini助言「Δθ>90度で脱出動作を中断し姿勢制御へ遷移」「向きの修正は前進で行う」と同旨。
     // escape_heading_abort_deg <= 0 で無効（従来動作）。
+    //
+    // 【前進が塞がっているときは打ち切ってはいけない・2026-08-12 race114 の実測で追加】
+    // このガードは「向きの修正は前進でやるほうが速い」が前提だが、**前進が壁で
+    // 塞がっていると前提が成立しない**。塞がっている状態で後退を打ち切ると:
+    //   検知 → heading_abort → 後退フェーズ0tick → 前進 → 進めない → 後退へ戻す
+    //   → 次tickでも向きは直っていないので again heading_abort → …（無限）
+    // 前進は並進できず**その場で回るだけ**なので、ずれ角はむしろ拡大し、
+    // ガードが自分の引き金を強化する正帰還になる。実測(race114, T7/T8 s=276m):
+    //   t=294 が最後の後退(移動1.42m)。以降 **226秒で🧭43回・後退0回**。
+    //   その間ずれ角 -31度 → -78 → -103 → **-117度**、s座標は 268m→267m（1m）。
+    //   結果 **1周**（同一コースの他2戦は 6周 / 5周）。
+    // 前進が使えないなら、唯一動ける方向は後退なので後退させる。
+    // 逆に前進が進めているうちは従来どおり打ち切ってよい（race115/116 の🧭は
+    // どれも短いバーストで、打ち切っても移動3.02m/3.43mで脱出できている）。
     bool heading_abort = false;
     {
       const double abort_deg =
@@ -977,11 +995,19 @@ BT::NodeStatus EscapeManeuverAction::tick()
       const double e_psi_now =
         get_bb_double(config().blackboard, "ego_heading_error", 0.0);
       if (abort_deg > 0.0 && std::abs(e_psi_now) > abort_deg * M_PI / 180.0) {
-        heading_abort = true;
-        static rclcpp::Clock ha_clock(RCL_STEADY_TIME);
-        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ha_clock, 1000,
-                             "🧭 コース向きから%.0f度ずれ（上限%.0f度）。後退を打ち切り前進で向きを直す",
-                             std::abs(e_psi_now) * 180.0 / M_PI, abort_deg);
+        if (forward_was_blocked_) {
+          static rclcpp::Clock hb_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), hb_clock, 1000,
+                               "🧭 コース向きから%.0f度ずれているが、直前の前進が塞がっていたので"
+                               "後退は打ち切らない（前進で向きは直せない）",
+                               std::abs(e_psi_now) * 180.0 / M_PI);
+        } else {
+          heading_abort = true;
+          static rclcpp::Clock ha_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ha_clock, 1000,
+                               "🧭 コース向きから%.0f度ずれ（上限%.0f度）。後退を打ち切り前進で向きを直す",
+                               std::abs(e_psi_now) * 180.0 / M_PI, abort_deg);
+        }
       }
     }
     if (phase_elapsed_ >= reverse_sec_eff || wall_too_close || yaw_reached || heading_abort) {
@@ -1012,6 +1038,10 @@ BT::NodeStatus EscapeManeuverAction::tick()
                            std::abs(e_psi_fwd) * 180.0 / M_PI, moved);
     }
     phase_elapsed_ = 0.0;
+    // 【この前進が塞がっていたかを覚える】次に後退へ入ったとき、heading_abort に
+    // 打ち切らせてよいかの判定に使う（詳細は上の heading_abort のコメント）。
+    // wrong_way（進めてはいるが逆向き）は「前進が使える」状態なので塞がりには数えない。
+    forward_was_blocked_ = (moved < forward_progress_m);
     if (moved < forward_progress_m || wrong_way) {
       in_reverse_phase_ = true;
       has_reverse_start_yaw_ = false;

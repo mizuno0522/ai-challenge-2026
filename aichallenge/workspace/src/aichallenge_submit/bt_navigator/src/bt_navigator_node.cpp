@@ -699,6 +699,15 @@ void BtNavigatorNode::init_behavior_tree()
   // 詳細は condition_nodes.cpp の IsStuck::tick() のコメント。
   blackboard_->set("param_escape_suppress_release_sec",
                    this->declare_parameter<double>("escape_suppress_release_sec", 0.5));
+  // 【止まったままなら諦めの抑止も解除する・2026-08-12 race114/116/117 で追加】
+  // 「諦め」の抑止は「通常走行へ返せばMPCが線へ戻せる」が前提だが、鼻先を壁へ
+  // 突っ込んだ状態では通常走行は何もできず、指令9.60m/s のまま実車速0.00m/s で
+  // 抑止明けを待つだけになる。この時間だけ完全停止が続いたら抑止を捨てる[s]。
+  // 実測の空費: race115(6周) 0秒 / race116(5周) 19秒 / race117(5周) 63秒 / race114(1周) 116秒。
+  // 動けてさえいれば発動しないので、最良の race115 では挙動が変わらない。
+  // 0 で従来動作。詳細は condition_nodes.cpp の IsStuck::tick() のコメント。
+  blackboard_->set("param_escape_giveup_release_stopped_sec",
+                   this->declare_parameter<double>("escape_giveup_release_stopped_sec", 2.0));
   // 【脱出方向の反転を止める・2026-08-09 race66 の壁接触の分類で追加】
   // 壁への接触は全部リカバリー中の這い速度(1.10-1.20m/s)で起きており、原因は
   // free_space_* のノイズで脱出方向が反転して車が左右に振られること。

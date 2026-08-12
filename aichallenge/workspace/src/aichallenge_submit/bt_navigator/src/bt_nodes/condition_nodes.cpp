@@ -30,6 +30,9 @@ constexpr double kEscapeHardCapSec = 18.0;
 // 諦めが連鎖しているとみなす間隔[s]と、連鎖時に伸ばす抑止の上限[s]。
 constexpr double kGiveUpChainSec = 25.0;
 constexpr double kMaxGiveUpSuppressSec = 40.0;
+// 抑止中に「完全に止まっている」とみなす速度[m/s]。実測では諦めた直後の停止は
+// 0.00-0.01m/s で、這っている状態(1.39m/s ピン留め)とは明確に分かれる。
+constexpr double kSuppressStoppedSpeed = 0.3;
 // 前方車がこの時間以上その場から動いていないなら、待たずに脱出する[s]。
 // 相手も詰まっているので「待てばどく」が成立しない。2026-08-06 実測で追加。
 constexpr double kFrontStillNoWaitSec = 3.0;
@@ -341,6 +344,44 @@ BT::NodeStatus IsStuck::tick()
       }
     }
 
+    // 【止まったままなら抑止を打ち切る・2026-08-12 race114/116/117 の実測で追加】
+    // 「諦め」由来の抑止の根拠は上の 400行目のコメントどおり
+    //   「通常走行なら速度上限が外れ、MPCが素直に線へ戻せる可能性がある」。
+    // ところが鼻先を壁に突っ込んだ状態では通常走行は何もできず、**指令 9.60m/s の
+    // まま実車速 0.00m/s で抑止が明けるのをただ待つ**。前提が崩れているのに待つので、
+    // その時間は丸ごと捨てになる。実測(諦め直後に停止したまま再検知を待った時間):
+    //     race115(6周)   0回    0秒
+    //     race116(5周)   2回   19秒
+    //     race117(5周)   6回   63秒   ← s=277m で毎周
+    //     race114(1周)  11回  116秒
+    //   例(race117): t=132.6 諦め → offset 0.80m で凍結・実車速 0.00m/s のまま
+    //                t=141.9 にようやく再検知（9.3秒、正味 0.00m）。
+    // 完全に止まっているなら、動ける可能性があるのは後退＝脱出だけなので抑止を返す。
+    // 上の「前方車が居なくなったら解除」と同じ構造で、根拠が消えたら解除するだけ。
+    // ⚠️ 動けてさえいれば発動しない。race115(最良・6周)では該当0回＝挙動は不変。
+    // escape_giveup_release_stopped_sec <= 0 で従来動作（最後まで抑止）。
+    if (suppress_remaining_ > 0.0 && !suppress_from_front_) {
+      const double stopped_sec = get_blackboard_double(
+        config().blackboard, "param_escape_giveup_release_stopped_sec", 0.0);
+      nav_msgs::msg::Odometry::SharedPtr odom_sup;
+      config().blackboard->get("current_odom", odom_sup);
+      if (stopped_sec > 0.0 && odom_sup != nullptr) {
+        if (std::abs(odom_sup->twist.twist.linear.x) >= kSuppressStoppedSpeed) {
+          suppress_stopped_elapsed_ = 0.0;
+        } else {
+          if (is_new_tree_tick) { suppress_stopped_elapsed_ += dt; }
+          if (suppress_stopped_elapsed_ >= stopped_sec) {
+            RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                        "▶️ 諦めて返したのに %.1f秒 完全に止まったままなので抑止を解除する"
+                        "（残り %.1f秒 を破棄。通常走行では動けていない）",
+                        suppress_stopped_elapsed_, suppress_remaining_);
+            suppress_remaining_ = 0.0;
+            suppress_stopped_elapsed_ = 0.0;
+          }
+        }
+      }
+    }
+
     if (suppress_remaining_ > 0.0) {
       config().blackboard->set("stuck_active", false);
       return BT::NodeStatus::FAILURE;
@@ -348,6 +389,7 @@ BT::NodeStatus IsStuck::tick()
   }
   suppress_from_front_ = false;
   suppress_clear_elapsed_ = 0.0;
+  suppress_stopped_elapsed_ = 0.0;
 
   double stuck_speed_threshold = 0.3;
   double stuck_duration = 2.0;

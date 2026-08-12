@@ -233,6 +233,10 @@ private:
   // 後退フェーズ開始時のヨー角[rad]。1回の後退で回りすぎて逆走するのを防ぐ。
   double reverse_start_yaw_ = 0.0;
   bool has_reverse_start_yaw_ = false;
+  // 直前の前進フェーズが forward_progress_m を稼げなかったか。
+  // ヘディングガードが後退を打ち切ってよいのは「前進がまだ使える」ときだけ
+  // （race114 のラッチ対策。詳細は action_nodes.cpp の heading_abort）。
+  bool forward_was_blocked_ = false;
   // 【脱出方向の保持・2026-08-06 実測で追加】左右の選択は毎tick引き直していて、
   // 実測で判定61回中10回(17%)が反転し、最短1.0秒で左右が入れ替わっていた。
   // 一度決めた側を保持し、反対側が明確に広い状態が続いたときだけ乗り換える。
