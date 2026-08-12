@@ -258,6 +258,12 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
         legacy_before_0801_ = p.as_bool();
         RCLCPP_WARN(this->get_logger(), "legacy_before_0801 -> %s",
                     legacy_before_0801_ ? "true（2026-08-01の変更を無効化）" : "false");
+      } else if (p.get_name() == "pin_require_ahead") {
+        // 【2026-08-12】同一ビルドで A/B するために動的化。レース中は誰も set しないので
+        // 挙動は変わらない。false で従来の全方位 pin 判定へ戻る。
+        pin_require_ahead_ = p.as_bool();
+        RCLCPP_INFO(this->get_logger(), "param pin_require_ahead -> %s",
+                    pin_require_ahead_ ? "true" : "false");
       } else if (p.get_name() == "use_planned_pass") {
         use_planned_pass_ = p.as_bool();
         blackboard_->set("use_planned_pass", use_planned_pass_);
@@ -272,6 +278,15 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
     const double v = p.as_double();
     if (p.get_name() == "boost_clearance_m") {
       boost_clearance_m_ = v;  // これだけ Blackboard ではなくメンバ
+    } else if (p.get_name() == "offset_yaw_margin_scale") {
+      offset_yaw_margin_scale_ = v;
+    } else if (p.get_name() == "offset_yaw_margin_max_m") {
+      offset_yaw_margin_max_m_ = v;
+    } else if (p.get_name() == "pin_lateral_max_m") {
+      pin_lateral_max_m_ = v;
+    } else if (p.get_name() == "start_boost_min_gap_m") {
+      // 【2026-08-12】同上。0 でスタート窓の前方ギャップ判定を無効化（従来動作）。
+      start_boost_min_gap_m_ = v;
     } else if (p.get_name() == "corridor_lookahead") {
       corridor_lookahead_m_ = v;  // 同上。update_front_vehicle() が直接参照する
     } else if (p.get_name() == "corridor_hold") {
@@ -496,6 +511,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 完全に止めると復帰に10秒以上かかる）。押し続けても動かないことは実測済みなので、
   // 「押す力を捨てる」のではなく「壁と相手を削りながら全開で押す」のをやめるだけ。
   pin_creep_speed_mps_ = this->declare_parameter<double>("pin_creep_speed_mps", 1.0);
+  // 【2026-08-12 race104】pin は前進を絞る機構なので前方に車が居ることを必須にする。
+  // false で従来（全方位の実距離のみ）へ戻る。経緯: memory/pin_fires_on_the_car_behind.md
+  pin_require_ahead_ = this->declare_parameter<bool>("pin_require_ahead", true);
   // 【横に出切るまで詰めない・2026-08-09 race57 で有効化】
   // ExecuteOvertakeAction の speed_cap は最終段の最低速度に上書きされて一度も
   // 車に届いていなかった。詳細は apply_min_cruise_speed のコメント。
@@ -613,6 +631,10 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("use_planned_pass", use_planned_pass_);
   const double reverse_steer_gain = this->declare_parameter<double>("reverse_steer_gain", 0.30);
   const double reverse_steer_max = this->declare_parameter<double>("reverse_steer_max", 0.45);
+  // 【2026-08-12 race109】向きが60度以上崩れたときだけ使う後退舵の上限。
+  // reverse_steer_max と同値にすれば従来動作。経緯: action_nodes.cpp の該当分岐
+  const double reverse_steer_recover_max =
+    this->declare_parameter<double>("reverse_steer_recover_max", 0.45);
   // 【ブースト許可】前方にこの距離以内のライバルが居たらブーストを許可しない。
   // boost_supervisor 側の forward_clearance_m を置き換えるもの（あちらは V2X 配列から
   // 自車を除外しておらず、自車自身との車間0mで常に不許可になっていた）。
@@ -629,6 +651,16 @@ void BtNavigatorNode::init_behavior_tree()
   // 無駄撃ちを1回減らすつもりが全部撃たなくなったので、この判定は既定で無効にする。
   // 窓(s=26-63 / 132-167)と速度(<=6.5m/s)による選別だけを残す。
   start_boost_max_grid_ = this->declare_parameter<int>("start_boost_max_grid", 3);
+  // 【2026-08-12 race104】スタート窓は前方ギャップ判定を丸ごと迂回しており、
+  // 真正面1.04mでブーストが発火して追突した。0 で従来動作へ切り戻し。
+  start_boost_min_gap_m_ = this->declare_parameter<double>("start_boost_min_gap_m", 3.0);
+  // 【2026-08-12 第2版】pin を発動させる前方車の横成分の上限。実測で発火5件中3件が
+  // 横1.7-2.4m の「真横に居るだけ」だった。0 以下で横を見ない（第1版へ切り戻し）。
+  pin_lateral_max_m_ = this->declare_parameter<double>("pin_lateral_max_m", 1.5);
+  // 【2026-08-12】ヨーで車体の張り出しが半幅を超えるぶんをコリドーから引く。
+  // 0 で無効（切り戻し）。上限は T4 の p99 相当。
+  offset_yaw_margin_scale_ = this->declare_parameter<double>("offset_yaw_margin_scale", 1.0);
+  offset_yaw_margin_max_m_ = this->declare_parameter<double>("offset_yaw_margin_max_m", 0.45);
   blackboard_->set("param_time_to_collision", time_to_collision);
   blackboard_->set("param_target_distance", target_distance);
   blackboard_->set("param_offset_d", offset_d);
@@ -712,6 +744,20 @@ void BtNavigatorNode::init_behavior_tree()
   // 脱出の前進フェーズを「繋ぎ経路への追従」にするか。0 で従来の2項式（既定＝挙動不変）。
   blackboard_->set("param_escape_use_return_path",
                    this->declare_parameter<double>("escape_use_return_path", 0.0));
+  // 【繋ぎ経路の始点接線を縮める・2026-08-11 race89 の実測で追加】
+  // 3次エルミートは始点で自車の向きに接するので、壁を向いたまま繋ぐと経路自体が
+  // 壁へ向かって出発する。実測では |方位誤差|>60度 から繋いだ4件が3秒で4〜5度しか
+  // 戻らず、停止か後退に落ちた。cos(方位誤差) を接線の倍率にし、この値で下限を打つ。
+  // 0 で無効（既定＝挙動不変）。⚠️ 高速では絶対に効かせない（キンクで e_y が反転した
+  // 前科がある）ので、下の max_speed でゲートする。
+  blackboard_->set("param_return_tangent_min",
+                   this->declare_parameter<double>("return_tangent_min", 0.0));
+  blackboard_->set("param_return_tangent_max_speed",
+                   this->declare_parameter<double>("return_tangent_max_speed", 2.0));
+  // 【後退フェーズを回頭量で終える・2026-08-11】単位は rad。0 で無効（既定＝挙動不変）。
+  // 根拠と単体試験の数字は action_nodes.cpp の「回頭できたら時間を待たずに前進へ」参照。
+  blackboard_->set("param_escape_reverse_yaw_target",
+                   this->declare_parameter<double>("escape_reverse_yaw_target", 0.0));
   // 一度出した追い越しオフセットを引き戻さないための下限。ピークのこの割合を保持する。
   // 0 で無効（既定）。根拠は action_nodes.cpp の「一度出したら引き戻さない」コメント。
   blackboard_->set("param_overtake_commit_hold",
@@ -779,6 +825,11 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_low_speed_overtake_speed", low_speed_overtake_speed);
   blackboard_->set("param_reverse_steer_gain", reverse_steer_gain);
   blackboard_->set("param_reverse_steer_max", reverse_steer_max);
+  blackboard_->set("param_reverse_steer_recover_max", reverse_steer_recover_max);
+  // 【2026-08-12 race113】後退中にコース向きから何度ずれたら後退を打ち切るか[deg]。
+  // 0 で無効（従来動作）。経緯: action_nodes.cpp の heading_abort
+  blackboard_->set("param_escape_heading_abort_deg",
+                   this->declare_parameter<double>("escape_heading_abort_deg", 60.0));
 
   // 横オフセットの永続状態（レーン復帰の共有状態）と tick 周期を Blackboard へ。
   //   tick_dt はタイマー周期(100ms)と一致させること（レート制限の時間刻みに使用）。
@@ -1128,6 +1179,9 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double nearest_rival_dist = std::numeric_limits<double>::max();
   double nearest_rival_long = 0.0;
   double nearest_rival_lat = 0.0;
+  // 【前方だけの最寄り・2026-08-12 race104 で追加】pin は「前進を絞る」機構なので、
+  // 発動条件には **前に車が居ること** を要求する。詳細は下の pin 判定のコメント。
+  double nearest_ahead_dist = std::numeric_limits<double>::max();
 
   // 前方封鎖（密集した複数台）検知用：前方にいる全車のsを集めておき、ループの後で
   // 隣接間隔を調べる。IsPathBlocked / path_blocked の詳細はヘッダーのコメント参照。
@@ -1156,10 +1210,32 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 前方/後方/横のどれであっても、動けないときは等しく障害物である。
     {
       const double d_real = std::hypot(vx_pos - ego_x, vy_pos - ego_y);
+      const double long_rel = ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
       if (d_real < nearest_rival_dist) {
         nearest_rival_dist = d_real;
-        nearest_rival_long = ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
+        nearest_rival_long = long_rel;
         nearest_rival_lat = -ego_sin * (vx_pos - ego_x) + ego_cos * (vy_pos - ego_y);
+      }
+      // 「進路を塞いでいる車」だけの最寄り。「最寄りが前か」ではなく「進路上にも
+      // 車が居るか」を見るため別に持つ（前後を挟まれた本来の pin では最寄りが
+      // 後ろの車でありうる）。
+      //
+      // 【横成分も見る・2026-08-12 第2版】第1版は long_rel > 0 だけを足したが、
+      // pin_radius_m_ は全方位の半径なので **真横に居るだけの車** が残っていた。
+      // 2台ハーネスの実測（run 20260812-094936）で発火5件を分解すると:
+      //     最寄り2.09m 前後+1.17m → 横1.73m   ← 進路上にない
+      //     最寄り1.07m 前後+0.45m → 横0.97m   ← 塞いでいる
+      //     最寄り1.28m 前後+0.67m → 横1.09m   ← 塞いでいる
+      //     最寄り2.52m 前後+1.33m → 横2.14m   ← 進路上にない
+      //     最寄り2.61m 前後+1.02m → 横2.40m   ← 進路上にない
+      // **5件中3件が真横**で、進路を塞いでいないのに前進を pin_creep_speed_mps へ
+      // 絞っていた。racing.yaml のコメント自身が「真横の車で減速させると 2026-08-08 の
+      // 完全停止が再発する」と警告している類型。車体が重なるのは
+      // 自車半幅0.725 + 相手半幅0.725 = 1.45m 以内なので、既定 1.5m とする。
+      const double lat_rel = -ego_sin * (vx_pos - ego_x) + ego_cos * (vy_pos - ego_y);
+      if (long_rel > 0.0 &&
+          (pin_lateral_max_m_ <= 0.0 || std::abs(lat_rel) <= pin_lateral_max_m_)) {
+        nearest_ahead_dist = std::min(nearest_ahead_dist, d_real);
       }
     }
 
@@ -1336,15 +1412,36 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   // **自車がまったく動けていないこと**を必須条件にし、動き出した瞬間に解除する。
   // 実測の分離: race57 の挟まれは 186.8秒間ずっと 0.00-0.03m/s、一方 race58 の
   // 追い越し中の最低速度は 0.5m/s を下回らなかった。
+  // 【前方に車が居ることを必須にする・2026-08-12 race104 で追加】
+  // pin は「前進を pin_creep_speed_mps に絞る」機構なのに、発動条件が全方位の実距離
+  // だけだった。nearest_rival_long は算出してログにも出しているのに条件に入っておらず、
+  // **後ろの車で前進を殺していた**。race104(敗/4.02周) の実測:
+  //     🧲 …最寄り 1.56m (前後 -1.41m 左右-0.67m) … 前進を 1.0m/s に制限する
+  //     🧲 …最寄り 1.38m (前後 -1.30m 左右-0.44m) … 同上
+  //     🧲 …最寄り 1.76m (前後 -1.70m 左右-0.44m) … 同上
+  // 停止158秒のうち **79秒が「3m以内は後ろの車だけ」**（勝った race97/98 は 2s/6s）。
+  // 同時に脱出の後退相はその後ろの車へ下がろうとして「移動 0.00/3.0m」を繰り返し、
+  // 前も後ろも塞がった状態を自分で作っていた。経緯: memory/pin_fires_on_the_car_behind.md
+  //
+  // 元の意図（race57 の「他車2台に挟まれた」）では**前にも車が居る**ので、
+  // 「前方に車が居ること」を足しても本来の pin は失われない。
+  // ★ pin_require_ahead: false で従来の全方位判定へ戻せる（切り戻し用）。
+  // ⚠️ [[emergency_stop_relax_rejected]]: 「後方の車で止まる」欠陥を過去に直したとき
+  //    壁1→10件・停止6→110秒に悪化した。ただしあれは 🛑EmergencyStop で別機構。
+  //    ここは pin のみを符号条件の追加だけで直す。検証は2台ハーネスで各3本。
   if (pin_radius_m_ > 0.0) {
+    const bool ahead_present =
+      !pin_require_ahead_ || (nearest_ahead_dist <= pin_radius_m_);
     const bool cond =
       (nearest_rival_dist <= pin_radius_m_) &&
+      ahead_present &&
       (std::abs(ego_speed) < pin_ego_speed_mps_);
     if (!cond) {
       if (pin_active_) {
         RCLCPP_WARN(this->get_logger(),
-                    "🧲 挟まれ解除（最寄りの車 %.2fm, 自車 %.2fm/s）",
-                    nearest_rival_dist, ego_speed);
+                    "🧲 挟まれ解除（最寄りの車 %.2fm, 前方の車 %.2fm, 自車 %.2fm/s）",
+                    nearest_rival_dist,
+                    (nearest_ahead_dist > 900.0) ? -1.0 : nearest_ahead_dist, ego_speed);
       }
       pin_active_ = false;
       pin_timing_ = false;
@@ -1471,6 +1568,9 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       }
     }
     blackboard_->set("ego_heading_error", heading_err);
+    // コリドー公開時にヨーの張り出しを引くのに使う。bb_double はこの位置より後で
+    // 定義されるのでブラックボードから読み戻せない（同ファイル内の既存の注意と同じ）。
+    last_heading_err_ = heading_err;
   }
 
   // 【コリドー連動・先読み版】これから走るマニューバ区間で「ずっと」使える幅を公開する。
@@ -1701,8 +1801,32 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       blackboard_->set("kappa_ahead_max", kappa_ahead_max);
     }
 
-    blackboard_->set("corridor_ub", sustain_ub + margin);
-    blackboard_->set("corridor_lb", -(sustain_lb + margin));
+    // 【ヨーによる車体の張り出しを差し引く・2026-08-12 race104 で追加】
+    // コリドーは「車体中心が壁から WALL_CLEARANCE_FLOOR(=1.20m) まで寄ってよい」として
+    // 作られており、実余裕は 1.20 - 半幅0.725 = **0.475m** しかない。ところが車体は
+    // 進路に対してヨーが付くと横方向の張り出しが半幅を超える:
+    //     張り出し(θ) = (W/2)cosθ + (L/2)sinθ      W=1.45m, L=2.064m
+    // race97/98/104 の実測（横に0.5m以上出ている時のヨー誤差）:
+    //     T7出口〜T8: 中央 4.8-8.9°  p90 11.0-14.4°  → 超過 **+0.18〜0.23m**
+    //     T4        : 中央 5.6-6.3°  p90 13.3-26.4°  → 超過 **+0.22〜0.38m**
+    //     直線      : 中央 1.2-2.0°  p90  5.3-11.3°  → 超過  +0.09〜0.19m
+    // つまりコーナーでは 0.475m の実余裕のうち 0.18-0.38m をヨーが食い、残り0.1-0.3m。
+    // **クランプは正常に効いていた**（適用値は常に room ぴったり）。危険なのは限界値そのもの。
+    // race104 は T7→T8 の45mで 152.6秒＝レースの31% を失った。
+    // 経緯: memory/start_boost_rams_the_car_ahead.md（T7/T8 節）
+    //
+    // ★ここで引くのは「幾何から出る超過ぶん」だけで、自由パラメータではない。
+    //   直線では θ≈2° で超過 0.005m ＝ ほぼ無コスト。効くのはコーナーだけ。
+    //   offset_yaw_margin_scale: 0 で無効化（切り戻し）。
+    constexpr double kHalfW = 0.725;   // 車体半幅[m]
+    constexpr double kHalfL = 1.032;   // 車体半長[m] (全長2.064)
+    const double yaw_abs = std::abs(last_heading_err_);
+    const double overhang = kHalfW * std::cos(yaw_abs) + kHalfL * std::sin(yaw_abs);
+    const double yaw_excess = std::clamp(
+      offset_yaw_margin_scale_ * (overhang - kHalfW), 0.0, offset_yaw_margin_max_m_);
+    blackboard_->set("corridor_yaw_margin", yaw_excess);
+    blackboard_->set("corridor_ub", std::max(0.0, sustain_ub - yaw_excess) + margin);
+    blackboard_->set("corridor_lb", -(std::max(0.0, sustain_lb - yaw_excess) + margin));
 
     // 【追い越し地点の事前選定・第2段階・2026-08-01】
     // 記録した相手のプロファイル（弧長ごとの速度と走行ライン）と、コリドー幅、
@@ -3004,8 +3128,20 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
   // 3番手スタートでは前と横の両方に車がいるので、加速しても行き場がない。
   // グリッド位置が start_boost_max_grid 以内のときだけ免除する。
   // grid_position_ == 0（未確定＝グリッドで他車を一度も見ていない）なら従来どおり。
+  // 【スタート窓でも「前が空いていること」だけは要求する・2026-08-12 race104 で追加】
+  // 上の免除は boost_clearance_m_(15m) がグリッドでは絶対に成立しないための措置だが、
+  // **前方ギャップの判定を丸ごと迂回していた**ため、真正面 1.04m に車が居る状態で
+  // 発火していた。実測(race104・敗/4.02周):
+  //     t=6.5  Boost triggered at s=32m v=0.5m/s   ← 前車gap=1.04m・走行0.0m
+  //     t=9.2  ⚠️衝突切迫 TTC=0.89s (gap=2.00m)
+  //     t=9.7  🛑EmergencyStop 実車速=0.13m/s
+  // 勝った race97/98 ではブーストは1度も発火していない。15m は要らないが 0 も誤り。
+  // start_boost_min_gap_m: 0 で従来（完全迂回）へ切り戻し。
+  const bool start_gap_ok =
+    (start_boost_min_gap_m_ <= 1e-3) || !front_valid || (front_gap > start_boost_min_gap_m_);
   const bool start_boost_ok =
-    in_start && (grid_position_ == 0 || grid_position_ <= start_boost_max_grid_);
+    in_start && start_gap_ok &&
+    (grid_position_ == 0 || grid_position_ <= start_boost_max_grid_);
 
   // 【横に出切るまでブーストを待たせる・2026-08-10 race76 で追加】
   // 実測では発進ブーストが t+5.1 に出て、その 2.6秒後(t+8.7)に前方の低速 NPC へ
@@ -3020,6 +3156,13 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
     const int grid = static_cast<int>(bb_double(blackboard_, "grid_position", 0.0) + 0.5);
     const int min_grid =
       static_cast<int>(bb_double(blackboard_, "param_start_dash_min_grid", 2.0) + 0.5);
+    // ⚠️【2026-08-12】ここで「実際に横へ出た量」も要求しようとしたが取り下げた。
+    // applied_offset は指令であって実績ではない（race104 は 走行0.0m のまま指令だけ
+    // -2.30m に達してこのゲートを通過した）のは事実だが、実績側の量として使える
+    // ego_lateral_from_base は**コーナーで2-3mずれるのが正常**で、判定に使うなという
+    // 実測済みの罠がある（下の ExecuteOvertakeAction のコメント参照）。
+    // 代わりに上の start_boost_min_gap_m_（前方ギャップ）で塞いだ。そちらは幾何に
+    // 依存せず、race104 の gap=1.04m を確実に落とす。
     if (sd_amp > 1e-3 && grid >= min_grid &&
         std::abs(applied) < start_dash_boost_min_offset_m_)
     {

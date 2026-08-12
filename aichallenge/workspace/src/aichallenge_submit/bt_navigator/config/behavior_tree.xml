@@ -84,7 +84,7 @@
   <BehaviorTree ID="RecoveryLayer">
     <Sequence>
       <IsStuck stuck_speed_threshold="{param_stuck_speed_threshold}" stuck_duration="{param_stuck_duration}" release_speed_threshold="{param_stuck_release_speed_threshold}" moving_threshold="{param_stuck_moving_threshold}"/>
-      <EscapeManeuverAction escape_offset="{param_escape_offset}" escape_side="{param_escape_side}" offset_rate="{param_escape_offset_rate}" maneuver_length="{param_escape_maneuver_length}" escape_speed="{param_escape_speed}" reverse_sec="{param_escape_reverse_sec}" forward_sec="{param_escape_forward_sec}" forward_progress_m="{param_escape_forward_progress_m}" reverse_steer_gain="{param_reverse_steer_gain}" reverse_steer_max="{param_reverse_steer_max}"/>
+      <EscapeManeuverAction escape_offset="{param_escape_offset}" escape_side="{param_escape_side}" offset_rate="{param_escape_offset_rate}" maneuver_length="{param_escape_maneuver_length}" escape_speed="{param_escape_speed}" reverse_sec="{param_escape_reverse_sec}" forward_sec="{param_escape_forward_sec}" forward_progress_m="{param_escape_forward_progress_m}" reverse_steer_gain="{param_reverse_steer_gain}" reverse_steer_max="{param_reverse_steer_max}" reverse_steer_recover_max="{param_reverse_steer_recover_max}"/>
     </Sequence>
   </BehaviorTree>
 

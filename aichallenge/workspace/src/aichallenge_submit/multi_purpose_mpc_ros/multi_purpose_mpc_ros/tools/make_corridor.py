@@ -88,11 +88,46 @@ def ray(x, y, dx, dy, maxd=12.0, step=0.02):
     d[alive] = maxd
     return d
 
+MIN_TANGENT_STEP = 0.30   # [m] これ未満の刻みからは向きを取らない
+
+
+def tangents(x, y):
+    """各点の進行方向[rad]。前方差分だが、刻みが短すぎる点は次の点まで飛ばす。
+
+    【2026-08-12 race97 の壁接触2件33秒の真因】ラインは閉じておらず、**末尾点は先頭点の
+    0.0855m 手前**にある。素朴な巡回前方差分 atan2(y[0]-y[-1], x[0]-x[-1]) はこの 8.5cm の
+    刻みから向きを取るため、最終行だけ接線が隣接から 94° ずれる:
+
+        row347→348 -94.2°   row348→349 -95.9°   row349→0(使用) -2.3°   row0→1 -101.8°
+
+    法線が 94° 回るので「左右」のレイがコース方向へ飛び、corridor_t48.csv の row349(s≈343)
+    は ub 13.30m(実 4.20m) / lb 9.44m(**実 2.10m**) を申告していた。bt_navigator は
+    room = ub - corridor_margin でオフセットをクランプするので、実際は右へ 0.80m しか
+    出られない地点で **8.14m まで出してよい**ことになる。race97 はこの継ぎ目
+    (s=342.6〜2.9) で 2 回とも右へ流れて壁に当たり、16.4秒 + 16.5秒 を失った。
+    経緯: memory/race97_seam_wall_crashes.md
+
+    ★中心差分にはしないこと。全 350 行の法線がわずかに回って**壊れていない 345 行まで
+      値が動く**。ここで直したいのは縮退した刻みだけなので、正常な行の出力は 1bit も
+      変えない前方差分のまま、刻みが MIN_TANGENT_STEP を割った点だけ先を見る。
+    """
+    n = len(x)
+    tan = np.zeros(n)
+    for i in range(n):
+        j = (i + 1) % n
+        for _ in range(n - 1):
+            if np.hypot(x[j] - x[i], y[j] - y[i]) >= MIN_TANGENT_STEP:
+                break
+            j = (j + 1) % n
+        tan[i] = np.arctan2(y[j] - y[i], x[j] - x[i])
+    return tan
+
+
 src, dst = sys.argv[1], sys.argv[2]
 rows = list(csv.DictReader(open(ENV + src)))
 x = np.array([float(r['x_m']) for r in rows])
 y = np.array([float(r['y_m']) for r in rows])
-tan = np.arctan2(np.r_[y[1:], y[0]] - y, np.r_[x[1:], x[0]] - x)
+tan = tangents(x, y)
 nlx, nly = -np.sin(tan), np.cos(tan)          # left normal
 
 # bt_navigator computes room = corridor_ub - corridor_margin, so add the margin
@@ -109,6 +144,31 @@ nlx, nly = -np.sin(tan), np.cos(tan)          # left normal
 BT_CORRIDOR_MARGIN = 1.30     # racing.yaml corridor_margin と必ず一致させること
 ub = ray(x, y, nlx, nly) + BT_CORRIDOR_MARGIN
 lb = -(ray(x, y, -nlx, -nly) + BT_CORRIDOR_MARGIN)
+
+# 健全性チェック: 隣接から突出した行を出す。壁は 1m 進むごとに数十cm しか動かないので、
+# 前後3行の中央値から 1.5m 以上跳ねた ub/lb は幾何の破綻（接線の縮退・開口部へのレイ抜け）
+# を疑う。**過大申告だけが危険**（コリドーが広すぎると出られない所へ出す）なので符号を見る。
+# ★この検査があれば row349 の「右 9.44m(実 2.10m)」は生成時に落とせていた。
+SPIKE_TOL = 1.5   # [m]
+
+
+def spikes(v, name):
+    n = len(v)
+    out = []
+    for i in range(n):
+        nb = [v[(i + k) % n] for k in (-3, -2, -1, 1, 2, 3)]
+        med = float(np.median(nb))
+        if v[i] - med > SPIKE_TOL:          # 過大申告のみ
+            out.append((i, v[i], med))
+    if out:
+        print('  ⚠️ %s が隣接中央値より %.1fm 以上大きい行が %d 件 '
+              '(コリドーが広すぎる＝出られない所へ出す):' % (name, SPIKE_TOL, len(out)))
+        for i, val, med in out:
+            print('       row%-4d %6.2f  (隣接中央値 %.2f, +%.2f)' % (i, val, med, val - med))
+    return out
+
+
+bad = spikes(ub, 'ub(左)') + spikes(np.abs(lb), 'lb(右)')
 
 with open(ENV + dst, 'w', newline='') as f:
     w = csv.writer(f)

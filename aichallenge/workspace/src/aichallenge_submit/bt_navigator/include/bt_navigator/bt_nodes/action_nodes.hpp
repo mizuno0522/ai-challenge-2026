@@ -192,6 +192,9 @@ public:
         "後退中の操舵角[rad] / ベース軌道からの横ずれ[m]。中心線へ戻る向きに切る"),
       BT::InputPort<double>("reverse_steer_max", 0.45,
         "後退中の操舵角の上限[rad]（delta_max_deg=32deg=0.559rad より内側に取る）"),
+      BT::InputPort<double>("reverse_steer_recover_max", 0.45,
+        "コース向きから60度以上ずれたときだけ使う操舵上限[rad]。"
+        "reverse_steer_max と同値にすれば従来動作"),
       BT::InputPort<double>("offset_rate", 0.5, "横オフセットのせり出し速度(m/s)。低速で慎重に"),
       BT::InputPort<double>("maneuver_length", 8.0, "脱出マニューバの縦方向ブレンド長(m)"),
       BT::InputPort<double>("escape_speed", 8.0, "脱出中に許容する上限速度(km/h)。低く抑えて再衝突を防ぐ"),

@@ -169,6 +169,17 @@ private:
   double pin_ego_speed_mps_ = 0.3;
   double pin_duration_sec_ = 2.0;
   double pin_creep_speed_mps_ = 1.0;
+  // 前方に車が居るときだけ pin を発動する（false で従来の全方位判定へ切り戻し）。
+  bool pin_require_ahead_ = true;
+  // スタート窓でブーストを許すのに必要な前方ギャップ[m]。0 で従来（迂回）。
+  double start_boost_min_gap_m_ = 3.0;
+  // pin を発動させる前方車の横成分の上限[m]。0 以下で横を見ない（第1版の挙動）。
+  double pin_lateral_max_m_ = 1.5;
+  // ヨーによる張り出し超過をコリドーから引く倍率。0 で無効。上限[m]。
+  // 直近のヨー誤差[rad]。コリドー公開時に張り出しを引くのに使う。
+  double last_heading_err_ = 0.0;
+  double offset_yaw_margin_scale_ = 1.0;
+  double offset_yaw_margin_max_m_ = 0.45;
   // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
   // 詳細は apply_min_cruise_speed の該当コメント。
   double close_quarters_min_mps_ = 1.0;

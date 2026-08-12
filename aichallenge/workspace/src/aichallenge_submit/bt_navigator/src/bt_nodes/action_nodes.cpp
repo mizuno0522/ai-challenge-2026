@@ -243,7 +243,7 @@ size_t nearest_index_windowed(
 // MPC の e_psi が跳ねない。
 Trajectory build_return_trajectory(
   const Trajectory & base, double ego_x, double ego_y, double ego_yaw,
-  double blend_len)
+  double blend_len, double start_tangent_scale = 1.0)
 {
   Trajectory out = base;
   if (out.points.size() < 3 || blend_len <= 1e-3) return out;
@@ -261,7 +261,18 @@ Trajectory build_return_trajectory(
   // 接線の大きさは区間長に比例させる（小さすぎると角が立ち、大きすぎると膨らむ）。
   const double d = std::hypot(pe.x - ego_x, pe.y - ego_y);
   const double tan_scale = std::max(1.0, d);
-  const double t0x = std::cos(ego_yaw) * tan_scale, t0y = std::sin(ego_yaw) * tan_scale;
+  // 【始点接線を縮められるようにする・2026-08-11 race89 の実測で追加】
+  // 3次エルミートは始点で接線を一致させるので、**車がいま向いている方向へまず出発する**
+  // 経路になる。車が壁を向いたまま放り出された場合、繋ぎ経路そのものが壁へ向かって
+  // 出発し、追従器はそれを忠実に追う。実測(race89, 繋ぎ経路の独立発火15回):
+  //     |方位誤差|>60度 で繋ぎ始めたのが 4/15回。その3秒後の方位は
+  //       -60.8° -> -56.0°（v=-1.22 後退）/ -66.1° -> -62.6°（v=0.00 停止）
+  //     ＝ 3秒かけて 4〜5度しか戻らない。方位が小さいケースは全部きれいに復帰している。
+  // 始点接線を縮めると曲線は即座に終端方向を向く（＝古い姿勢に引っ張られない）。
+  // ⚠️ 高速で使ってはならない。[[offset_kink_bug_20260730]] で「車の下に60度のキンクを
+  //    残して e_y の符号が反転」した前科がある。呼び出し側で低速ゲートを掛けること。
+  const double t0s = tan_scale * std::clamp(start_tangent_scale, 0.05, 1.0);
+  const double t0x = std::cos(ego_yaw) * t0s, t0y = std::sin(ego_yaw) * t0s;
   const double t1x = std::cos(yaw_e) * tan_scale,  t1y = std::sin(yaw_e) * tan_scale;
 
   for (size_t k = 0; k <= span; ++k) {
@@ -793,6 +804,9 @@ BT::NodeStatus EscapeManeuverAction::tick()
   double forward_progress_m = 0.5;
   double reverse_steer_gain = 0.30;
   double reverse_steer_max = 0.45;
+  // 向きが kHeadingRecoverLimit(60度) 以上崩れたときだけ使う舵の上限[rad]。
+  // reverse_steer_max と同じ値にすれば従来動作（開かない）。
+  double reverse_steer_recover_max = 0.45;
   getInput("forward_sec", forward_sec);
   getInput("forward_progress_m", forward_progress_m);
   getInput("escape_offset", escape_offset);
@@ -803,6 +817,7 @@ BT::NodeStatus EscapeManeuverAction::tick()
   getInput("reverse_sec", reverse_sec);
   getInput("reverse_steer_gain", reverse_steer_gain);
   getInput("reverse_steer_max", reverse_steer_max);
+  getInput("reverse_steer_recover_max", reverse_steer_recover_max);
   const double dt = get_bb_double(config().blackboard, "tick_dt", 0.1);
 
   // ベース軌道からの符号付き横ずれ（正=左）。壁に当たるのはコース中心線から
@@ -913,7 +928,63 @@ BT::NodeStatus EscapeManeuverAction::tick()
                   "🧱 後退をやめる: 最寄りの障害物が %.2fm（<%.2fm）。前進へ切り替える",
                   fs_min, wall_abort);
     }
-    if (phase_elapsed_ >= reverse_sec_eff || wall_too_close) {
+    // 【回頭できたら時間を待たずに前進へ・2026-08-11 追加】
+    // 後退の目的は「鼻先を壁から離す＝向きを変える」ことなので、達成したかは
+    // 時間ではなく回頭量で判る。時間で切ると、足りていないのに前へ出て再び刺さるか、
+    // 足りているのに下がり続けて後方を余計に消費する。
+    // 単体試験(scratchpad/escape_shapes.py、壁をコースと平行に置き判定を
+    // 「宣言後2秒前進して壁に触れず方位45度以内・速度2.0m/s以上」にした版):
+    //     現行(時間で終了)     5/5 平均 2.53秒
+    //     Yaw 20度で終了       5/5 平均 2.26秒
+    //     Yaw 35度で終了       5/5 平均 **1.83秒**  ← 最速
+    //     Yaw 50度で終了       5/5 平均 2.42秒
+    // ⚠️ この試験は実機の失敗（14秒かけて正味4.8m）を再現できていないので証拠は弱い。
+    //    2台ハーネスの「12秒で稼げた正味距離」で必ず確認すること。
+    // escape_reverse_yaw_target <= 0 で無効（既定＝挙動不変）。
+    bool yaw_reached = false;
+    {
+      const double yaw_target =
+        get_bb_double(config().blackboard, "param_escape_reverse_yaw_target", 0.0);
+      if (yaw_target > 0.0 && has_reverse_start_yaw_) {
+        double swept = ego_yaw - reverse_start_yaw_;
+        while (swept > M_PI) { swept -= 2.0 * M_PI; }
+        while (swept < -M_PI) { swept += 2.0 * M_PI; }
+        if (std::abs(swept) >= yaw_target) {
+          yaw_reached = true;
+          static rclcpp::Clock yaw_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), yaw_clock, 1000,
+                               "🔄 後退で%.0f度回頭したので前進へ（目標%.0f度、%.1f秒経過）",
+                               std::abs(swept) * 180.0 / M_PI,
+                               yaw_target * 180.0 / M_PI, phase_elapsed_);
+        }
+      }
+    }
+    // 【向きが崩れたら後退をやめる・2026-08-12 race113 の実測で追加】
+    // 既存の yaw_reached は「このフェーズ内で何度回ったか」の相対量しか見ないので、
+    // エピソードをまたいで少しずつ回ると際限なく悪化する。実測(race113/T8):
+    //   検知#1 Δψ=-3.4度 → #3 -44.3 → #9 -73.3 → #10 -88.2 → #12 **-110.2度**
+    //   その間 x は0.1m、y は0.8m しか動いていない（＝並進せず回るだけ）。
+    // コース向きからの**絶対**のずれが閾値を超えたら、後退は打ち切って前進へ渡す。
+    // 向きの修正は前進で行うほうが速い（後退のヨーレートは前進と逆符号で、しかも
+    // 実効回頭は自転車モデルの約1/3しかない＝実測 予測-21.2度に対し実測-4.1度）。
+    // Gemini助言「Δθ>90度で脱出動作を中断し姿勢制御へ遷移」「向きの修正は前進で行う」と同旨。
+    // escape_heading_abort_deg <= 0 で無効（従来動作）。
+    bool heading_abort = false;
+    {
+      const double abort_deg =
+        get_bb_double(config().blackboard, "param_escape_heading_abort_deg", 0.0);
+      // e_psi の宣言はこの下（舵の計算部）なので、ここでは直接読む。
+      const double e_psi_now =
+        get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+      if (abort_deg > 0.0 && std::abs(e_psi_now) > abort_deg * M_PI / 180.0) {
+        heading_abort = true;
+        static rclcpp::Clock ha_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ha_clock, 1000,
+                             "🧭 コース向きから%.0f度ずれ（上限%.0f度）。後退を打ち切り前進で向きを直す",
+                             std::abs(e_psi_now) * 180.0 / M_PI, abort_deg);
+      }
+    }
+    if (phase_elapsed_ >= reverse_sec_eff || wall_too_close || yaw_reached || heading_abort) {
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;
@@ -998,6 +1069,35 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 後退のヨーレートは前進と逆符号なので、前進相当 kHeadingRecoverGain*e_psi の
     // 符号を反転したものが「向きを戻す舵」になる。
     if (std::abs(e_psi) > kHeadingRecoverLimit) {
+      // 【向き戻しのときだけ舵の上限を開く・2026-08-12 race109 の実測で追加】
+      // reverse_steer_max は 2026-08-05 に 0.45 -> 0.15rad へ絞られた（後退中の据え切りで
+      // 回りすぎ、前進再開時に別方向を向いて逆走する事象への対策）。その判断は
+      // 「向きがまだ概ね合っている」場面では正しいが、**既に大きく崩れた場面では
+      // 逆に復帰を不可能にしていた**。
+      // race109(敗/4.72周) の実測: T4 で車体がコース向きから **-74度** ずれたまま
+      //   t=143.0-147.7 v=0.00 off=+0.93  （5秒間そのまま）
+      //   t=148.2-151.8 後退     off +0.96 -> **+4.92**（横へ4m出るだけ）
+      //   t=152.3-155.9 前進     off +4.83 -> +0.67（元へ戻るだけ）
+      // s は 177.9 -> 177.0 -> 177.9 で正味ゼロ。これを 141秒 繰り返した。
+      // このとき本分岐は動いており steer は 0.15rad に**飽和**していた。足りないのは
+      // 判断ではなく舵の権限。
+      // ★後退中の実効回頭は自転車モデルの約1/3（実測: 予測-21.2度に対し実測-4.1度、
+      //   相関 +0.92）。0.15rad では 3.4m 下がっても実測 4度 しか回らず、74度を戻すには
+      //   60m 以上の後退が要る。0.45rad なら 1フェーズ約23度で、3回で戻せる。
+      // ⚠️ 過回転は上の swept >= kMaxReverseYaw(40度) が引き続き打ち切るので、
+      //    2026-08-05 の事象（1回の後退で真横〜逆向きまで回る）は再発しない。
+      // ⚠️ この上限は |e_psi| > 60度 のときにしか使われない。通常の後退は 0.15 のまま。
+      // reverse_steer_recover_max を reverse_steer_max と同じ値にすれば従来動作へ戻る。
+      // ★2026-08-12 第2版: ここで舵を開くのは**誤り**だった。
+      //   第1版は |e_psi|>60度 のとき上限を 0.15->0.45 に開いたが、2台ハーネスの
+      //   1ペア目で 40度安全弁が 0->24回、スタック検知が 1->13回 に増えた。
+      //   race113 の実測がその理由を示している: T8 で同じ場所（x が0.1m、y が0.8mしか
+      //   動かない）に留まったまま、スタック検知20回のあいだに車体の向きだけが
+      //     -3.4度 -> -44.3 -> -73.3 -> -88.2 -> **-110.2度**
+      //   と進行した。**脱出そのものが、動けない車をその場で回している。**
+      //   回りすぎている機構に舵の権限を足せば悪化するのは必然だった。
+      //   → 舵は絞ったまま（Gemini助言「後退は直進〜微小角(10-15度)に留め、
+      //     向きの修正は前進で行う」とも一致。現状 0.15rad=8.6度 は既にその範囲）。
       steer = std::clamp(-kHeadingRecoverGain * e_psi, -reverse_steer_max, reverse_steer_max);
       static rclcpp::Clock hr_clock(RCL_STEADY_TIME);
       RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), hr_clock, 1000,
@@ -1214,9 +1314,16 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 後退フェーズと同じ「前進換算の舵」を使う（あちらは符号を反転して使う）。
     // 向きのズレ e_psi を主項にしないと逆向きから復帰できない。上のコメント参照。
     const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+    // 【向きを直すのは前進側・2026-08-12】後退の舵は壁から離れるためだけに使い（微小角）、
+    // 姿勢の回復は前進で行う（Gemini助言と同旨、かつ後退の実効回頭が1/3しかない実測にも合う）。
+    // |e_psi| が大きいときだけ上限を開く。小さいときは従来どおり reverse_steer_max。
+    const double fwd_max =
+      (std::abs(e_psi) > kHeadingRecoverLimit)
+        ? std::max(reverse_steer_max, reverse_steer_recover_max)
+        : reverse_steer_max;
     double fwd_steer = std::clamp(
       kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalation,
-      -reverse_steer_max, reverse_steer_max);
+      -fwd_max, fwd_max);
 
     // 【経路追従に差し替える】out は既に「避ける側」へずらした経路なので、そこへ
     // 繋ぐ曲線の上を追えば、避ける向きと戻る向きが1本で表せる。
@@ -1369,10 +1476,35 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     // 繋ぐ距離は横ずれに比例させる（急に戻すと曲率が立ちすぎる）。
     const double blend = std::clamp(std::abs(ego_lat_now) * kReturnPathLenPerM,
                                     kReturnPathMinLen, kReturnPathMaxLen);
+    // 【方位が壊れているときだけ始点接線を縮める・2026-08-11】
+    // 低速かつ方位誤差が大きいときに限る。param_return_tangent_min <= 0 で従来動作。
+    // 根拠と危険性は build_return_trajectory のコメントを参照。
+    double tangent_scale = 1.0;
+    {
+      const double tmin =
+        get_bb_double(config().blackboard, "param_return_tangent_min", 0.0);
+      const double vmax =
+        get_bb_double(config().blackboard, "param_return_tangent_max_speed", 2.0);
+      if (tmin > 0.0) {
+        const double ego_v = std::hypot(ego_odom_ptr->twist.twist.linear.x,
+                                        ego_odom_ptr->twist.twist.linear.y);
+        const double e_psi = get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+        if (ego_v <= vmax) {
+          tangent_scale = std::clamp(std::cos(e_psi), tmin, 1.0);
+          if (tangent_scale < 0.999) {
+            static rclcpp::Clock tan_clock(RCL_STEADY_TIME);
+            RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), tan_clock, 1000,
+                                 "🧵 方位が%.0f度ずれ・%.1fm/s なので繋ぎ始めの接線を"
+                                 "%.2f倍に縮める（古い姿勢に引っ張られない）",
+                                 std::abs(e_psi) * 180.0 / M_PI, ego_v, tangent_scale);
+          }
+        }
+      }
+    }
     Trajectory ret = build_return_trajectory(
       *base_traj_ptr,
       ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,
-      ego_yaw, blend);
+      ego_yaw, blend, tangent_scale);
     config().blackboard->set("traj_source", std::string("↩️Lane(復帰済)"));
     config().blackboard->set("output_trajectory", ret);
     static rclcpp::Clock ret_clock(RCL_STEADY_TIME);
@@ -2423,11 +2555,21 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
                        "🔄 Overtaking. offset %.2f/%.2fm (ego_lat_from_base=%.2fm, front_lat=%.2fm, "
                        "TRUE_rival_clearance=%.2fm, v_safe=%.2fm/s, "
                        "ego_speed=%.2fm/s, speed_cap=%.2fm/s, arc_from_anchor=%.2fm/%.2fm, "
-                       "gap=%.2fm, closing=%.2fm/s)",
+                       "gap=%.2fm, closing=%.2fm/s"
+                       // 【診断・2026-08-11 race86】T8入口で停止車の横に並びながら
+                       // target_offset=0.00 のまま157秒動けなかった。道幅も分離も足りて
+                       // いる計算になるのに 0 になる経路が静的に追えないので、
+                       // offset_magnitude を決める入力をそのまま出す。挙動は変えない。
+                       ", side=%s, corridor_ub=%.2f, corridor_lb=%.2f, corridor_margin=%.2f"
+                       ", committed=%.2f)",
                        applied, target_offset, ego_lateral_from_base, front_vehicle_lateral_dbg,
                        true_rival_clearance, v_safe,
                        ego_speed_now, speed_cap_mps, arc_length_from_anchor, maneuver_length_eff,
-                       dbg_gap, dbg_closing);
+                       dbg_gap, dbg_closing,
+                       side_sign_ >= 0.0 ? "左" : "右",
+                       get_bb_double(config().blackboard, "corridor_ub", 99.0),
+                       get_bb_double(config().blackboard, "corridor_lb", -99.0),
+                       corridor_margin, committed_offset_magnitude_);
   return BT::NodeStatus::SUCCESS;
 }
 
