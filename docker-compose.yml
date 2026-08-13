@@ -26,6 +26,11 @@ x-autoware-base: &autoware-base
     - RECORD_ROSBAG=${RECORD_ROSBAG:-}
     # MPPI ハイブリッドの A/B 用。未設定なら従来構成（reference.launch.xml の use_mppi）
     - USE_MPPI=${USE_MPPI:-false}
+    # 【至近距離の無条件 engage を切る・2026-08-13】MPPI の稼働は 追越6% / 緊急7-21% で
+    # 半分以上が緊急枝。MPPI を本来の役目（追い越しのコミット）だけで評価するために要る。
+    # ⚠️ compose は env を**明示列挙**して渡すので、ここに書かないとホストで設定しても
+    #    コンテナへ届かない（実際 MPPI_EMERGENCY=false が無視され緊急20.7%の走行を1本無駄にした）。
+    - MPPI_EMERGENCY=${MPPI_EMERGENCY:-true}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
     # 検証ハーネス用のセッション長[s]。既定600＝本番と同じ。blockade_sweep は

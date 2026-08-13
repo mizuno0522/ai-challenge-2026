@@ -70,8 +70,16 @@ class MppiControllerNode(Node):
         # その場面は bt_navigator の EmergencyStop / IsCollisionImminent が既に
         # 担当している。二重に持つと、**最も危険な瞬間にライン保持の弱いほうへ
         # 運転を渡す**ことになる。false で切って比較できるようにする。
+        # 【既定を環境変数で上書きできるようにする・2026-08-13】
+        # launch の arguments に -p を足す方式は届かなかった（compose の env には
+        # 入っているのに ros2 param get が True のまま）。USE_MPPI が
+        # reference.launch.xml で $(env ...) を使っているのと同じく、ノード自身が
+        # 環境変数を読むのが確実。⚠️ compose は env を**明示列挙**して渡すので
+        # docker-compose.yml への登録も必要（登録漏れで走行を1本無駄にした）。
+        import os as _os
+        _emg = _os.environ.get("MPPI_EMERGENCY", "true").strip().lower()
         self._use_emergency_engage = self.declare_parameter(
-            "use_emergency_engage", True).value
+            "use_emergency_engage", _emg not in ("false", "0", "no")).value
         self._engaged_since = None
         self._engage_cooldown_until = None
         self._gain = self.declare_parameter("steering_tire_angle_gain_var", 1.639).value

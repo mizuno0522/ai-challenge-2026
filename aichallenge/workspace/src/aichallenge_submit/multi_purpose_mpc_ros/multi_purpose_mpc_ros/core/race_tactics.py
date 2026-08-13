@@ -76,6 +76,14 @@ class TacticsConfig:
     # trigger_dist より大きく保つこと（仕掛けと同時に横へ出ると offset_rate の
     # ランプぶん出遅れる）。24 へ上げる案は trigger 20 とセットで否決（上記参照）。
     stalk_dist: float = 18.0       # [m] この車間以内で寄せ始める
+    # 【抜く側のヒステリシス・2026-08-13】相手の横位置がこれ以内なら前回の側を保つ[m]。
+    # 0 で従来動作（毎tick 符号だけで決め直す）。
+    # 実測: 左右の幅差が 0.5m 未満の地点（サンプル70点中24点＝34%）では、
+    # 相手の横位置が **2cm** ゼロをまたいだ瞬間に目標が +0.80 -> -0.80 と **1.6m 振れる**。
+    # 幅差が大きい地点は `other > room + 0.5` の上書きが効くので発火しない。
+    # OVERTAKE 中はラッチされるため、起きるのは FOLLOW の stalk 中だけ。
+    # 別セッションが race131 で観測した「+0.83 -> -0.92」と一致する。
+    side_hysteresis_m: float = 0.30
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
     # 2x2（仕掛け距離 × この旗）で測ると**両方の主効果が負で交互作用も無い**:
@@ -160,6 +168,7 @@ class RaceTactics:
         self.lead_gap = float("inf")
         self.lead_lat = 0.0
         self.lead_speed = 0.0
+        self._last_side = 0.0      # 直前に選んだ抜く側（ヒステリシス用）
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -280,11 +289,18 @@ class RaceTactics:
         cap = max(0.0, rival_speed + cfg.gap_kp * (gap - target_gap))
 
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
-        side = 1.0 if lat <= 0.0 else -1.0
+        # 相手が線の近くに居るときは前回の側を保つ。符号だけで決め直すと、
+        # 相手が数cm揺れただけで目標が 2*stalk_offset 振れる（上のコメント参照）。
+        if cfg.side_hysteresis_m > 0.0 and abs(lat) < cfg.side_hysteresis_m \
+                and self._last_side != 0.0:
+            side = self._last_side
+        else:
+            side = 1.0 if lat <= 0.0 else -1.0
         room = self._side_room(ref, ego_wp, side)
         other = self._side_room(ref, ego_wp, -side)
         if other > room + 0.5:      # 相手側でも明確に広ければそちらへ
             side, room = -side, other
+        self._last_side = side
 
         # FOLLOW 中は真後ろで待たず、抜ける側へ薄く寄せておく。本番の追突は2回とも
         # 真後ろ追従中に前走車が破綻したもので、縦の制動しか逃げ道が無かった。

@@ -70,6 +70,13 @@ def launch_setup(context, *args, **kwargs):
         output="both",
         emulate_tty=True,
         sigterm_timeout="10",
+        # 【至近距離の無条件 engage を外から切れるようにする・2026-08-13】
+        # MPPI の稼働内訳は 追越6.0% / 緊急7.2% で、**半分以上が緊急枝**。
+        # 緊急枝は「相手5m以内」で無条件に MPPI へ渡すもので、mppi_controller.py の
+        # コメント自身が「その場面は bt_navigator の EmergencyStop が既に担当して
+        # おり、二重に持つと最も危険な瞬間にライン保持の弱いほうへ運転を渡す」と
+        # 疑問を呈している。MPPI を本来の役目（追い越しのコミット）だけで評価する
+        # には、これを切って測る必要がある。既定は true で従来どおり。
         arguments=["--ros-args", "--log-level", "info"],
         condition=mppi_on,
     )
