@@ -2313,7 +2313,39 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
         }
       }
       offset_magnitude = allowed_for_side;
-      committed_offset_magnitude_ = allowed_for_side;  // 着手後もこの丸めを保持する
+
+      // 【低速では指令オフセットを絞る・2026-08-13 race122-128 の実測で追加】
+      // 遅い車の後ろで這いながら大きなオフセットを出すと、**指令したより外へ流れて**
+      // 壁に挟まる。実測（指令>0.2m の 1371 tick、速度で層別した「実横位置 − 指令」）:
+      //     v 0-1.5m/s  中央 **+0.34m**  p90 **+1.13m**   ← 這うと行き過ぎる
+      //     v 1.5-3     中央  +0.11m     p90  +0.59m
+      //     v 3-6       中央  +0.19m     p90  +0.97m
+      //     v 6-12      中央 **-0.33m**  p90  +0.46m      ← 速いと届かない（既知）
+      // 曲率では差が出ない（-0.16〜+0.06m）ので、律速は速度のほう。
+      // 遭遇45件の内訳でも、**失敗した遭遇は指令より外へ出ている**
+      //   （実横位置−指令 の中央 +0.19m vs 成功 +0.07m、Mann-Whitney p=0.024）。
+      // ⚠️ 「失敗は指令オフセットが大きい」は**棄却済み**。遭遇の入り口では
+      //    成功1.27m / 失敗1.29m で差が無く(p=0.70)、差が出るのは行き過ぎ量だけ。
+      //    したがって直すべきは「出す量」ではなく「這っている間に出す量」。
+      // ★ゲート（分離が足りるか）には掛けない。掛けると低速で追い越しを断るようになり、
+      //   「0.6m/s で這う自車が12.8m先の停止車を抜けない」という過去の不具合に戻る。
+      //   ここでは着手はするが、速度が乗るまで横へ出る量だけを抑える。
+      // offset_speed_scale_v <= 0 で無効（従来動作）。
+      const double sc_v =
+        get_bb_double(config().blackboard, "param_offset_speed_scale_v", 0.0);
+      if (sc_v > 0.1) {
+        const double sc_min =
+          get_bb_double(config().blackboard, "param_offset_speed_scale_min", 0.35);
+        const double v_now = get_bb_double(config().blackboard, "ego_speed", 0.0);
+        const double scale = std::clamp(v_now / sc_v, sc_min, 1.0);
+        offset_magnitude *= scale;
+        static rclcpp::Clock sc_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sc_clock, 1000,
+                             "🐢 低速なので指令オフセットを絞る: %.2f -> %.2fm "
+                             "(v=%.2fm/s, 倍率%.2f)",
+                             allowed_for_side, offset_magnitude, v_now, scale);
+      }
+      committed_offset_magnitude_ = offset_magnitude;  // 着手後もこの丸めを保持する
       static rclcpp::Clock side_clock(RCL_STEADY_TIME);
       RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), side_clock, 1000,
                            "↔️ 追い越し側=%s (分離%.2fm, allowed=%.2fm, front_lat=%.2fm)",

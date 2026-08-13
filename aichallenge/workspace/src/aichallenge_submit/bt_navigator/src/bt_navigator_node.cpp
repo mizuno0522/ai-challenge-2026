@@ -295,6 +295,10 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
       corridor_near_window_m_ = v;  // 0 で 2026-08-13 以前の動作へ切り戻す
     } else if (p.get_name() == "overtake_gate_pass_point_span") {
       overtake_gate_pass_point_span_m_ = v;  // 0 で自車位置基準へ切り戻す
+    } else if (p.get_name() == "offset_speed_scale_v") {
+      blackboard_->set("param_offset_speed_scale_v", v);      // 0 で無効
+    } else if (p.get_name() == "offset_speed_scale_min") {
+      blackboard_->set("param_offset_speed_scale_min", v);
     } else if (p.get_name() == "straight_kappa_threshold") {
       straight_kappa_threshold_ = v;
     } else if (p.get_name() == "overtake_abort_decel") {
@@ -861,6 +865,13 @@ void BtNavigatorNode::init_behavior_tree()
   // 60 で従来動作（＝60度未満は 8.6度で飽和）。経緯: action_nodes.cpp の fwd_max
   blackboard_->set("param_escape_forward_steer_open_deg",
                    this->declare_parameter<double>("escape_forward_steer_open_deg", 20.0));
+  // 【2026-08-13 race122-128】這っている間だけ指令オフセットを絞る。
+  // 実効 offset = allowed * clamp(v / offset_speed_scale_v, offset_speed_scale_min, 1.0)
+  // 0 で無効（従来動作）。経緯: action_nodes.cpp の「低速では指令オフセットを絞る」
+  blackboard_->set("param_offset_speed_scale_v",
+                   this->declare_parameter<double>("offset_speed_scale_v", 3.0));
+  blackboard_->set("param_offset_speed_scale_min",
+                   this->declare_parameter<double>("offset_speed_scale_min", 0.35));
 
   // 横オフセットの永続状態（レーン復帰の共有状態）と tick 周期を Blackboard へ。
   //   tick_dt はタイマー周期(100ms)と一致させること（レート制限の時間刻みに使用）。
