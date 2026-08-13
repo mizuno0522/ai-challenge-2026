@@ -364,6 +364,13 @@ def bench(label, ref, scenarios, seeds=2, tactics=None, **over):
 
 def main():
     ap = argparse.ArgumentParser()
+    # ⚠️【seeds=1 で「抜き」を比べてはいけない・2026-08-13 実測】
+    # 同一構成でも seeds=1 と seeds=2 で抜きが 7/10 と 8/10 に振れる。
+    # そのせいで「λ=200 が抜きを 7->8 に上げた」「side_room_m=25 は抜きを維持」と
+    # 誤った結論を一度出した。2seed で取り直すと現行が最良で、どちらも改善では
+    # なかった。抜き数は ±1 動くので、1本の差を効果と読まないこと。
+    # 前進m / 遅い% / 接触 / 罰秒 は seeds=1 でも方向は概ね保たれるが、
+    # **判定に使うなら 2 以上**。
     ap.add_argument("--seeds", type=int, default=2)
     # 【既定を 0 = 地図実測へ・2026-08-13】3.0 のままだと MPPI には「全周6m幅」を
     # 教えながら接触判定だけ実地図で行う **矛盾した世界** になり、接触が過剰に出る
@@ -375,15 +382,34 @@ def main():
                     help="車側の加速上限[m/s^2]。AWSIM実測 0.36-0.58")
     ap.add_argument("--sweep", nargs="+", default=None,
                     help="<param> <値...> の形で MPPIConfig の1つを振る")
+    ap.add_argument("--tsweep", nargs="+", default=None,
+                    help="<TacticsConfig の項目> <値...> を振る（例: --tsweep side_room_m 15 25 40）")
     ap.add_argument("--trigger-ab", action="store_true",
                     help="仕掛ける車間を旧(14/18/20)と新(20/24/28)で比べる")
     args = ap.parse_args()
 
+    if args.seeds < 2:
+        print("⚠️ seeds=1 では『抜き』の比較は無効（同一構成でも ±1 動く）。"
+              "方向を素早く見る用途に限ること。")
     ref = load_ref(args.half_width)
     for sc in SCENARIOS:
         sc.setdefault("t_max", args.t_max)
         sc.setdefault("plant_a_max", args.plant_a_max)
         sc.setdefault("half_width", args.half_width)
+
+    if args.tsweep:
+        name, vals = args.tsweep[0], [float(v) for v in args.tsweep[1:]]
+        out = [("基準", bench("基準", ref, SCENARIOS, args.seeds))]
+        for v in vals:
+            out.append((f"{name}={v:g}",
+                        bench(f"{name}={v:g}", ref, SCENARIOS, args.seeds,
+                              tactics={name: v})))
+        print("\n--- まとめ ---")
+        for lab, r in out:
+            print(f"{lab:20s} 抜き {r['n_pass']}/{r['n']}  前進 {r['progress']:5.1f}m  "
+                  f"遅い {100*r['frac_slower']:4.1f}%  接触{r['contacts']:.0f}回 "
+                  f"罰{r['penalty']:.1f}s")
+        return
 
     if args.trigger_ab:
         # 【2x2で切る】「仕掛ける距離」と「OVERTAKE中もACCを残すか」は交互作用が
