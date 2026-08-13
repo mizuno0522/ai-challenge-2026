@@ -238,6 +238,12 @@ private:
   // ヘディングガードが後退を打ち切ってよいのは「前進がまだ使える」ときだけ
   // （race114 のラッチ対策。詳細は action_nodes.cpp の heading_abort）。
   bool forward_was_blocked_ = false;
+  // 直前の後退フェーズが実際に車を動かせなかったか。🧭打ち切りの抑止を
+  // 角度ではなく「後退が効いているか」で決めるのに使う（action_nodes.cpp の
+  // suppress_allowed を参照）。初回は「まだ試していない」ので false（＝抑止を許す）。
+  bool reverse_was_blocked_ = false;
+  double reverse_start_x_ = 0.0;
+  double reverse_start_y_ = 0.0;
   // 【脱出方向の保持・2026-08-06 実測で追加】左右の選択は毎tick引き直していて、
   // 実測で判定61回中10回(17%)が反転し、最短1.0秒で左右が入れ替わっていた。
   // 一度決めた側を保持し、反対側が明確に広い状態が続いたときだけ乗り換える。

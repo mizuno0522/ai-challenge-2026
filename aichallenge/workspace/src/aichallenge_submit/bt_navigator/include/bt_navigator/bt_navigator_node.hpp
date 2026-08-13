@@ -308,9 +308,18 @@ private:
   // コリドー幅の先読み距離[m]。update_front_vehicle() がこの区間の最小幅を publish する。
   // 詳細はその実装のコメント参照（最近傍1点だけ見ると狭所へオフセットを持ち込む）。
   double corridor_lookahead_m_ = 25.0;
+  // 自車に最も近いコリドー点の index。update_overtake_viability が「相手が居る地点」の
+  // 素の走行可能幅を引くのに使う（詳細はそちらのコメント）。未確定なら false。
+  size_t corridor_ego_idx_ = 0;
+  bool corridor_ego_idx_valid_ = false;
+  // 追い越しの着手判定を「相手が居る地点」の幅で行う[m]。0 で従来（自車位置の幅）。
+  double overtake_gate_pass_point_span_m_ = 6.0;
   // 満オフセット到達後、前走車を抜き切ってレーンへ戻るまで横位置を保つ区間[m]。
   // コリドー判定の窓長は corridor_lookahead_m_ + これ。
   double corridor_hold_m_ = 15.0;
+  // 自車位置から前方この距離[m]までは、コリドー幅を shape で割らずそのまま制約に使う。
+  // 0 で無効（＝2026-08-13 以前の動作）。詳細は update_front_vehicle() の実装コメント。
+  double corridor_near_window_m_ = 2.0;
   // 直線とみなす曲率のしきい値[1/m]。boost_supervisor と同じ考え方で
   // 「この先に続く直線の長さ」と「その直線に入ってからの距離」を publish する。
   double straight_kappa_threshold_ = 0.05;

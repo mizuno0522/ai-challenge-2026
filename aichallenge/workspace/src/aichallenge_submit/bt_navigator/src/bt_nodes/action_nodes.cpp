@@ -134,6 +134,10 @@ constexpr double kEscapeWheelBaseM = 1.087; // AWSIM の vehicle パラメータ
 // 空けておく幅[m]（両車の半幅の和 1.45m に少し足したもの）。
 // 満オフセットを保持する距離[m]と、その先で0へ戻すまでの距離[m]。
 // 参照線を1周のどこでも連続に保つために要る（詳細は build_offset_trajectory）。
+// 【後退が「効いた」とみなす実効距離[m]・2026-08-13】これ未満なら reverse_was_blocked_。
+// memory/escape_reverse_must_not_fix_heading の実測: 初回の後退が 2m 動けば 16秒で回復、
+// 0.5m 以下なら 99-218秒。その中間を取る。
+constexpr double kReverseProgressM = 1.0;
 constexpr double kOffsetHoldLength = 30.0;
 constexpr double kOffsetTaperLength = 20.0;
 
@@ -443,6 +447,30 @@ Trajectory build_offset_trajectory(
   }
   const double s_anchor = s[anchor_idx];
 
+  // 【弧長を周回で巡回させる・2026-08-13 race122 の実測で追加】
+  // s[] は配列の先頭から積む **非巡回** の弧長なので、アンカーより配列上で手前の点は
+  // s_rel<=0 ＝ オフセット0 に落ちる。オフセットを載せたまま配列の折り返し
+  // （＝スタートライン s=342.6→0）を跨ぐと、そこだけオフセットが 0 へ落ちて
+  // **横の段差**が立つ。しかも参照線の末尾点は先頭点の **0.085m** 手前にあるため、
+  // その段差は 90度前後の折れになる。オフラインでの検算（純幾何・シミュレータ不要）:
+  //     アンカー300m plateau1.80 → 段差 **1.71m** / 折れ 90°   （修正後 0.20m / 23°）
+  //     アンカー300m plateau0.66 → 段差   0.57m  / 折れ 91°   （修正後 0.10m / 52°）
+  //     アンカー320m plateau0.66 → 段差   0.32m  / 折れ 93°   （修正後 0.09m / 65°）
+  // ★実走での被害（race122 t=144.9s、race118 t=143.5s と同一）:
+  //   指令オフセットは 0.66m しか出していないのに、MPC が継ぎ目で自分から
+  //   **舵 -0.343rad(-20°)** を切り、車は lat -0.41→-1.80m・ヨー誤差 0→-21.6° と
+  //   流れて 6.89m/s のまま停止。復帰まで20-30秒。race97 の2件33秒も同じ地点。
+  //   近傍クランプ(corridor_near_window)で指令は 2.60→0.64m へ絞れたが、
+  //   **指令は原因ではなかった**ので止まらなかった。
+  // 折り返しの先を「周回で前方」として扱えば、profile は1周を通して連続になる。
+  // ⚠️ 閉じた周回軌道のときだけ。窓を切って publish される軌道では巡回してはいけない。
+  // 切り戻すときはこの s_total と下の s_rel の1行を消す。
+  const double s_close = std::hypot(
+    out.points.front().pose.position.x - out.points.back().pose.position.x,
+    out.points.front().pose.position.y - out.points.back().pose.position.y);
+  const bool is_closed_loop = (out.points.size() > 50) && (s_close < 3.0);
+  const double s_total = s.back() + s_close;
+
   for (size_t i = 0; i < out.points.size(); ++i) {
     // 【自車位置で切らない・2026-07-30】以前はここで i < closest_idx を skip して
     // 「自車より後方は変形しない」としていた。しかしオフセットはアンカー起点の
@@ -456,7 +484,8 @@ Trajectory build_offset_trajectory(
     // アンカーより後方は s_rel<=0 でオフセット0なので、skip しなければ
     // 段差は生じない。
 
-    const double s_rel = s[i] - s_anchor;
+    double s_rel = s[i] - s_anchor;
+    if (is_closed_loop && s_rel < 0.0) { s_rel += s_total; }   // ↑の巡回（切り戻しはこの行）
     double offset = 0.0;
     if (s_rel <= 0.0) {
       offset = 0.0;
@@ -890,6 +919,8 @@ BT::NodeStatus EscapeManeuverAction::tick()
   if (in_reverse_phase_ && !has_reverse_start_yaw_) {
     reverse_start_yaw_ = ego_yaw;
     has_reverse_start_yaw_ = true;
+    reverse_start_x_ = ego_x;      // このフェーズで実際に下がれた距離を測る起点
+    reverse_start_y_ = ego_y;
   }
 
   // 今回の後退フェーズで下がる時間[s]。型と失敗回数の両方で伸ばす。
@@ -994,13 +1025,43 @@ BT::NodeStatus EscapeManeuverAction::tick()
       // e_psi の宣言はこの下（舵の計算部）なので、ここでは直接読む。
       const double e_psi_now =
         get_bb_double(config().blackboard, "ego_heading_error", 0.0);
+      // 【抑制には上限を付ける・2026-08-13 race119 の実測で追加】
+      // 上の抑制は「前進が塞がっているなら動けるのは後退だけ」で正しいが、**無制限**
+      // だった。race119（4.88周・敗）では s=269-274 の楔で13回発火し、抑制されている
+      // あいだ ずれ角が単調に悪化した:
+      //     1回目 52 → 52 → 58 → 59度
+      //     3回目 51 → 50 → 56 → **70** → 68 → 66 → **70** → 64度
+      // 後退自体はしている（実車速 -1.38m/s）ので race114 の「後退0回で固まる」は
+      // 直っているが、11秒で弧長は 270.4→269.4m しか動いておらず、
+      // memory/escape_reverse_must_not_fix_heading の「横向きの後退はコース外へ出て
+      // 戻るだけ」の形になっている。50度の打ち切りが止めていたものを丸ごと解放していた。
+      // ここから上は前進が塞がっていようと後退を続けさせない（従来動作へ戻す）。
+      // suppress_max <= abort_deg で抑制を無効化＝race118 相当の挙動。
+      // 【角度ではなく後退の実効距離で切る・2026-08-13 第2版】
+      // 第1版は上限65度で切ったが、**抑止が要る場面はまさにずれ角が既に崩れた場面**
+      // なので「必要のないときだけ効き、必要なときに切れる」ゲートになっていた。
+      // 2台ハーネスの実測(output/20260813-085519): ずれ角が最初のスタック検知の時点で
+      // 既に88度→抑止は一度も発火せず、🧭打ち切り **221回**・後退した時間は **0.3%**。
+      //   ⚠️ ただしこの回は d2 が crash 罰524秒で中央2.77mに張り付いた「相手ごと楔」で、
+      //      上限65度の単独効果は分離できていない。採用理由は結果ではなく機構のほう。
+      // 分かれ目は角度ではなく**後退が実際に動くか**（memory の実測: 初回の後退が
+      // 2m動けば16秒で回復、0.5m以下なら99-218秒）。前進が塞がっていて、かつ
+      // 後退が効いているあいだだけ打ち切りを抑止する。両方塞がっているなら
+      // 抑止しても意味がないので従来どおり打ち切らせる（＝ラッチしない）。
+      // suppress_max_deg > 0 なら従来の角度上限も併用（切り戻し用）。
+      const double suppress_max_deg =
+        get_bb_double(config().blackboard, "param_escape_heading_suppress_max_deg", 0.0);
+      const bool suppress_allowed =
+        forward_was_blocked_ && !reverse_was_blocked_ &&
+        (suppress_max_deg <= 0.0 ||
+         std::abs(e_psi_now) <= suppress_max_deg * M_PI / 180.0);
       if (abort_deg > 0.0 && std::abs(e_psi_now) > abort_deg * M_PI / 180.0) {
-        if (forward_was_blocked_) {
+        if (suppress_allowed) {
           static rclcpp::Clock hb_clock(RCL_STEADY_TIME);
           RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), hb_clock, 1000,
                                "🧭 コース向きから%.0f度ずれているが、直前の前進が塞がっていたので"
-                               "後退は打ち切らない（前進で向きは直せない）",
-                               std::abs(e_psi_now) * 180.0 / M_PI);
+                               "後退は打ち切らない（前進で向きは直せない、上限%.0f度）",
+                               std::abs(e_psi_now) * 180.0 / M_PI, suppress_max_deg);
         } else {
           heading_abort = true;
           static rclcpp::Clock ha_clock(RCL_STEADY_TIME);
@@ -1011,6 +1072,11 @@ BT::NodeStatus EscapeManeuverAction::tick()
       }
     }
     if (phase_elapsed_ >= reverse_sec_eff || wall_too_close || yaw_reached || heading_abort) {
+      // 【この後退が効いたかを覚える】次の後退で 🧭 打ち切りを抑止してよいかの判定に使う。
+      // 分かれ目は角度ではなく実効距離（memory/escape_reverse_must_not_fix_heading:
+      // 初回の後退が2m動けば16秒で回復、0.5m以下なら99-218秒）。
+      const double rev_moved = std::hypot(ego_x - reverse_start_x_, ego_y - reverse_start_y_);
+      reverse_was_blocked_ = (rev_moved < kReverseProgressM);
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;
@@ -1347,8 +1413,27 @@ BT::NodeStatus EscapeManeuverAction::tick()
     // 【向きを直すのは前進側・2026-08-12】後退の舵は壁から離れるためだけに使い（微小角）、
     // 姿勢の回復は前進で行う（Gemini助言と同旨、かつ後退の実効回頭が1/3しかない実測にも合う）。
     // |e_psi| が大きいときだけ上限を開く。小さいときは従来どおり reverse_steer_max。
+    // 【閾値を60度から下げる・2026-08-13 race124/125 の実測で追加】
+    // ここは「向きを直すのは前進側」という設計の中心なのに、上限を開く条件が
+    // kHeadingRecoverLimit(60度) に固定されていた。60度未満では上限が
+    // reverse_steer_max(=0.15rad=**8.6度**) のままで、欲しい舵 kHeadingRecoverGain*e_psi
+    // に全く届かない。実測（race125、脱出の前進フェーズ75件。後退相の混入は13%）:
+    //     ヨー誤差 10-20度 (22件): |舵指令| 中央 **0.150rad**  実車速 中央 -0.03
+    //     ヨー誤差 20-45度 (24件): |舵指令| 中央 **0.150rad**  実車速 中央 +0.03
+    //     ヨー誤差 45-90度 (20件): |舵指令| 中央  0.148rad     実車速 中央 +0.22
+    //   ＝ 9〜60度のあいだ、ずれ角にかかわらず 8.6度で飽和している。30度ずれていれば
+    //     0.52rad 欲しいところを 0.15rad しか出せない（3.5倍不足）。
+    //   利用者の目視報告「バックした後ステアリングを切れば復帰できるのに、
+    //   再度まっすぐ壁に追突する」と一致する。60度に達する頃には既に楔になっている。
+    // ⚠️ 2026-08-12 に否決されたのは **後退の舵** を開く案（後退は実効回頭が1/3で
+    //    回しすぎる）。ここは前進なので別物。後退側(上の分岐)は 0.15 のまま触らない。
+    // escape_forward_steer_open_deg を 60 に戻せば従来動作。
+    const double fwd_open_deg = get_bb_double(
+      config().blackboard, "param_escape_forward_steer_open_deg", 60.0);
+    const double fwd_open_rad = (fwd_open_deg > 0.0)
+      ? fwd_open_deg * M_PI / 180.0 : kHeadingRecoverLimit;
     const double fwd_max =
-      (std::abs(e_psi) > kHeadingRecoverLimit)
+      (std::abs(e_psi) > fwd_open_rad)
         ? std::max(reverse_steer_max, heading_recover_steer_max)
         : reverse_steer_max;
     double fwd_steer = std::clamp(

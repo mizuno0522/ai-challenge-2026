@@ -291,6 +291,10 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
       corridor_lookahead_m_ = v;  // 同上。update_front_vehicle() が直接参照する
     } else if (p.get_name() == "corridor_hold") {
       corridor_hold_m_ = v;
+    } else if (p.get_name() == "corridor_near_window") {
+      corridor_near_window_m_ = v;  // 0 で 2026-08-13 以前の動作へ切り戻す
+    } else if (p.get_name() == "overtake_gate_pass_point_span") {
+      overtake_gate_pass_point_span_m_ = v;  // 0 で自車位置基準へ切り戻す
     } else if (p.get_name() == "straight_kappa_threshold") {
       straight_kappa_threshold_ = v;
     } else if (p.get_name() == "overtake_abort_decel") {
@@ -426,6 +430,12 @@ void BtNavigatorNode::init_behavior_tree()
   // 追い越しオフセットが完成するまでに通る区間の幅を見る。既定はマニューバ長そのもの。
   corridor_lookahead_m_ = this->declare_parameter<double>("corridor_lookahead", maneuver_length);
   corridor_hold_m_ = this->declare_parameter<double>("corridor_hold", 15.0);
+  corridor_near_window_m_ = this->declare_parameter<double>("corridor_near_window", 2.0);
+  // 【2026-08-13 race122/124/125】追い越しの着手判定を「相手が居る地点」の素の幅で行う。
+  // その地点の前後この距離[m]の最小幅を使う。0 で従来（自車位置の corridor_ub/lb）。
+  // 経緯: update_overtake_viability の該当ブロック
+  overtake_gate_pass_point_span_m_ =
+    this->declare_parameter<double>("overtake_gate_pass_point_span", 6.0);
   // 直線とみなす曲率のしきい値。boost_supervisor の straight_kappa_threshold(0.02) は
   // ブースト用に厳しく、追い越しに必要な18m以上の直線が1周に2箇所しか取れない。
   // 0.05 なら3箇所（実測: traj_mincurv.csv より）。
@@ -842,6 +852,15 @@ void BtNavigatorNode::init_behavior_tree()
   // 0 で無効（従来動作）。経緯: action_nodes.cpp の heading_abort
   blackboard_->set("param_escape_heading_abort_deg",
                    this->declare_parameter<double>("escape_heading_abort_deg", 60.0));
+  // 【2026-08-13 race119】上の打ち切りを「前進が塞がっていた」ときに見送る抑制の上限[deg]。
+  // ここを超えたら塞がっていても打ち切る。0 で上限なし（2026-08-13 以前の動作）。
+  // 経緯: action_nodes.cpp の suppress_allowed
+  blackboard_->set("param_escape_heading_suppress_max_deg",
+                   this->declare_parameter<double>("escape_heading_suppress_max_deg", 65.0));
+  // 【2026-08-13 race125】脱出の **前進** フェーズで舵の上限を開くずれ角[deg]。
+  // 60 で従来動作（＝60度未満は 8.6度で飽和）。経緯: action_nodes.cpp の fwd_max
+  blackboard_->set("param_escape_forward_steer_open_deg",
+                   this->declare_parameter<double>("escape_forward_steer_open_deg", 20.0));
 
   // 横オフセットの永続状態（レーン復帰の共有状態）と tick 周期を Blackboard へ。
   //   tick_dt はタイマー周期(100ms)と一致させること（レート制限の時間刻みに使用）。
@@ -1609,6 +1628,8 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       const double d = dx * dx + dy * dy;
       if (d < best_d) { best_d = d; best = i; }
     }
+    corridor_ego_idx_ = best;
+    corridor_ego_idx_valid_ = true;
 
     // 【ランプ形状を考慮する】単純に区間の最小幅を取ると二重に保守的になる。
     // build_offset_trajectory はオフセットを anchor からの弧長 s に対して
@@ -1685,6 +1706,24 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
 
     double sustain_ub = std::numeric_limits<double>::max();
     double sustain_lb = std::numeric_limits<double>::max();
+    // 【近傍は shape で割らない・2026-08-13 race118 で追加】
+    // 下の shape 走査は「マニューバはこの点から 0 で始まる」という前提で room を
+    // shape で割る。ところがこの関数は毎tick再評価されるので、1.8m 出し切った状態で
+    // 再評価すると前提が偽になる。しかも shape<0.05 の点は判定から外れるため、
+    // maneuver_len=30m では **前方 0.144*30 = 4.3m 以内が丸ごと無視される**。つまり
+    // 「今まさに車が居る場所の道幅」が指令オフセットを一度も縛らない。
+    // ★race118 t=143.5s、継ぎ目 s=2.9 の実測（ログの corridor_lb=-3.90 と一致を再現済み）:
+    //     素の左余裕 -lb - margin = 1.94 - 1.30 = **0.64m**
+    //     公開していた許容                       = **2.60m**  ← 4倍
+    //   指令は s≈300 で 1.80m まで出て、コリドーが詰まってから 1.51→0.68 と縮んだが
+    //   車の横位置は遅れて -1.83m まで伸び、6.77m/s のまま壁へ。復帰まで **30.0秒**。
+    //   同じ地点で race97(2件33秒)/race115/race117 も落ちている。
+    // ここでは近傍 corridor_near_window_m_ ぶんだけ shape を通さず素の余裕で縛る。
+    // **公開値を下げる方向にしか動かない**（追い越し能力を増やす副作用は無い）。
+    // ⚠️ 窓を長くしないこと。45m 窓が指令を 0.62m まで潰して追い越しが死んだ前科がある
+    //    （上の 1615-1660 のコメント）。近傍＝「今の道幅」だけに限定するのが要点。
+    double near_ub = std::numeric_limits<double>::max();
+    double near_lb = std::numeric_limits<double>::max();
     double travelled = 0.0;
     for (size_t k = 0; k < corridor_.size(); ++k) {
       if (k > 0) {
@@ -1695,17 +1734,31 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
         if (travelled > window_m) { break; }
       }
       const size_t i = (best + k) % corridor_.size();
+      const double room_ub = std::max(0.0, corridor_[i].ub - margin);
+      const double room_lb = std::max(0.0, -corridor_[i].lb - margin);
+      if (travelled <= corridor_near_window_m_) {
+        near_ub = std::min(near_ub, room_ub);
+        near_lb = std::min(near_lb, room_lb);
+      }
       // s=0 付近は shape≈0 で割ると発散する。そこは実際に横へ出ていないので、
       // 判定から外して差し支えない（下限で打ち切る）。
       const double shape = (travelled >= maneuver_len)
         ? 1.0
         : (1.0 - std::cos(M_PI * travelled / maneuver_len)) / 2.0;
       if (shape < 0.05) { continue; }
-      sustain_ub = std::min(sustain_ub, std::max(0.0, corridor_[i].ub - margin) / shape);
-      sustain_lb = std::min(sustain_lb, std::max(0.0, -corridor_[i].lb - margin) / shape);
+      sustain_ub = std::min(sustain_ub, room_ub / shape);
+      sustain_lb = std::min(sustain_lb, room_lb / shape);
     }
     if (sustain_ub == std::numeric_limits<double>::max()) { sustain_ub = 0.0; }
     if (sustain_lb == std::numeric_limits<double>::max()) { sustain_lb = 0.0; }
+    if (corridor_near_window_m_ > 0.0) {
+      if (near_ub != std::numeric_limits<double>::max()) {
+        sustain_ub = std::min(sustain_ub, near_ub);
+      }
+      if (near_lb != std::numeric_limits<double>::max()) {
+        sustain_lb = std::min(sustain_lb, near_lb);
+      }
+    }
 
     // 【この先が直線かどうか】マニューバ区間の最大曲率を公開する。
     // 追い越しをコーナーで仕掛けると、より小さい半径を要求されて横加速度が足りず、
@@ -2068,8 +2121,63 @@ void BtNavigatorNode::update_overtake_viability()
     const double maneuver_length = bb_double(blackboard_, "param_maneuver_length", 25.0);
 
     // ExecuteOvertakeAction と同じ式で「広い側で見込める中心線間の分離」を出す。
-    const double allowed_left = std::min(offset_d, std::max(0.0, ub - margin));
-    const double allowed_right = std::min(offset_d, std::max(0.0, -lb - margin));
+    double room_left = std::max(0.0, ub - margin);
+    double room_right = std::max(0.0, -lb - margin);
+
+    // 【幅は「相手が居る地点」で見る・2026-08-13 race122/124/125 の実測で追加】
+    // corridor_ub/lb は **自車の現在位置** を起点に、shape で割り・窓の最小を取り・
+    // 近傍クランプを掛けた値。ところがここで判断したいのは「gap[m] 先の、相手が
+    // 居る場所で横に並べるか」で、場所が違う。自車がいま狭いところに居るだけで、
+    // 広い場所での追い越しまで断ってしまう。
+    // ★実測（見送り理由の 78-83% が [分離不足]）:
+    //     race122  124件  sep 中央1.23/p90 **1.43**  要求1.45 → 満たせたのは **3件**
+    //     race124  122件  sep 中央1.29/p90 **1.43**  要求1.45 → **4件**
+    //     race125   82件  sep 中央1.28/p90 **1.43**  要求1.45 → **0件**
+    //   そのときの縦ギャップは中央 22-40m（67-91%が15m超）＝前は完全に空いている。
+    //   要求 1.45m は作れる分離の p90 のわずか 2cm 上にあり、構造的にほぼ成立しない。
+    //   結果、遅い d3 の真後ろ12m以内に 73-132秒 貼り付いていた（滞留先の第1位）。
+    // ⚠️ 近傍クランプ(corridor_near_window, 2026-08-13) は全周の room を
+    //    中央 1.40->1.10m に下げるので、**この欠陥を悪化させる方向**に効いていた。
+    // ここでは素の走行可能幅（shape も窓も近傍クランプも通さない生の ub/lb）を
+    // 相手の居る地点の前後 span で最小を取って使う。**安全性は落ちない**:
+    // 実際に出せるオフセットは毎tick corridor_ub/lb で別にクランプされるので、
+    // 現在地が狭ければそこでは出ない。ここは「着手してよいか」の判断だけ。
+    // overtake_gate_pass_point_span_m を 0 にすれば従来動作。
+    if (overtake_gate_pass_point_span_m_ > 0.0 && corridor_ego_idx_valid_ &&
+        corridor_.size() > 2 && gap > 1.0)
+    {
+      const size_t n = corridor_.size();
+      double travelled = 0.0;
+      size_t k = corridor_ego_idx_;
+      while (travelled < gap && travelled < 200.0) {
+        const size_t nx = (k + 1) % n;
+        travelled += std::hypot(corridor_[nx].x - corridor_[k].x,
+                                corridor_[nx].y - corridor_[k].y);
+        k = nx;
+      }
+      double pass_ub = std::numeric_limits<double>::max();
+      double pass_lb = std::numeric_limits<double>::max();
+      double span = 0.0;
+      size_t j = k;
+      // 相手の居る地点の前後 span[m] で最も狭いところを取る（点で見ると甘くなる）。
+      const size_t back = static_cast<size_t>(overtake_gate_pass_point_span_m_);
+      j = (k + n - std::min(back, n / 2)) % n;
+      while (span < 2.0 * overtake_gate_pass_point_span_m_) {
+        pass_ub = std::min(pass_ub, std::max(0.0, corridor_[j].ub - margin));
+        pass_lb = std::min(pass_lb, std::max(0.0, -corridor_[j].lb - margin));
+        const size_t nx = (j + 1) % n;
+        span += std::hypot(corridor_[nx].x - corridor_[j].x,
+                           corridor_[nx].y - corridor_[j].y);
+        j = nx;
+      }
+      if (pass_ub != std::numeric_limits<double>::max()) {
+        room_left = pass_ub;
+        room_right = pass_lb;
+      }
+    }
+
+    const double allowed_left = std::min(offset_d, room_left);
+    const double allowed_right = std::min(offset_d, room_right);
     const double sep = std::max(std::abs(allowed_left - front_lat),
                                 std::abs(-allowed_right - front_lat));
 
