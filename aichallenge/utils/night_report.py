@@ -31,6 +31,13 @@ def read(path):
         if ln.startswith("#") or not ln.strip():
             continue
         f = ln.rstrip("\n").split("\t")
+        # ⚠️【列の揺れを吸収する・2026-08-14】night_ab.sh は罰秒と罰件を1変数で
+        #    受けてタブ区切りに埋め込むため、"13.5 2" のように**1列に空白区切りで
+        #    2値**が入る（9列のつもりが8列）。朝に集計が空振りしないよう、
+        #    読む側で両形式を受ける。走行中の manifest は書き換えない。
+        if len(f) >= 6 and " " in f[5].strip():
+            a, b = f[5].split(None, 1)
+            f = f[:5] + [a, b] + f[6:]
         if len(f) < 8:
             continue
         arm, run, hz, hzbad, laps, pen, penn, valid = f[:8]
