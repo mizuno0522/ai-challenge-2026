@@ -26,7 +26,11 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 ARM_A=${ARM_A:-"USE_MPPI=false"}
-ARM_B=${ARM_B:-"USE_MPPI=true"}
+# ⚠️ ${VAR:-x} は**空文字にも**既定を当てる。ARM_B="" で単一設定を回したいので、
+#    未設定のときだけ既定にする ${VAR-x} を使う。2026-08-13 に踏んだ:
+#    ARM_B="" のつもりが B=[USE_MPPI=true] になり、40ペア=80走行（12時間超）に
+#    なりかけた。起動直後の表示で気付けた。
+ARM_B=${ARM_B-"USE_MPPI=true"}
 PAIRS=${PAIRS:-20}
 GHOST=${GHOST:-}
 RIVAL_VMAX=${RIVAL_VMAX:-14}
