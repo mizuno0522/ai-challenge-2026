@@ -44,19 +44,77 @@ from multi_purpose_mpc_ros.core.race_tactics import (    # noqa: E402
 
 CSV = _PKG / "env/final_ver3/traj_mincurv_opt2.csv"
 
+# 罰の実測（[[penalty_seconds_explain_the_race]]）: 速度制限 5.0km/h、1件の中央 6.3秒
+PENALTY_SPEED = 5.0 / 3.6      # [m/s] = 1.389
+PENALTY_SEC = 6.3              # [s] 1回の接触あたり
+CONTACT_R = 0.906              # [m] 車体外接円 sqrt((L/2)^2+(W/2)^2)
 
-def load_ref(half_width: float = 3.0) -> ReferenceArrays:
+
+_MAP_CACHE = {}
+
+
+def _load_occupancy():
+    """占有格子を読む。`aichallenge/utils/course_map.py` と同じ読み方。"""
+    if "m" not in _MAP_CACHE:
+        from PIL import Image
+        img = np.array(Image.open(_PKG / "env/final_ver3/occupancy_grid_map.pgm"))
+        res, org = None, []
+        for ln in open(_PKG / "env/final_ver3/occupancy_grid_map.yaml"):
+            if ln.startswith("resolution:"):
+                res = float(ln.split(":")[1])
+            if ln.startswith("- "):
+                org.append(float(ln.strip("- ")))
+        _MAP_CACHE["m"] = (img, res, org[0], org[1])
+    return _MAP_CACHE["m"]
+
+
+def occupied(x: float, y: float) -> bool:
+    """その座標が占有セル（＝壁の側）か。範囲外も占有扱い。"""
+    img, res, ox, oy = _load_occupancy()
+    H, W = img.shape
+    j = int((x - ox) / res)
+    r = H - 1 - int((y - oy) / res)
+    if r < 0 or j < 0 or r >= H or j >= W:
+        return True
+    return img[r, j] < 100
+
+
+def free_distance(x: float, y: float, psi: float, sign: float,
+                  limit: float = 6.0) -> float:
+    """(x,y) から法線方向へ飛ばして占有セルに当たるまでの距離[m]。"""
+    nx, ny = -math.sin(psi) * sign, math.cos(psi) * sign
+    d = 0.0
+    while d < limit:
+        d += 0.05
+        if occupied(x + nx * d, y + ny * d):
+            break
+    return d
+
+
+def load_ref(half_width: float = 0.0) -> ReferenceArrays:
     """列: s_m, x_m, y_m, psi_rad, kappa_radpm, vx_mps, ax_mps2
 
-    半幅は既定 3.0m。ノードは地図から左右非対称の実測値を作るが
-    (`max_width=6.0` で頭打ち)、ここでは一定にして地点間の比較を素にする。
-    ⚠️ 2.2m にすると side_room=1.35 < pass_clearance=1.7 で
-       **追い越しが一度も始動しない**（試験が空回りする）。
+    【既定を地図実測へ変更・2026-08-13】half_width>0 を渡すとその定数を使う（旧動作）。
+    0（既定）なら**占有格子から左右非対称の実測値**を作る。ノードが実機でやっている
+    ことと揃える。定数 3.0m のままだと、走路が狭い区間で harness が現実より
+    甘くなり、**壁に当たる案を「当たらない」と評価してしまう**。
+    ⚠️ 定数に戻すときは 2.2m 未満にしないこと。side_room < pass_clearance となり
+       追い越しが一度も始動せず試験が空回りする。
     """
     raw = np.loadtxt(CSV, delimiter=",", skiprows=1)
     s, x, y, psi, kappa = raw[:, 0], raw[:, 1], raw[:, 2], raw[:, 3], raw[:, 4]
-    ub = np.full_like(x, half_width)
-    lb = np.full_like(x, -half_width)
+    if half_width > 0.0:
+        ub = np.full_like(x, half_width)
+        lb = np.full_like(x, -half_width)
+    else:
+        key = "bounds"
+        if key not in _MAP_CACHE:
+            ubs = np.array([free_distance(x[i], y[i], psi[i], +1.0)
+                            for i in range(len(x))])
+            lbs = np.array([free_distance(x[i], y[i], psi[i], -1.0)
+                            for i in range(len(x))])
+            _MAP_CACHE[key] = (ubs, -lbs)
+        ub, lb = _MAP_CACHE[key]
     return ReferenceArrays(x, y, psi, kappa, s, ub, lb,
                            _NearestWaypointGrid(x, y, 0.25))
 
@@ -97,7 +155,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
              gap0: float, v_rival: float, v_ego0: float = 7.0,
              rival_lat: float = 0.0, dt: float = 1.0 / 30.0,
              t_max: float = 25.0, plant_a_max: float = 0.55,
-             half_width: float = 3.0):
+             half_width: float = 0.0, contact_r: float = CONTACT_R):
     """1回の遭遇を閉ループで回す。戻り値は遭遇単位の指標。
 
     判定は [[encounter_metric]] に合わせる：抜けたか・何秒で・その間どれだけ
@@ -124,6 +182,9 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
     passed_t = None
     engaged_ticks = 0
     dist = 0.0            # 実走距離。弧長は最近傍wpが飛ぶと壊れるので使わない
+    n_contact = 0         # 壁接触の回数
+    penalty_sec = 0.0     # 罰として課された秒数の合計
+    penalty_left = 0.0    # 残っている制限時間
 
     for k in range(steps):
         wp, _s_ego, ego_lat = _project(ref, state[0], state[1])
@@ -139,12 +200,35 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         steer, accel, _ = mppi.solve(state, rivals, lateral_offset=offset,
                                      speed_cap=cap)
 
+        # 【壁接触と罰の速度制限・2026-08-13】
+        # レースを決めているのは罰秒（[[penalty_seconds_explain_the_race]]、
+        # 6周完走32走行で総秒と r=0.915）。壁に触れると **5.0km/h(=1.39m/s)** へ
+        # 制限され、実測の中央は1件6.3秒。これを入れないと harness は
+        # 「レースを決める量」を一切見ないまま優劣を判定することになる。
+        # ⚠️ 絶対値は較正していない（占有格子の膨張量が不明なので接触閾値は幾何から
+        #    置いただけ）。**同じ条件で設定だけを振ったときの優劣**を見る道具で、
+        #    罰秒の実測値を予測するものではない。harness 本来の思想と同じ。
+        if penalty_left > 0.0:
+            penalty_left -= dt
+            v_cap = PENALTY_SPEED
+        else:
+            v_cap = float("inf")
         v = max(0.0, state[3] + min(accel, plant_a_max) * dt)
+        v = min(v, v_cap)
         psi = state[2] + v * math.tan(steer) / cfg.length * dt
         state = np.array([state[0] + v * math.cos(psi) * dt,
                           state[1] + v * math.sin(psi) * dt, psi, v])
         rival.step(dt)
         dist += v * dt
+        # 接触判定は車体の外接円（幾何: sqrt((L/2)^2+(W/2)^2)=0.906m）で見る。
+        # 罰の最中は再判定しない（同じ接触を二重に数えないため）。
+        if penalty_left <= 0.0:
+            if min(free_distance(state[0], state[1], state[2], +1.0, contact_r + 0.1),
+                   free_distance(state[0], state[1], state[2], -1.0, contact_r + 0.1)) \
+                    <= contact_r:
+                n_contact += 1
+                penalty_sec += PENALTY_SEC
+                penalty_left = PENALTY_SEC
 
         # 縦の相対位置は**相手の車体フレーム**で測る。参照線の弧長差だと、
         # コースが自分自身に接近する区間で最近傍wpが飛んで符号ごと壊れる
@@ -176,7 +260,10 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         gap_end=float(gaps[-1]),
         lat_max=float(np.max(np.abs(lats))),
         # 走路外へ出た量。抜けても外に出ていたら実車では壁
-        off_track=float(max(0.0, np.max(np.abs(lats)) - half_width)),
+        # 走路外の量。half_width=0（地図実測）のときは接触/罰のほうが直接的なので 0 を返す
+        off_track=float(max(0.0, np.max(np.abs(lats)) - half_width)) if half_width > 0 else 0.0,
+        contacts=int(n_contact),
+        penalty=float(penalty_sec),
         engaged=float(engaged_ticks / max(1, steps)),
     )
 
@@ -256,26 +343,33 @@ def bench(label, ref, scenarios, seeds=2, tactics=None, **over):
     n_pass = sum(r["passed"] for r in valid)
     print(f"\n=== {label} ===")
     print(f"{'シナリオ':20s} {'抜':2s} {'秒':>5s} {'前進m':>6s} "
-          f"{'平均v':>5s} {'最低v':>5s} {'遅い%':>5s} {'横max':>5s} {'外':>4s}")
+          f"{'平均v':>5s} {'最低v':>5s} {'遅い%':>5s} {'横max':>5s} {'外':>4s}"
+          f"{'接触':>4s} {'罰秒':>6s}")
     for r in rows:
         ps = f"{r['pass_s']:5.1f}" if r["passed"] else "  --"
         print(f"{r['name']:20s} {'○' if r['passed'] else '×':2s} {ps} "
               f"{r['progress']:6.1f} {r['v_mean']:5.2f} {r['v_min']:5.2f} "
               f"{100*r['frac_slower']:5.1f} {r['lat_max']:5.2f} "
-              f"{r['off_track']:4.2f}")
+              f"{r['off_track']:4.2f} {r['contacts']:3.0f} {r['penalty']:6.1f}")
     prog = float(np.mean([r["progress"] for r in valid]))
     slower = float(np.mean([r["frac_slower"] for r in valid]))
     off = float(np.mean([r["off_track"] for r in valid]))
+    con = float(np.sum([r["contacts"] for r in valid]))
+    pen = float(np.mean([r["penalty"] for r in valid]))
     print(f"{'合計(有効のみ)':20s} 抜き {n_pass}/{len(valid)}  平均前進 {prog:.1f}m  "
-          f"相手より遅い時間 {100*slower:.1f}%  走路外 {off:.2f}m")
+          f"相手より遅い時間 {100*slower:.1f}%  **接触計{con:.0f}回 罰秒平均{pen:.1f}**")
     return dict(n_pass=n_pass, n=len(valid), progress=prog,
-                frac_slower=slower, off_track=off)
+                frac_slower=slower, off_track=off, contacts=con, penalty=pen)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=2)
-    ap.add_argument("--half-width", type=float, default=3.0)
+    # 【既定を 0 = 地図実測へ・2026-08-13】3.0 のままだと MPPI には「全周6m幅」を
+    # 教えながら接触判定だけ実地図で行う **矛盾した世界** になり、接触が過剰に出る
+    # （10シナリオ中9件が揃って1回接触＝判別力ゼロ、という形で表面化した）。
+    ap.add_argument("--half-width", type=float, default=0.0,
+                    help="0 で占有格子から実測（既定）。>0 でその定数半幅（旧動作）")
     ap.add_argument("--t-max", type=float, default=25.0)
     ap.add_argument("--plant-a-max", type=float, default=0.55,
                     help="車側の加速上限[m/s^2]。AWSIM実測 0.36-0.58")
