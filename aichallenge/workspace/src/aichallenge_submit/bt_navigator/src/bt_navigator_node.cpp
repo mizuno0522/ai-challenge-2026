@@ -560,6 +560,25 @@ void BtNavigatorNode::init_behavior_tree()
     this->declare_parameter<double>("close_quarters_release_gap_m", 0.0);
   emergency_release_gap_m_ =
     this->declare_parameter<double>("emergency_release_gap_m", 0.0);
+  // 【床の解除を停止距離で決める・2026-08-15】
+  // 緊急制動(IsCollisionImminent)を停止距離ベースにしても効かなかった理由がここにある。
+  // 新判定は **接近が速いほど遠くで撃つ** が、床の梯子は固定の車間で決まるので
+  // **遠いほど床が高い**（gap>=6.0m→4.17 / 3.5-6.0→3.0 / <3.5→前車速度）。
+  // 実測（2つの独立したハーネス）:
+  //     発火時の車間が >=6.0m の帯: こちら 6/10 / 別セッション 14/18 (78%)
+  //     EmergencyStop 指令の **83%** が床に持ち上げられている（別セッション計測）
+  //   例: 🛑 gap=7.17m -> v_target=4.13 → 🚦最低速度15.0km/h適用 → 📤 v_traj=0.75→4.17
+  // ＝ **床を直さない限り、制動側を何にしても相殺される。**
+  // A/B の実測でも 14ペアで有意差ゼロ（crash罰秒 p=0.073、総罰秒と1周あたり秒は悪化側）。
+  //
+  // ここでは解除の車間を、緊急制動と**同じ式**で伸ばす。既定 0.0 で従来動作。
+  // 床は 0 ではなく **前車の速度** にするので、走り去る相手の後ろで自分だけ止まる形には
+  // ならない（gap<3.5m で既に同じ実装が入っており、その拡張にあたる）。
+  // ⚠️ 床を丸ごと外すのは過去に大退行している（床なしの race49 は v<0.5 が 69.4%）。
+  min_cruise_brake_release_decel_ =
+    this->declare_parameter<double>("min_cruise_brake_release_decel", 0.0);
+  min_cruise_brake_release_standoff_ =
+    this->declare_parameter<double>("min_cruise_brake_release_standoff", 2.0);
   // 【グリッドでは下限が接触を作る・2026-08-09 実測】詳細は apply_min_cruise_speed。
   min_cruise_start_window_m_ =
     this->declare_parameter<double>("min_cruise_start_window_m", 100.0);
@@ -2684,7 +2703,18 @@ void BtNavigatorNode::apply_min_cruise_speed(
     double blocking_gap = std::numeric_limits<double>::max();
     blackboard_->get("blocking_vehicle_gap", blocking_gap);
     if (close_quarters_release_gap_m_ > 0.0 && blocking_gap >= 0.0) {
-      if (blocking_gap < emergency_release_gap_m_) {
+      // 【解除の車間を停止距離で伸ばす・2026-08-15】既定 0.0 で従来どおり固定値のみ。
+      double release_gap = emergency_release_gap_m_;
+      if (min_cruise_brake_release_decel_ > 0.0) {
+        double cl = 0.0;
+        blackboard_->get("blocking_vehicle_closing_speed", cl);
+        if (cl > 0.0) {
+          const double need = cl * cl / (2.0 * min_cruise_brake_release_decel_)
+                              + min_cruise_brake_release_standoff_;
+          release_gap = std::max(release_gap, need);
+        }
+      }
+      if (blocking_gap < release_gap) {
         // 【床を「0」ではなく「前の車の速度」にする・2026-08-09 実測で訂正】
         // 単純に床を外すと、緊急停止の既知の欠陥がむき出しになる。EmergencyStop の
         // 目標速度は車間だけで決まっていて相手の速度を見ていない（だから
@@ -2709,7 +2739,7 @@ void BtNavigatorNode::apply_min_cruise_speed(
         RCLCPP_WARN_THROTTLE(this->get_logger(), brake_clock, 1000,
                              "🛑 前方 %.2fm（<%.2fm）なので床を前車の速度 %.2fm/s まで下げる"
                              "（相手が止まっていれば 0＝緊急停止がそのまま通る）",
-                             blocking_gap, emergency_release_gap_m_, rival_v);
+                             blocking_gap, release_gap, rival_v);
       } else if (blocking_gap < close_quarters_release_gap_m_) {
         capped_floor = std::min(capped_floor, close_quarters_min_mps_);
       }

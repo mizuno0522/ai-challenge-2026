@@ -187,6 +187,10 @@ private:
   // 詳細は apply_min_cruise_speed() のコメント。0 で従来動作（枝任せ）。
   double close_quarters_release_gap_m_ = 0.0;   // これ以内なら床を close_quarters まで下げる
   double emergency_release_gap_m_ = 0.0;        // これ以内なら床を課さない（緊急停止を通す）
+  // 【床の解除を停止距離で決める・2026-08-15】既定 0.0 で従来動作（固定の車間だけ）。
+  // >0 なら「gap < closing^2/(2*これ) + standoff」も解除条件に足す（OR）。
+  double min_cruise_brake_release_decel_ = 0.0;
+  double min_cruise_brake_release_standoff_ = 2.0;
   // スタート直後だけ最低速度を別値にする窓[m]と、その窓での下限[m/s]。
   // 詳細は apply_min_cruise_speed の「グリッドでは下限が接触を作る」コメント。
   double min_cruise_start_window_m_ = 0.0;
