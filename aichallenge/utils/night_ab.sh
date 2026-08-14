@@ -193,8 +193,18 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
         exit 1
     fi
 
+    # 【シミュレータの死を検出する・2026-08-15 に追加】
+    # 実測: simulator コンテナが起動24秒で exit 255（ログ無し）。autoware は生きたまま
+    # なので、車が1周も走れないまま **800秒の打ち切りまで回り、ゴミの走行が記録される**。
+    # 利用者が画面を見て気付いた。妥当性ゲート（制御周期）では捕まらない。
+    local sim_dead=""
     while true; do
         grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
+        if ! docker ps --format '{{.Names}}' | grep -q 'simulator'; then
+            sim_dead=1
+            echo "  ❌ シミュレータが落ちた。この走行を打ち切る"
+            break
+        fi
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
         sleep 15
     done
@@ -221,6 +231,10 @@ except Exception: print("- -")
 PY
     )
     local valid=YES
+    [ -n "$sim_dead" ] && {
+        valid=NO
+        note="simulator_died"
+    }
     awk "BEGIN{exit !($hz_med < $HZ_MIN)}" && {
         valid=NO
         note="hz_med=${hz_med}"
