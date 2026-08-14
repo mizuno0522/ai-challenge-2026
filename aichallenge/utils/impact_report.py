@@ -141,3 +141,87 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ============================================================================
+# 追突の「間に合っていたか」を測る（2026-08-14 夜、ピアの依頼）
+#
+# ピアがクラウド6戦(race143-148)で作った損失ランキング:
+#     追突(こちら) 22件 2648m = **全損失の48%**、1件あたり中央120m
+#     壁(単独)     59件 1655m = 30%、1件28m   ← 件数は3倍だが軽い
+# その追突の律速（n=16）:
+#     制動開始時の縦gap 中央 **4.43m** / 必要な停止距離 中央 **6.95m**
+#     不足 中央 **2.57m**（16件中15件で不足）/ 接近速度 中央 4.97m/s
+#     必要TTC 約1.39秒に対し実際の発火は約0.89秒＝**固定しきい値が必要の6割**
+#
+# ここでは同じ量を d3 ハーネスの走行から測り、**ハーネスに代表性があるか**を見る。
+# 一致すれば「追突の修正をローカルで検証できる」ことになる。
+# ============================================================================
+
+A_MIN = 2.5            # [m/s^2] 車両設定の減速上限（config の a_min）
+STANDOFF = 2.0         # [m] 停止しきったときに残したい車間（ピアの式に合わせる）
+BRAKE_ONSET_ACC = -1.0  # [m/s^2] これより強い減速が続き始めた点を制動開始とみなす
+AHEAD_LAT = 2.5        # [m] 横がこれを超えたら別レーン扱いで対象外
+
+
+def braking_analysis(bag):
+    """追突ごとに『制動開始時の車間』と『必要な停止距離との差』を出す。"""
+    from encounter_report import load_bag
+    import numpy as np
+    acc = load_accel(bag)
+    ev = impacts(bag)
+    if not acc or not ev:
+        return []
+    ego, others = load_bag(bag)
+    T = np.array([e[0] for e in ego])
+    AT = np.array([a[0] for a in acc])
+    AX = np.array([a[1] for a in acc])
+    out = []
+    for e in ev:
+        if e["kind"] != "追突":
+            continue
+        ti = e["t"]
+        # 接触の直前で「減速が始まった点」を遡って探す（最大4秒）
+        m = (AT > ti - 4.0) & (AT < ti)
+        if not m.any():
+            continue
+        tt, aa = AT[m], AX[m]
+        onset = None
+        for i in range(len(tt) - 1, -1, -1):
+            if aa[i] > BRAKE_ONSET_ACC:      # 減速していない点まで戻ったら、その次が開始
+                onset = tt[i + 1] if i + 1 < len(tt) else None
+                break
+        if onset is None:
+            onset = tt[0]
+        # 制動開始時の自車速・相手との縦gap・接近速度
+        j = int(np.clip(np.searchsorted(T, onset), 1, len(ego) - 2))
+        x, y, v = ego[j][1], ego[j][2], abs(ego[j][3])
+        k = min(j + 3, len(ego) - 1)
+        i0 = max(j - 3, 0)
+        psi = math.atan2(ego[k][2] - ego[i0][2], ego[k][1] - ego[i0][1])
+        best = None
+        for pts in others.values():
+            if not pts:
+                continue
+            R = np.array([q[0] for q in pts])
+            ii = int(np.clip(np.searchsorted(R, onset), 1, len(pts) - 1))
+            dx, dy = pts[ii][1] - x, pts[ii][2] - y
+            lon = math.cos(psi) * dx + math.sin(psi) * dy
+            lat = -math.sin(psi) * dx + math.cos(psi) * dy
+            if lon <= 0 or abs(lat) > AHEAD_LAT:
+                continue
+            # 相手の速度は位置の差分から
+            i1 = max(ii - 1, 0)
+            dt = pts[ii][0] - pts[i1][0]
+            rv = (math.hypot(pts[ii][1] - pts[i1][1], pts[ii][2] - pts[i1][2]) / dt
+                  if dt > 1e-3 else 0.0)
+            if best is None or lon < best[0]:
+                best = (lon, rv)
+        if best is None:
+            continue
+        gap, rival_v = best
+        closing = max(0.0, v - rival_v)
+        need = closing * closing / (2.0 * A_MIN) + STANDOFF
+        out.append(dict(t_onset=onset, lead=ti - onset, gap=gap, v=v,
+                        closing=closing, need=need, short=need - gap))
+    return out
