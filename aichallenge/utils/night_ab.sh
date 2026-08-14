@@ -201,8 +201,20 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
     while true; do
         grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
         if ! docker ps --format '{{.Names}}' | grep -q 'simulator'; then
+            # ⚠️【exit 0 でも無効にする・2026-08-15 に再修正】
+            #    一度「exit 0 なら AWSIM の自前 timeout による正常終了」として
+            #    無効にしない実装にしたが、**誤りだった**。実際には利用者が AWSIM の
+            #    ウィンドウで Escape を押すと Unity が終了し、**exit 0 でログも残さず**
+            #    走行が4周で切れた（20260815-063352）。mono クラッシュ(exit 139)は
+            #    スタックを残すので区別できるが、どちらにせよ**走行は完走していない**。
+            #    走行中にコンテナが消えたら、理由を問わず無効にする。
+            #    終了コードは原因の切り分け用に記録するだけにする。
+            local ec
+            ec=$(docker inspect aichallenge-racingkart-simulator-1 \
+                --format '{{.State.ExitCode}}' 2>/dev/null || echo "?")
             sim_dead=1
-            echo "  ❌ シミュレータが落ちた。この走行を打ち切る"
+            echo "  ❌ 走行中にシミュレータが消えた（exit ${ec}）。この走行を無効にする"
+            echo "     0=外部からの終了（Escapeキー等） / 139=SIGSEGV / その他=異常"
             break
         fi
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
@@ -233,7 +245,7 @@ PY
     local valid=YES
     [ -n "$sim_dead" ] && {
         valid=NO
-        note="simulator_died"
+        note="sim_gone"
     }
     awk "BEGIN{exit !($hz_med < $HZ_MIN)}" && {
         valid=NO
