@@ -32,7 +32,7 @@ ARM_A=${ARM_A:-"USE_MPPI=false"}
 #    なりかけた。起動直後の表示で気付けた。
 ARM_B=${ARM_B-"USE_MPPI=true"}
 PAIRS=${PAIRS:-20}
-GHOST=${GHOST:-}
+GHOST=${GHOST-}
 RIVAL_VMAX=${RIVAL_VMAX:-14}
 DEADLINE=${DEADLINE:-800}
 SETTLE=${SETTLE:-20}
@@ -48,7 +48,7 @@ RESTORE=${RESTORE-}
 # ⚠️ ファイル差し替えで切る A/B では、切替が無言で効かないことがある
 #    （2026-08-14 に踏んだ: ARM_PRE のスペース分割で cp の引数が消えていた）。
 #    アームごとに実値を読めば、その走行を無効として記録できる。
-EXPECT=${EXPECT:-}
+EXPECT=${EXPECT-}
 EXPECT_A=${EXPECT_A-}
 EXPECT_B=${EXPECT_B-}
 # 妥当性ゲート（memory: control_rate_gate_is_blind_with_selector）
@@ -59,16 +59,16 @@ EXPECT_B=${EXPECT_B-}
 # ⚠️ 汚染された走行（別セッションの docker build と並走）は中央30.16・9窓中4窓が
 #    30未満だった。中央で切れば拾える。
 HZ_MIN=${HZ_MIN:-32}
-HZ_BAD_FRAC=${HZ_BAD_FRAC:-0.30}   # 30Hz未満の窓がこの割合を超えたら無効
+HZ_BAD_FRAC=${HZ_BAD_FRAC:-0.30} # 30Hz未満の窓がこの割合を超えたら無効
 # 連続でこれだけ無効が続いたら中止（機械時間を捨てない）
 ABORT_AFTER=${ABORT_AFTER:-3}
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 MAN=${MAN:-"output/night_${STAMP}.manifest"}
-: > "$MAN"
+: >"$MAN"
 echo "manifest: $MAN"
 echo "  A=[$ARM_A]  B=[$ARM_B]  pairs=$PAIRS  ghost=[${GHOST:-なし}]"
-echo -e "# arm\trun\thz_med\thz_bad\tlaps\tpen_sec\tpen_n\tvalid\tnote" >> "$MAN"
+echo -e "# arm\trun\thz_med\thz_bad\tlaps\tpen_sec\tpen_n\tvalid\tnote" >>"$MAN"
 
 bad_streak=0
 
@@ -77,111 +77,138 @@ bad_streak=0
 cleanup() { [ -n "$RESTORE" ] && eval "$RESTORE" && echo "  [復元] ツリーを戻した"; }
 trap cleanup EXIT INT TERM
 
-apply_arm() {   # $1 = A|B
-  # ⚠️ スペースで分割してはいけない。コマンド自体にスペースが入るので壊れる
-  #    （2026-08-14 に踏んだ: cp の引数が消えて切替が無言で効かなかった）。
-  #    そのため専用の変数 ARM_PRE_A / ARM_PRE_B を使う。
-  # ⚠️ 引数なしの `return` は直前のコマンドの状態を返す。ARM_PRE が空だと
-  #    `[ -n "" ]` の失敗が伝播して「前処理に失敗」で即中止していた
-  #    （2026-08-14 に踏んだ。前処理フックを足したとき空の経路を通していない）。
-  local pre=
-  [ "$1" = "A" ] && pre=${ARM_PRE_A-}
-  [ "$1" = "B" ] && pre=${ARM_PRE_B-}
-  [ -z "$pre" ] && return 0
-  eval "$pre"
+apply_arm() { # $1 = A|B
+    # ⚠️ スペースで分割してはいけない。コマンド自体にスペースが入るので壊れる
+    #    （2026-08-14 に踏んだ: cp の引数が消えて切替が無言で効かなかった）。
+    #    そのため専用の変数 ARM_PRE_A / ARM_PRE_B を使う。
+    # ⚠️ 引数なしの `return` は直前のコマンドの状態を返す。ARM_PRE が空だと
+    #    `[ -n "" ]` の失敗が伝播して「前処理に失敗」で即中止していた
+    #    （2026-08-14 に踏んだ。前処理フックを足したとき空の経路を通していない）。
+    local pre=
+    [ "$1" = "A" ] && pre=${ARM_PRE_A-}
+    [ "$1" = "B" ] && pre=${ARM_PRE_B-}
+    [ -z "$pre" ] && return 0
+    eval "$pre"
 }
 
-check_expect() {   # 起動直後に実値を読む。今日4回踏んだ「設定したつもりで効いていない」対策
-  local EXPECT=$EXPECT   # ローカルに退避してアーム固有の指定を足す
-  [ "${1-}" = "A" ] && [ -n "$EXPECT_A" ] && EXPECT="$EXPECT $EXPECT_A"
-  [ "${1-}" = "B" ] && [ -n "$EXPECT_B" ] && EXPECT="$EXPECT $EXPECT_B"
-  [ -z "${EXPECT// /}" ] && return 0
-  local C
-  C=$(docker ps --format '{{.Names}}' | grep -E '^1-autoware' | head -1)
-  [ -z "$C" ] && { echo "  ⚠️ コンテナが見つからない"; return 1; }
-  # 形式: "node:param=value" を空白区切りで複数指定できる
-  #   例) EXPECT="/mppi_controller:use_emergency_engage=False"
-  local spec node key want got
-  for spec in $EXPECT; do
-    node=${spec%%:*}; key=${spec#*:}; want=${key#*=}; key=${key%%=*}
-    got=$(timeout 60 docker exec "$C" bash -lc \
-      "source /opt/ros/humble/setup.bash 2>/dev/null; ros2 param get $node $key 2>&1 | tail -1")
-    case "$got" in *"$want"*) echo "  [確認] $node $key = $want" ;;
-      *) echo "  ❌ $node $key: 期待[$want] 実際[$got]"; return 1 ;; esac
-  done
-  return 0
+check_expect() {         # 起動直後に実値を読む。今日4回踏んだ「設定したつもりで効いていない」対策
+    local EXPECT=$EXPECT # ローカルに退避してアーム固有の指定を足す
+    [ "${1-}" = "A" ] && [ -n "$EXPECT_A" ] && EXPECT="$EXPECT $EXPECT_A"
+    [ "${1-}" = "B" ] && [ -n "$EXPECT_B" ] && EXPECT="$EXPECT $EXPECT_B"
+    [ -z "${EXPECT// /}" ] && return 0
+    local C
+    C=$(docker ps --format '{{.Names}}' | grep -E '^1-autoware' | head -1)
+    [ -z "$C" ] && {
+        echo "  ⚠️ コンテナが見つからない"
+        return 1
+    }
+    # 形式: "node:param=value" を空白区切りで複数指定できる
+    #   例) EXPECT="/mppi_controller:use_emergency_engage=False"
+    local spec node key want got
+    for spec in $EXPECT; do
+        node=${spec%%:*}
+        key=${spec#*:}
+        want=${key#*=}
+        key=${key%%=*}
+        got=$(timeout 60 docker exec "$C" bash -lc \
+            "source /opt/ros/humble/setup.bash 2>/dev/null; ros2 param get $node $key 2>&1 | tail -1")
+        case "$got" in *"$want"*) echo "  [確認] $node $key = $want" ;;
+        *)
+            echo "  ❌ $node $key: 期待[$want] 実際[$got]"
+            return 1
+            ;;
+        esac
+    done
+    return 0
 }
 
-run_one() {   # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アーム名
-  local envs=$1 arm=$2 note=""
-  make down >/dev/null 2>&1; sleep 3
-  apply_arm "$arm" || { echo "  ❌ アーム $arm の前処理に失敗"; exit 1; }
-  # shellcheck disable=SC2086
-  env $envs HYBRID_PP=false USE_STUCK_RECOVERY=false \
-    make overtake-ab RIVAL_SIMPLE=true RIVAL_GHOST="$GHOST" "RIVAL_VMAX=${RIVAL_VMAX}" \
-    >/dev/null 2>&1
+run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アーム名
+    local envs=$1 arm=$2 note=""
+    make down >/dev/null 2>&1
+    sleep 3
+    apply_arm "$arm" || {
+        echo "  ❌ アーム $arm の前処理に失敗"
+        exit 1
+    }
+    # shellcheck disable=SC2086
+    env $envs HYBRID_PP=false USE_STUCK_RECOVERY=false \
+        make overtake-ab RIVAL_SIMPLE=true RIVAL_GHOST="$GHOST" "RIVAL_VMAX=${RIVAL_VMAX}" \
+        >/dev/null 2>&1
 
-  local RUN LOG start
-  RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
-  LOG="output/${RUN}/d1/autoware.log"
-  start=$(date +%s)
+    local RUN LOG start
+    RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
+    LOG="output/${RUN}/d1/autoware.log"
+    start=$(date +%s)
 
-  # 相手が動くかを先に見る（ゴーストCSVの置き場所を間違えて d2 が不動だった事故）
-  sleep 60
-  if [ -n "$GHOST" ]; then
-    if grep -q "File does not exist" "output/${RUN}/d2/autoware.log" 2>/dev/null; then
-      echo -e "${arm}\t${RUN}\t-\t-\t0\t-\t-\tNO\tghost_missing" >> "$MAN"
-      echo "  ❌ d2 がゴーストを読めていない。中止"; make down >/dev/null 2>&1; exit 1
+    # 相手が動くかを先に見る（ゴーストCSVの置き場所を間違えて d2 が不動だった事故）
+    sleep 60
+    if [ -n "$GHOST" ]; then
+        if grep -q "File does not exist" "output/${RUN}/d2/autoware.log" 2>/dev/null; then
+            echo -e "${arm}\t${RUN}\t-\t-\t0\t-\t-\tNO\tghost_missing" >>"$MAN"
+            echo "  ❌ d2 がゴーストを読めていない。中止"
+            make down >/dev/null 2>&1
+            exit 1
+        fi
     fi
-  fi
-  if ! check_expect "$arm"; then
-    echo -e "${arm}\t${RUN}\t-\t-\t0\t-\t-\tNO\texpect_mismatch" >> "$MAN"
-    make down >/dev/null 2>&1; exit 1
-  fi
+    if ! check_expect "$arm"; then
+        echo -e "${arm}\t${RUN}\t-\t-\t0\t-\t-\tNO\texpect_mismatch" >>"$MAN"
+        make down >/dev/null 2>&1
+        exit 1
+    fi
 
-  while true; do
-    grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
-    [ $(( $(date +%s) - start )) -gt "$DEADLINE" ] && break
-    sleep 15
-  done
-  sleep "$SETTLE"; make down >/dev/null 2>&1
+    while true; do
+        grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
+        [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
+        sleep 15
+    done
+    sleep "$SETTLE"
+    make down >/dev/null 2>&1
 
-  # 制御周期は**全窓の中央**と**30Hz未満の窓数**で見る（tail -1 は誤る。今日実証）
-  local hz_med hz_bad laps pen
-  local hz_n
-  read -r hz_med hz_bad hz_n < <(python3 - "$LOG" <<'PY'
+    # 制御周期は**全窓の中央**と**30Hz未満の窓数**で見る（tail -1 は誤る。今日実証）
+    local hz_med hz_bad laps pen
+    local hz_n
+    read -r hz_med hz_bad hz_n < <(
+        python3 - "$LOG" <<'PY'
 import re,sys,statistics
 v=[float(x) for x in re.findall(r'Ave: ([0-9.]+) Hz', open(sys.argv[1],errors='ignore').read())]
 print(f"{statistics.median(v):.1f} {sum(1 for x in v if x<30)} {len(v)}" if v else "0 99 0")
 PY
-)
-  laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null | head -1)
-  pen=$(python3 - "output/${RUN}/d1-result-details.json" <<'PY'
+    )
+    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null | head -1)
+    pen=$(
+        python3 - "output/${RUN}/d1-result-details.json" <<'PY'
 import json,sys
 try:
     d=json.load(open(sys.argv[1])); print(f"{d['penalty_total_seconds']:.1f} {d['penalty_count']}")
 except Exception: print("- -")
 PY
-)
-  local valid=YES
-  awk "BEGIN{exit !($hz_med < $HZ_MIN)}" && { valid=NO; note="hz_med=${hz_med}"; }
-  awk "BEGIN{exit !($hz_n > 0 && $hz_bad > $hz_n * $HZ_BAD_FRAC)}" \
-    && { valid=NO; note="${note}+hz_bad=${hz_bad}/${hz_n}"; }
+    )
+    local valid=YES
+    awk "BEGIN{exit !($hz_med < $HZ_MIN)}" && {
+        valid=NO
+        note="hz_med=${hz_med}"
+    }
+    awk "BEGIN{exit !($hz_n > 0 && $hz_bad > $hz_n * $HZ_BAD_FRAC)}" &&
+        {
+            valid=NO
+            note="${note}+hz_bad=${hz_bad}/${hz_n}"
+        }
 
-  echo -e "${arm}\t${RUN}\t${hz_med}\t${hz_bad}\t${laps}\t${pen}\t${valid}\t${note}" >> "$MAN"
-  echo "  [$arm] $RUN  ${hz_med}Hz(悪$hz_bad)  ${laps}周  罰=${pen}  valid=$valid"
+    echo -e "${arm}\t${RUN}\t${hz_med}\t${hz_bad}\t${laps}\t${pen}\t${valid}\t${note}" >>"$MAN"
+    echo "  [$arm] $RUN  ${hz_med}Hz(悪$hz_bad)  ${laps}周  罰=${pen}  valid=$valid"
 
-  if [ "$valid" = "NO" ]; then bad_streak=$((bad_streak+1)); else bad_streak=0; fi
-  if [ "$bad_streak" -ge "$ABORT_AFTER" ]; then
-    echo "  ❌ 無効が ${ABORT_AFTER} 本続いた。中止（機械時間を捨てない）"
-    make down >/dev/null 2>&1; exit 1
-  fi
+    if [ "$valid" = "NO" ]; then bad_streak=$((bad_streak + 1)); else bad_streak=0; fi
+    if [ "$bad_streak" -ge "$ABORT_AFTER" ]; then
+        echo "  ❌ 無効が ${ABORT_AFTER} 本続いた。中止（機械時間を捨てない）"
+        make down >/dev/null 2>&1
+        exit 1
+    fi
 }
 
 for i in $(seq 1 "$PAIRS"); do
-  echo "=== $i/$PAIRS  $(date +%H:%M)"
-  run_one "$ARM_A" A
-  [ -n "$ARM_B" ] && run_one "$ARM_B" B
+    echo "=== $i/$PAIRS  $(date +%H:%M)"
+    run_one "$ARM_A" A
+    [ -n "$ARM_B" ] && run_one "$ARM_B" B
 done
 echo "done: $MAN"
 python3 "$(dirname "$0")/night_report.py" "$MAN" || true

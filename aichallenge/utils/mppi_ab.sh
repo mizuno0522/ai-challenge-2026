@@ -22,50 +22,50 @@ cd "$(dirname "$0")/../.." || exit 1
 
 REPEATS=${REPEATS:-3}
 RIVAL_VMAX=${RIVAL_VMAX:-14}
-DEADLINE=${DEADLINE:-800}      # [s] Lap6 を待つ上限
-SETTLE=${SETTLE:-20}           # [s] 走行後に bag を閉じるまでの待ち
+DEADLINE=${DEADLINE:-800} # [s] Lap6 を待つ上限
+SETTLE=${SETTLE:-20}      # [s] 走行後に bag を閉じるまでの待ち
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 MANIFEST=${MANIFEST:-"output/mppi_ab_${STAMP}.manifest"}
-: > "$MANIFEST"
+: >"$MANIFEST"
 echo "manifest: $MANIFEST  (REPEATS=$REPEATS RIVAL_VMAX=$RIVAL_VMAX)"
 
-run_one() {   # $1 = false|true (USE_MPPI)
-  local mppi=$1
-  make down >/dev/null 2>&1
-  sleep 3
-  USE_MPPI="$mppi" HYBRID_PP=false USE_STUCK_RECOVERY=false \
-    make overtake-ab RIVAL_SIMPLE=true "RIVAL_VMAX=${RIVAL_VMAX}" >/dev/null 2>&1
+run_one() { # $1 = false|true (USE_MPPI)
+    local mppi=$1
+    make down >/dev/null 2>&1
+    sleep 3
+    USE_MPPI="$mppi" HYBRID_PP=false USE_STUCK_RECOVERY=false \
+        make overtake-ab RIVAL_SIMPLE=true "RIVAL_VMAX=${RIVAL_VMAX}" >/dev/null 2>&1
 
-  local RUN LOG start
-  RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
-  LOG="output/${RUN}/d1/autoware.log"
-  start=$(date +%s)
-  while true; do
-    if [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null; then break; fi
-    [ $(( $(date +%s) - start )) -gt $DEADLINE ] && break
-    sleep 15
-  done
-  sleep "$SETTLE"
-  make down >/dev/null 2>&1
+    local RUN LOG start
+    RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
+    LOG="output/${RUN}/d1/autoware.log"
+    start=$(date +%s)
+    while true; do
+        if [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null; then break; fi
+        [ $(($(date +%s) - start)) -gt $DEADLINE ] && break
+        sleep 15
+    done
+    sleep "$SETTLE"
+    make down >/dev/null 2>&1
 
-  # 妥当性ゲート: セレクタ構成では race_report の周期は当てにならないので
-  # mpc_controller 自身の `Ave: NN.NN Hz` を見る（memory: control_rate_gate_is_blind_with_selector）。
-  local hz laps
-  hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' \
-       | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
-  laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null || echo 0)
-  echo "${mppi}	${RUN}	hz=${hz:-?}	laps=${laps}	$(( $(date +%s) - start ))s" >> "$MANIFEST"
-  echo "  -> USE_MPPI=${mppi}  ${RUN}  MPC中央 ${hz:-?}Hz  ${laps}周"
-  if [ -n "${hz:-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
-    echo "     ⚠️ 30Hz未満。この走行は A/B に使えない（memory: control_rate_is_the_hidden_variable）"
-  fi
+    # 妥当性ゲート: セレクタ構成では race_report の周期は当てにならないので
+    # mpc_controller 自身の `Ave: NN.NN Hz` を見る（memory: control_rate_gate_is_blind_with_selector）。
+    local hz laps
+    hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' |
+        sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
+    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null || echo 0)
+    echo "${mppi}	${RUN}	hz=${hz:-?}	laps=${laps}	$(($(date +%s) - start))s" >>"$MANIFEST"
+    echo "  -> USE_MPPI=${mppi}  ${RUN}  MPC中央 ${hz:-?}Hz  ${laps}周"
+    if [ -n "${hz-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
+        echo "     ⚠️ 30Hz未満。この走行は A/B に使えない（memory: control_rate_is_the_hidden_variable）"
+    fi
 }
 
 for i in $(seq 1 "$REPEATS"); do
-  echo "=== ペア $i/$REPEATS"
-  run_one false
-  run_one true
+    echo "=== ペア $i/$REPEATS"
+    run_one false
+    run_one true
 done
 
 echo

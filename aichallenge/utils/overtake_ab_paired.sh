@@ -19,43 +19,46 @@ SPEEDS=("${@:-16}")
 REPEATS=${REPEATS:-3}
 DEADLINE=780
 
-run_one() {   # $1=speed  $2=on|off
-  local v=$1 mode=$2
-  make down >/dev/null 2>&1
-  make overtake-ab "RIVAL_VMAX=${v}.0" >/dev/null 2>&1
-  local RUN
-  RUN=$(ls -1t output | head -1)
-  local LOG="output/${RUN}/d1/autoware.log"
-  # d1 の bt_navigator へ実行時パラメータを流し込む（d1 は ROS_DOMAIN_ID=1）
-  local want="false"
-  [ "$mode" = "on" ] && want="true"
-  CMD="until env ROS_DOMAIN_ID=1 ros2 param set /planning/scenario_planning/bt_navigator_node use_planned_pass ${want}; do sleep 3; done" \
-    timeout 120 docker compose run --rm --no-deps autoware-command >/dev/null 2>&1
+run_one() { # $1=speed  $2=on|off
+    local v=$1 mode=$2
+    make down >/dev/null 2>&1
+    make overtake-ab "RIVAL_VMAX=${v}.0" >/dev/null 2>&1
+    local RUN
+    RUN=$(ls -1t output | head -1)
+    local LOG="output/${RUN}/d1/autoware.log"
+    # d1 の bt_navigator へ実行時パラメータを流し込む（d1 は ROS_DOMAIN_ID=1）
+    local want="false"
+    [ "$mode" = "on" ] && want="true"
+    CMD="until env ROS_DOMAIN_ID=1 ros2 param set /planning/scenario_planning/bt_navigator_node use_planned_pass ${want}; do sleep 3; done" \
+        timeout 120 docker compose run --rm --no-deps autoware-command >/dev/null 2>&1
 
-  local start; start=$(date +%s)
-  while true; do
-    [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
-    [ $(( $(date +%s) - start )) -gt $DEADLINE ] && break
-    sleep 15
-  done
-  sleep 20
-  make down >/dev/null 2>&1
-  local out; out=$(python3 aichallenge/utils/overtake_ab_report.py "output/${RUN}" 2>&1)
-  local applied; applied=$(grep -c 'use_planned_pass -> ' "$LOG" 2>/dev/null || echo 0)
-  echo "$out"
-  echo "   (use_planned_pass=${want}, 適用ログ ${applied} 回)"
-  printf '%3s km/h  %-4s  %-52s %s\n' "$v" "$mode" \
-    "$(echo "$out" | grep -oE '==> .*' | cut -c5-)" "$RUN" >> "$SUMMARY_FILE"
+    local start
+    start=$(date +%s)
+    while true; do
+        [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
+        [ $(($(date +%s) - start)) -gt $DEADLINE ] && break
+        sleep 15
+    done
+    sleep 20
+    make down >/dev/null 2>&1
+    local out
+    out=$(python3 aichallenge/utils/overtake_ab_report.py "output/${RUN}" 2>&1)
+    local applied
+    applied=$(grep -c 'use_planned_pass -> ' "$LOG" 2>/dev/null || echo 0)
+    echo "$out"
+    echo "   (use_planned_pass=${want}, 適用ログ ${applied} 回)"
+    printf '%3s km/h  %-4s  %-52s %s\n' "$v" "$mode" \
+        "$(echo "$out" | grep -oE '==> .*' | cut -c5-)" "$RUN" >>"$SUMMARY_FILE"
 }
 
 SUMMARY_FILE=$(mktemp)
 for v in "${SPEEDS[@]}"; do
-  for i in $(seq 1 "$REPEATS"); do
-    echo "######## ${v} km/h  対 ${i}/${REPEATS} : off ########"
-    run_one "$v" off
-    echo "######## ${v} km/h  対 ${i}/${REPEATS} : on  ########"
-    run_one "$v" on
-  done
+    for i in $(seq 1 "$REPEATS"); do
+        echo "######## ${v} km/h  対 ${i}/${REPEATS} : off ########"
+        run_one "$v" off
+        echo "######## ${v} km/h  対 ${i}/${REPEATS} : on  ########"
+        run_one "$v" on
+    done
 done
 
 echo "================ まとめ ================"

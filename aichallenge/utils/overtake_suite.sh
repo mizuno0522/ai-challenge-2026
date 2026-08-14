@@ -17,7 +17,7 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
-SPEEDS=("${@:-}")
+SPEEDS=("${@-}")
 if [ -z "${SPEEDS[0]}" ]; then SPEEDS=(22 16 12 8); fi
 
 # 1本あたりの上限[s]。6周 + 余裕。詰まると600sのタイムアウトまで走るのでそれ+α。
@@ -25,27 +25,30 @@ DEADLINE=780
 SUMMARY=()
 
 for v in "${SPEEDS[@]}"; do
-  echo "############ RIVAL_VMAX=${v} km/h ############"
-  make down >/dev/null 2>&1
-  make overtake-ab "RIVAL_VMAX=${v}.0" >/dev/null 2>&1
-  RUN=$(ls -1t output | head -1)
-  LOG="output/${RUN}/d1/autoware.log"
-  echo "log: ${LOG}"
+    echo "############ RIVAL_VMAX=${v} km/h ############"
+    make down >/dev/null 2>&1
+    make overtake-ab "RIVAL_VMAX=${v}.0" >/dev/null 2>&1
+    RUN=$(ls -1t output | head -1)
+    LOG="output/${RUN}/d1/autoware.log"
+    echo "log: ${LOG}"
 
-  start=$(date +%s)
-  while true; do
-    [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
-    [ $(( $(date +%s) - start )) -gt $DEADLINE ] && { echo "(deadline)"; break; }
-    sleep 15
-  done
-  sleep 20                      # rosbag を閉じ切らせる
-  make down >/dev/null 2>&1
+    start=$(date +%s)
+    while true; do
+        [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
+        [ $(($(date +%s) - start)) -gt $DEADLINE ] && {
+            echo "(deadline)"
+            break
+        }
+        sleep 15
+    done
+    sleep 20 # rosbag を閉じ切らせる
+    make down >/dev/null 2>&1
 
-  out=$(python3 aichallenge/utils/overtake_ab_report.py "output/${RUN}" 2>&1)
-  echo "$out"
-  SUMMARY+=("$(printf '%3s km/h  %-60s %s' "$v" \
-      "$(echo "$out" | grep -oE '==> .*' | cut -c5-)" "$RUN")")
-  echo
+    out=$(python3 aichallenge/utils/overtake_ab_report.py "output/${RUN}" 2>&1)
+    echo "$out"
+    SUMMARY+=("$(printf '%3s km/h  %-60s %s' "$v" \
+        "$(echo "$out" | grep -oE '==> .*' | cut -c5-)" "$RUN")")
+    echo
 done
 
 echo "================ まとめ ================"

@@ -55,4 +55,4 @@ if [ "$LEFT" -ne 0 ]; then
     echo "[ERROR] 生成物が $LEFT 件 残っている" >&2
     exit 1
 fi
-echo "[OK] 生成物の混入なし / 収録 $(tar tzf "$OUT" | grep -c . ) エントリ"
+echo "[OK] 生成物の混入なし / 収録 $(tar tzf "$OUT" | grep -c .) エントリ"

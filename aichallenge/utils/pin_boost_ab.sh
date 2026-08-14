@@ -23,59 +23,69 @@ DEADLINE=${DEADLINE:-800}
 SETTLE=${SETTLE:-20}
 STAMP=$(date +%Y%m%d-%H%M%S)
 MANIFEST=${MANIFEST:-"output/pin_boost_ab_${STAMP}.manifest"}
-: > "$MANIFEST"
+: >"$MANIFEST"
 echo "manifest: $MANIFEST  (REPEATS=$REPEATS RIVAL_VMAX=$RIVAL_VMAX)"
 
-set_params() {   # $1 = base|fix
-  local want_pin want_gap
-  if [ "$1" = "base" ]; then want_pin=false; want_gap=0.0; else want_pin=true; want_gap=3.0; fi
-  CMD="until env ROS_DOMAIN_ID=1 ros2 param set /planning/scenario_planning/bt_navigator_node pin_require_ahead ${want_pin}; do sleep 3; done;
+set_params() { # $1 = base|fix
+    local want_pin want_gap
+    if [ "$1" = "base" ]; then
+        want_pin=false
+        want_gap=0.0
+    else
+        want_pin=true
+        want_gap=3.0
+    fi
+    CMD="until env ROS_DOMAIN_ID=1 ros2 param set /planning/scenario_planning/bt_navigator_node pin_require_ahead ${want_pin}; do sleep 3; done;
        until env ROS_DOMAIN_ID=1 ros2 param set /planning/scenario_planning/bt_navigator_node start_boost_min_gap_m ${want_gap}; do sleep 3; done" \
-    timeout 180 docker compose run --rm --no-deps autoware-command >/dev/null 2>&1
+        timeout 180 docker compose run --rm --no-deps autoware-command >/dev/null 2>&1
 }
 
-run_one() {   # $1 = base|fix
-  local arm=$1
-  make down >/dev/null 2>&1
-  sleep 3
-  HYBRID_PP=false USE_STUCK_RECOVERY=false USE_MPPI=false \
-    make overtake-ab RIVAL_SIMPLE=true "RIVAL_VMAX=${RIVAL_VMAX}" >/dev/null 2>&1
-  local RUN LOG start
-  RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
-  LOG="output/${RUN}/d1/autoware.log"
-  set_params "$arm"
-  start=$(date +%s)
-  while true; do
-    if [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null; then break; fi
-    [ $(( $(date +%s) - start )) -gt $DEADLINE ] && break
-    sleep 15
-  done
-  sleep "$SETTLE"
-  make down >/dev/null 2>&1
+run_one() { # $1 = base|fix
+    local arm=$1
+    make down >/dev/null 2>&1
+    sleep 3
+    HYBRID_PP=false USE_STUCK_RECOVERY=false USE_MPPI=false \
+        make overtake-ab RIVAL_SIMPLE=true "RIVAL_VMAX=${RIVAL_VMAX}" >/dev/null 2>&1
+    local RUN LOG start
+    RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
+    LOG="output/${RUN}/d1/autoware.log"
+    set_params "$arm"
+    start=$(date +%s)
+    while true; do
+        if [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null; then break; fi
+        [ $(($(date +%s) - start)) -gt $DEADLINE ] && break
+        sleep 15
+    done
+    sleep "$SETTLE"
+    make down >/dev/null 2>&1
 
-  local hz laps applied boost pin
-  hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' \
-       | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
-  laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null || true); laps=${laps:-0}
-  # ⚠️ grep -c は 0件のとき終了1 を返す。`|| echo 0` を足すと "0\n0" になり
-  #    manifest に空行が混ざる（2026-08-12 に踏んだ）。`|| true` で数だけ取る。
-  applied=$(grep -c 'param pin_require_ahead ->' "$LOG" 2>/dev/null || true); applied=${applied:-0}
-  boost=$(grep -c 'Boost triggered' "$LOG" 2>/dev/null || true); boost=${boost:-0}
-  pin=$(grep -c '他車に挟まれて動けない' "$LOG" 2>/dev/null || true); pin=${pin:-0}
-  echo "${arm}	${RUN}	hz=${hz:-?}	laps=${laps}	param_applied=${applied}	boost=${boost}	pin=${pin}" >> "$MANIFEST"
-  echo "  -> ${arm}  ${RUN}  ${hz:-?}Hz  ${laps}周  ブースト${boost}回  挟まれ${pin}回  paramログ${applied}"
-  if [ "$applied" -eq 0 ]; then
-    echo "     ⚠️ パラメータが適用されていない。この走行は A/B に使えない"
-  fi
-  if [ -n "${hz:-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
-    echo "     ⚠️ 30Hz未満。この走行は A/B に使えない"
-  fi
+    local hz laps applied boost pin
+    hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' |
+        sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
+    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null || true)
+    laps=${laps:-0}
+    # ⚠️ grep -c は 0件のとき終了1 を返す。`|| echo 0` を足すと "0\n0" になり
+    #    manifest に空行が混ざる（2026-08-12 に踏んだ）。`|| true` で数だけ取る。
+    applied=$(grep -c 'param pin_require_ahead ->' "$LOG" 2>/dev/null || true)
+    applied=${applied:-0}
+    boost=$(grep -c 'Boost triggered' "$LOG" 2>/dev/null || true)
+    boost=${boost:-0}
+    pin=$(grep -c '他車に挟まれて動けない' "$LOG" 2>/dev/null || true)
+    pin=${pin:-0}
+    echo "${arm}	${RUN}	hz=${hz:-?}	laps=${laps}	param_applied=${applied}	boost=${boost}	pin=${pin}" >>"$MANIFEST"
+    echo "  -> ${arm}  ${RUN}  ${hz:-?}Hz  ${laps}周  ブースト${boost}回  挟まれ${pin}回  paramログ${applied}"
+    if [ "$applied" -eq 0 ]; then
+        echo "     ⚠️ パラメータが適用されていない。この走行は A/B に使えない"
+    fi
+    if [ -n "${hz-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
+        echo "     ⚠️ 30Hz未満。この走行は A/B に使えない"
+    fi
 }
 
 for i in $(seq 1 "$REPEATS"); do
-  echo "=== ペア $i/$REPEATS"
-  run_one base
-  run_one fix
+    echo "=== ペア $i/$REPEATS"
+    run_one base
+    run_one fix
 done
 
 echo

@@ -15,37 +15,39 @@ cd "$(dirname "$0")/../.."
 LEVELS=("$@")
 [ ${#LEVELS[@]} -eq 0 ] && LEVELS=(0.0 6.4 16 64)
 OUT=/tmp/slack_sweep_results.txt
-: > "$OUT"
+: >"$OUT"
 
 for W in "${LEVELS[@]}"; do
-  echo "===== SLACK_W=$W を開始 $(date +%H:%M:%S) ====="
-  make down >/dev/null 2>&1
-  RIVAL_GHOST=traj_ghost_d3.csv RIVAL_SIMPLE=true SLACK_W="$W" \
-    timeout 300 make overtake-ab >/dev/null 2>&1
-  RUN=$(ls -dt output/2026* | head -1)
-  echo "  log: $RUN"
-  # レース終了（result-summary.json の出現）を待つ。上限 12 分。
-  for _ in $(seq 1 144); do
-    [ -f "$RUN/result-summary.json" ] && break
-    sleep 5
-  done
-  make down >/dev/null 2>&1
-  L="$RUN/d1/autoware.log"
-  {
-    echo "--- SLACK_W=$W  ($RUN)"
-    echo "  実効倍率     : $(grep -o 'Q\[e_y\]x[0-9.]*' "$L" 2>/dev/null | tail -1)"
-    echo "  スラック実測 : $(grep -o '🎲 スラック実測:.*' "$L" 2>/dev/null | tail -1)"
-    echo "  後退回数     : $(grep -c '後退中' "$L" 2>/dev/null)"
-    echo "  脱出サイクル : $(grep -o 'cycle=[0-9]*' "$L" 2>/dev/null | sed 's/cycle=//' | sort -n | tail -1)"
-    echo "  QP緩和       : $(grep -c 'Relaxed safety margin' "$L" 2>/dev/null)"
-    echo "  ego_lat最大  : $(grep -o 'ego_lat=[0-9.-]*' "$L" 2>/dev/null | sed 's/ego_lat=//' | tr -d '-' | sort -g | tail -1)"
-    echo "  公式判定     : $(python3 -c "
+    echo "===== SLACK_W=$W を開始 $(date +%H:%M:%S) ====="
+    make down >/dev/null 2>&1
+    RIVAL_GHOST=traj_ghost_d3.csv RIVAL_SIMPLE=true SLACK_W="$W" \
+        timeout 300 make overtake-ab >/dev/null 2>&1
+    RUN=$(ls -dt output/2026* | head -1)
+    echo "  log: $RUN"
+    # レース終了（result-summary.json の出現）を待つ。上限 12 分。
+    for _ in $(seq 1 144); do
+        [ -f "$RUN/result-summary.json" ] && break
+        sleep 5
+    done
+    make down >/dev/null 2>&1
+    L="$RUN/d1/autoware.log"
+    {
+        echo "--- SLACK_W=$W  ($RUN)"
+        echo "  実効倍率     : $(grep -o 'Q\[e_y\]x[0-9.]*' "$L" 2>/dev/null | tail -1)"
+        echo "  スラック実測 : $(grep -o '🎲 スラック実測:.*' "$L" 2>/dev/null | tail -1)"
+        echo "  後退回数     : $(grep -c '後退中' "$L" 2>/dev/null)"
+        echo "  脱出サイクル : $(grep -o 'cycle=[0-9]*' "$L" 2>/dev/null | sed 's/cycle=//' | sort -n | tail -1)"
+        echo "  QP緩和       : $(grep -c 'Relaxed safety margin' "$L" 2>/dev/null)"
+        echo "  ego_lat最大  : $(grep -o 'ego_lat=[0-9.-]*' "$L" 2>/dev/null | sed 's/ego_lat=//' | tr -d '-' | sort -g | tail -1)"
+        echo "  公式判定     : $(python3 -c "
 import json,sys
 try:
     d=json.load(open('$RUN/d1-result-details.json'))
     print(json.dumps({k:v for k,v in d.items() if k in ('laps','lap_count','penalty_by_kind','total_time','distance')},ensure_ascii=False))
 except Exception as e: print('読めず:',e)
 " 2>&1)"
-  } | tee -a "$OUT"
+    } | tee -a "$OUT"
 done
-echo; echo "===== まとめ ====="; cat "$OUT"
+echo
+echo "===== まとめ ====="
+cat "$OUT"
