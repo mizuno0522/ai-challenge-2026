@@ -109,11 +109,25 @@ def bt_counts(run):
         txt = open(f, errors="ignore").read()
     except Exception:
         return None
+    # ★追い越しの中断（2026-08-14 夜、ピアの依頼で追加）
+    # 緊急制動を早く発火させると「横クリアランスを稼ぐ前に止まる」方向に働く。
+    # overtake_time_to_collision が 1.0秒と短いのは永久デッドロックを避けるためで、
+    # そこを削ると **追突は減っても中断が増えて総損失が悪化する**可能性がある。
+    # これが本命のリスクなので必ず測る。
+    # 定義: 📤 出力の「出所」が 🔄Overtake から 🛑EmergencyStop へ切り替わった回数。
+    # ⚠️ 📤 は 500ms スロットルなので絶対数は過小。両アーム同条件なので比較には使える。
+    import re as _re
+    srcs = _re.findall(r"出所=(\S+)", txt)
+    interrupt = sum(1 for i in range(1, len(srcs))
+                    if "Overtake" in srcs[i - 1] and "EmergencyStop" in srcs[i])
     return {
         "detect_tick": txt.count("🔥 前方"),
         "decline_tick": txt.count("🔎 着手見送り"),
         "sep_short_tick": txt.count("[分離不足]"),
         "commit": txt.count("OVERTAKE ACTIVE:"),
+        "ot_tick": sum(1 for x in srcs if "Overtake" in x),
+        "es_tick": sum(1 for x in srcs if "EmergencyStop" in x),
+        "interrupt": interrupt,
     }
 
 
@@ -240,6 +254,9 @@ def summarize(runs, label="", nobag=False):
               f"{sum(c['decline_tick'] for c in bt)/m:.0f} tick/本"
               f"（うち[分離不足] {sum(c['sep_short_tick'] for c in bt)/m:.0f}）"
               f"   着手 {sum(c['commit'] for c in bt)/m:.2f} 回/本")
+        print(f"        🔄Overtake {sum(c['ot_tick'] for c in bt)/m:.0f} tick"
+              f"   🛑EmergencyStop {sum(c['es_tick'] for c in bt)/m:.0f} tick"
+              f"   ★**中断 {sum(c['interrupt'] for c in bt)/m:.2f} 回/本**")
     if lock:
         il = [x[0] for x in lock]
         print(f"    ⚠️探索的（事前登録ではない）: 近接(<{INTERLOCK_NEAR}m)かつ"
@@ -334,7 +351,9 @@ def main():
                   f"{statistics.median(sa['tail']):.1f} → {statistics.median(sb['tail']):.1f} s/本"
                   f"   両側 p = {pt:.3f}   （事前登録ではない）")
         for key, name in (("detect_tick", "🔥検知"), ("sep_short_tick", "[分離不足]"),
-                          ("commit", "着手")):
+                          ("commit", "着手"), ("ot_tick", "🔄Overtake滞在"),
+                          ("es_tick", "🛑EmergencyStop滞在"),
+                          ("interrupt", "★追い越しの中断")):
             if sa.get("bt") and sb.get("bt"):
                 va = sum(c[key] for c in sa["bt"]) / len(sa["bt"])
                 vb = sum(c[key] for c in sb["bt"]) / len(sb["bt"])
