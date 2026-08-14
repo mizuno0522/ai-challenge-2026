@@ -62,6 +62,15 @@ HZ_MIN=${HZ_MIN:-32}
 HZ_BAD_FRAC=${HZ_BAD_FRAC:-0.30} # 30Hz未満の窓がこの割合を超えたら無効
 # 連続でこれだけ無効が続いたら中止（機械時間を捨てない）
 ABORT_AFTER=${ABORT_AFTER:-3}
+# 【走行中にツリーが変わるのを検出する・2026-08-14】
+# 今日これで**3本のバッチが死んだ**（並行セッションが走行中に参照線 csv や
+# bt_navigator を書き換えた）。気付かなければ「途中から別の条件」のデータを
+# 何時間も取り続ける。開始時に md5 を記録し、**毎走行の前に照合**して、
+# 変わっていたら即中止する。既定は参照線・コリドー・bt_navigator の設定。
+GUARD_FILES=${GUARD_FILES-"\
+aichallenge/workspace/src/aichallenge_submit/multi_purpose_mpc_ros/env/final_ver3/traj_mincurv_opt2.csv \
+aichallenge/workspace/src/aichallenge_submit/multi_purpose_mpc_ros/env/final_ver3/corridor_t48.csv \
+aichallenge/workspace/build/bt_navigator/bt_navigator_node"}
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 MAN=${MAN:-"output/night_${STAMP}.manifest"}
@@ -71,6 +80,26 @@ echo "  A=[$ARM_A]  B=[$ARM_B]  pairs=$PAIRS  ghost=[${GHOST:-なし}]"
 echo -e "# arm\trun\thz_med\thz_bad\tlaps\tpen_sec\tpen_n\tvalid\tnote" >>"$MAN"
 
 bad_streak=0
+
+# 監視対象の指紋を取る。ARM_PRE が書き換えるファイル（racing.yaml）は入れないこと。
+GUARD_REF=""
+for g in $GUARD_FILES; do
+    [ -e "$g" ] && GUARD_REF="${GUARD_REF}$(md5sum "$g")
+"
+done
+[ -n "$GUARD_REF" ] && echo "  [監視] $(echo "$GUARD_REF" | grep -c .) ファイルの指紋を記録"
+
+check_guard() {
+    local now=""
+    for g in $GUARD_FILES; do
+        [ -e "$g" ] && now="${now}$(md5sum "$g")
+"
+    done
+    [ "$now" = "$GUARD_REF" ] && return 0
+    echo "  ❌ 走行中にツリーが変わった。以下が起動時と違う:"
+    diff <(echo "$GUARD_REF") <(echo "$now") | grep '^[<>]' | sed 's/^/      /'
+    return 1
+}
 
 # 【ツリーを必ず戻す】ファイルを差し替える A/B では、中断時に B のまま残ると
 # 以後の走行・提出が汚染される。exit/INT/TERM のいずれでも戻す。
@@ -126,6 +155,11 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
     local envs=$1 arm=$2 note=""
     make down >/dev/null 2>&1
     sleep 3
+    check_guard || {
+        echo -e "${arm}\t-\t-\t-\t0\t-\t-\tNO\ttree_changed" >>"$MAN"
+        echo "  ❌ 中止（これ以降の走行は前の走行と条件が違う）"
+        exit 1
+    }
     apply_arm "$arm" || {
         echo "  ❌ アーム $arm の前処理に失敗"
         exit 1
