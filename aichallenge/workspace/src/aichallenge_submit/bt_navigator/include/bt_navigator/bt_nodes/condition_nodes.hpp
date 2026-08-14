@@ -70,6 +70,13 @@ public:
         "Stopping doesn't shrink the gap that matters there -- it's lateral, and only forward progress "
         "grows it -- so gating on the same threshold as normal following freezes the vehicle mid-maneuver "
         "in a clearance it can never recover from (v=0 forever, since gap/lateral both stop changing)."),
+      BT::InputPort<double>("brake_decel", 0.0,
+        "制動減速度[m/s^2]。>0 なら固定TTCに加えて『停止距離ベース』の判定を OR で足す: "
+        "gap < closing^2/(2*brake_decel) + brake_standoff なら切迫とみなす。0 で従来動作。"
+        "固定TTCは接近速度に追随できず、実測では必要TTC 1.39秒に対し 0.89秒でしか発火して "
+        "いなかった（追突16件中15件が物理的に間に合わない距離から制動開始）。"),
+      BT::InputPort<double>("brake_standoff", 2.0,
+        "停止距離ベース判定で確保する車間[m]。接触は縦gap 1.4-2.0m 付近で起きるのでその手前。"),
       BT::InputPort<double>("release_gap", 5.0, "Gap [m] the front object must recede past before releasing"),
       BT::InputPort<bool>("latch", true,
         "true: sticky emergency-latch semantics (SafetyLayer). false: plain stateless TTC check each tick "

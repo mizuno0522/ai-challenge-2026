@@ -432,6 +432,14 @@ void BtNavigatorNode::init_behavior_tree()
   // 【config連動】yaml（dry_aggressive/wet_safety）のROSパラメータを Blackboard の
   //   {param_*} キーへ橋渡しする。これで XML の走行スタイル切替が実際に効くようになる。
   const double time_to_collision = this->declare_parameter<double>("time_to_collision", 1.5);
+  // 【停止距離ベースの切迫判定・2026-08-14】固定TTCは接近速度に追随できず、実測では
+  // 必要TTC 1.39秒に対し 0.89秒でしか発火していなかった（追突16件中15件が物理的に
+  // 間に合わない距離から制動開始、不足 中央2.57m）。0 で従来動作。
+  // 詳細は condition_nodes.cpp の IsCollisionImminent::tick()。
+  const double emergency_brake_decel =
+    this->declare_parameter<double>("emergency_brake_decel", 2.5);
+  const double emergency_brake_standoff =
+    this->declare_parameter<double>("emergency_brake_standoff", 2.0);
   const double target_distance   = this->declare_parameter<double>("target_distance", 15.0);
   const double offset_d          = this->declare_parameter<double>("offset_d", 1.8);
   const double maneuver_length   = this->declare_parameter<double>("maneuver_length", 25.0);
@@ -690,6 +698,8 @@ void BtNavigatorNode::init_behavior_tree()
   offset_yaw_margin_scale_ = this->declare_parameter<double>("offset_yaw_margin_scale", 1.0);
   offset_yaw_margin_max_m_ = this->declare_parameter<double>("offset_yaw_margin_max_m", 0.45);
   blackboard_->set("param_time_to_collision", time_to_collision);
+  blackboard_->set("param_emergency_brake_decel", emergency_brake_decel);
+  blackboard_->set("param_emergency_brake_standoff", emergency_brake_standoff);
   blackboard_->set("param_target_distance", target_distance);
   blackboard_->set("param_offset_d", offset_d);
   blackboard_->set("param_maneuver_length", maneuver_length);

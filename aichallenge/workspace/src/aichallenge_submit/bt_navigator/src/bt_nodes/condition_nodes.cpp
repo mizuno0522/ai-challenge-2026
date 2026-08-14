@@ -210,14 +210,47 @@ BT::NodeStatus IsCollisionImminent::tick()
   }
 
   const double ttc = gap / closing_speed;
-  if (ttc < ttc_threshold) {
+
+  // 【固定TTCは接近速度に追随できない・2026-08-14 実測で追加】
+  // 止まるのに要る時間は接近速度に比例する（closing/(2a)）のに、しきい値は定数なので
+  // 速いほど足りなくなる。**追い越し中は overtake_time_to_collision=1.0秒**に切り替わり、
+  // ここが実質の発火点になっている。
+  // ★クラウド実戦の追突16件（race143-148、制動開始が特定できたもの）:
+  //     制動開始時の縦gap   中央 **4.43m** (p25 4.01 / p75 4.98)
+  //     必要な停止距離      中央 **6.95m** = closing^2/(2*2.5) + 2.0m
+  //     不足                中央 **2.57m** ← **16件中15件で不足**
+  //     接近速度            中央 4.97m/s
+  //   TTC に直すと必要 `closing/(2a) + standoff/closing` ≒ **1.39秒**、実際の発火 0.89秒。
+  //   ＝ **必要な時間の6割しかない。**
+  // ★並行セッションが d3 ハーネス45件で再現（不足 2.91m / 96%）。ローカルで A/B 可能。
+  // ★損失ランキング（race143-148）では **追突が48%・2648m・1件120m** で最大の失点源。
+  // ここでは固定TTCに **OR** で停止距離判定を足す。**発火が早くなる方向にしか動かない**
+  // ので、既存の挙動を後ろへずらすことはない。brake_decel=0 で完全に従来動作。
+  // ⚠️ 早く発火すれば追い越しの中断も増える。それが 1.0秒という短い専用しきい値を
+  //    置いた理由（横クリアランスを稼ぐ前に止まると永久デッドロックになる）なので、
+  //    **中断が増えていないかを必ず併せて測ること**。
+  double brake_decel = 0.0;
+  double brake_standoff = 2.0;
+  getInput("brake_decel", brake_decel);
+  getInput("brake_standoff", brake_standoff);
+  double stop_need = 0.0;
+  bool dist_hit = false;
+  if (brake_decel > 0.1) {
+    stop_need = closing_speed * closing_speed / (2.0 * brake_decel) + brake_standoff;
+    dist_hit = (gap < stop_need);
+  }
+
+  if (ttc < ttc_threshold || dist_hit) {
     if (latch) {
       engaged_ = true;
     }
     static rclcpp::Clock imminent_clock(RCL_STEADY_TIME);
     RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"),
                          imminent_clock, 500,
-                         "⚠️ 衝突切迫！TTC=%.2fs (gap=%.2fm, closing=%.2fm/s)", ttc, gap, closing_speed);
+                         "⚠️ 衝突切迫！TTC=%.2fs/%.2fs (gap=%.2fm, closing=%.2fm/s%s)",
+                         ttc, ttc_threshold, gap, closing_speed,
+                         dist_hit ? (ttc < ttc_threshold ? ", 停止距離も不足" : ", **停止距離で発火**")
+                                  : "");
     return BT::NodeStatus::SUCCESS;
   }
   return BT::NodeStatus::FAILURE;

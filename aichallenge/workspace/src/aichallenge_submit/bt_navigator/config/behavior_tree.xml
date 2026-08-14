@@ -69,7 +69,7 @@
            求めるため、封鎖の中で自車の現在の横位置と重なっている最至近の1台を正しく
            捉える（前方の別の車を避けたつもりで実は別の車に衝突する、という単一車追跡の
            誤りを防ぐ。詳細はBtNavigatorNode::update_front_vehicleのコメント参照）。 -->
-      <IsCollisionImminent time_to_collision="{param_time_to_collision}" overtake_time_to_collision="{param_overtake_time_to_collision}" release_gap="{param_release_gap}" latch="true"/>
+      <IsCollisionImminent time_to_collision="{param_time_to_collision}" overtake_time_to_collision="{param_overtake_time_to_collision}" brake_decel="{param_emergency_brake_decel}" brake_standoff="{param_emergency_brake_standoff}" release_gap="{param_release_gap}" latch="true"/>
       <EmergencyStopAction/>
     </Sequence>
   </BehaviorTree>
