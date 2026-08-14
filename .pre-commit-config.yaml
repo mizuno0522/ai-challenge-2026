@@ -1,3 +1,20 @@
+# 【除外・2026-08-14】この CI は落ち続けており、エラーメールが飛んでいた。
+# 原因は shfmt(4スペース強制) と、以下の「直してはいけないファイル」:
+#   ・BehaviorTree.CPP … vendored された第三者コード。手を入れる対象ではない
+#   ・*.csv            … 参照線・コリドー・racelineの**データ**。CRLF を「修正」させると
+#                        走行に使う数値ファイルが書き換わる（final_ver3 の
+#                        traj_mincurv_opt*.csv / corridor_opt*.csv を含む）
+#   ・png/pgm/ttf/npy/deb/svg … バイナリ資産。end-of-file-fixer が改行を足してしまう
+#   ・*/LICENSE        … 原文のまま保つ
+# 実測: 除外対象 470件のうち 391件が BehaviorTree.CPP、79件がデータ/バイナリ。
+# **vendored 以外のソースコードは1件も除外していない**ことを確認済み。
+exclude: |
+  (?x)^(
+      aichallenge/workspace/src/aichallenge_submit/BehaviorTree\.CPP/.*
+    | .*\.(png|pgm|ttf|npy|deb|svg|csv)$
+    | .*/LICENSE$
+  )$
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.4.0

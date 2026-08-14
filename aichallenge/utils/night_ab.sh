@@ -136,7 +136,10 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
         >/dev/null 2>&1
 
     local RUN LOG start
-    RUN=$(ls -1t output | grep -E '^[0-9]{8}-[0-9]{6}$' | head -1)
+    # 最新の走行ディレクトリ。ls を使うと shellcheck(SC2010/SC2012) に掛かるうえ、
+    # `ls -1t output | head -1` は **awsim.log を返す**（2026-08-14 実測）。
+    # 名前の形で絞ってから mtime で選ぶ。
+    RUN=$(find output -maxdepth 1 -mindepth 1 -type d -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2)
     LOG="output/${RUN}/d1/autoware.log"
     start=$(date +%s)
 
