@@ -62,6 +62,13 @@ BRAKE_MIN = 0.5        # [m/s] この幅より落ちていなければ「減速�
 # 主指標・事前登録済みの副指標とは**分けて報告する**。有意でも「予測が当たった」とは書かない。
 INTERLOCK_LAT = 1.45   # [m] 車幅。中心間の横分離がこれ未満なら車体が重なりうる
 INTERLOCK_NEAR = 5.0   # [m] 中心間距離。遠くの車を数えないための足切り
+# ⚠️ 探索的（2026-08-14 夜、ピアの依頼で追加）。真後ろに張り付いている時間。
+# ピアの実測: 追走の車間と結果が一直線に対応した
+#   race145(最良299.8s) 真後ろ3m未満 0.8秒/自車速6.80 → race147(負け402.9s) 23.0秒/0.87
+# follow_hold_gap は 6.0m だが実測の gap は p10 で 2.1m ＝ 目標を守れていない。
+# 「追突件数」が動く理由が車間なら、指標としてはこちらが上流。
+TAILGATE_D = 3.0       # [m] 中心間距離
+TAILGATE_LAT = 1.45    # [m] 車幅。これ未満なら真後ろ（横に並んでいない）
 
 
 def penalties(run):
@@ -126,6 +133,8 @@ def approaches(run):
     eps = []
     interlock_s = 0.0   # 探索的: 近接かつ横分離が車幅未満だった秒数
     near_s = 0.0        # その母数（近接していた秒数）
+    tail_s = 0.0        # 探索的: 真後ろ3m以内に張り付いた秒数
+    tail_v = []         # そのときの自車速
     for pts in others.values():
         if len(pts) < 50:
             continue
@@ -148,6 +157,10 @@ def approaches(run):
                     near_s += dt
                     if abs(lat) < INTERLOCK_LAT:
                         interlock_s += dt
+                    # 真後ろ＝相手が前方(lon>0)で、横に並んでいない
+                    if d < TAILGATE_D and abs(lat) < TAILGATE_LAT and lon > 0.0:
+                        tail_s += dt
+                        tail_v.append(abs(v))
             if cur is None:
                 if d < APPROACH_ENTER and ahead:
                     cur = dict(dmin=d, tmin=t, jmin=j, lat=lat, v=abs(v))
@@ -168,11 +181,13 @@ def approaches(run):
             i0 -= 1
         vpre = max(abs(ego[q][3]) for q in range(i0, j + 1)) if j > i0 else e["v"]
         e["brake"] = vpre - e["v"]
-    return {"eps": eps, "interlock_s": interlock_s, "near_s": near_s}
+    return {"eps": eps, "interlock_s": interlock_s, "near_s": near_s,
+            "tail_s": tail_s,
+            "tail_v": statistics.median(tail_v) if tail_v else float("nan")}
 
 
 def summarize(runs, label="", nobag=False):
-    pen, ap, bt, lock = [], [], [], []
+    pen, ap, bt, lock, tail = [], [], [], [], []
     for r in runs:
         p = penalties(r)
         if p:
@@ -186,6 +201,7 @@ def summarize(runs, label="", nobag=False):
         if e is not None:
             ap.append((r, e["eps"]))
             lock.append((e["interlock_s"], e["near_s"]))
+            tail.append((e["tail_s"], e["tail_v"]))
     if not pen:
         print(f"  {label}: 読めた走行なし")
         return None
@@ -230,7 +246,13 @@ def summarize(runs, label="", nobag=False):
               f"横分離<{INTERLOCK_LAT}m の時間 中央 {statistics.median(il):.1f}s/本"
               f"（近接の総時間 中央 {statistics.median([x[1] for x in lock]):.1f}s、"
               f"うち {100*sum(il)/max(1e-9, sum(x[1] for x in lock)):.0f}%）")
+    if tail:
+        tv = [x[1] for x in tail if x[1] == x[1]]
+        print(f"    ⚠️探索的: **真後ろ({TAILGATE_D}m以内・|横|<{TAILGATE_LAT}m)の滞在** "
+              f"中央 {statistics.median([x[0] for x in tail]):.1f}s/本"
+              + (f"  そのときの自車速 中央 {statistics.median(tv):.2f}m/s" if tv else ""))
     return dict(n=n, crash_n=cn, crash_sec=cs, total=ts, lock=[x[0] for x in lock],
+                tail=[x[0] for x in tail],
                 wall_n=[p["wall_n"] for p in pen],
                 wall_sec=[p["wall_sec"] for p in pen],
                 eps=[e for _, es in ap for e in es], nbag=len(ap), bt=bt)
@@ -306,6 +328,11 @@ def main():
             print(f"  ⚠️探索的 横分離<{INTERLOCK_LAT}m の時間  中央 "
                   f"{statistics.median(sa['lock']):.1f} → {statistics.median(sb['lock']):.1f} s/本"
                   f"   両側 p = {pl:.3f}   （事前登録ではない。予測の的中とは書かない）")
+        if sa.get("tail") and sb.get("tail"):
+            ut, pt = mannwhitney(sa["tail"], sb["tail"])
+            print(f"  ⚠️探索的 真後ろ{TAILGATE_D}m以内の滞在  中央 "
+                  f"{statistics.median(sa['tail']):.1f} → {statistics.median(sb['tail']):.1f} s/本"
+                  f"   両側 p = {pt:.3f}   （事前登録ではない）")
         for key, name in (("detect_tick", "🔥検知"), ("sep_short_tick", "[分離不足]"),
                           ("commit", "着手")):
             if sa.get("bt") and sb.get("bt"):
