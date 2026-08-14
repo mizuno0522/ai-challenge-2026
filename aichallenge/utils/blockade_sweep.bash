@@ -31,10 +31,10 @@ RIVAL_DOMAIN=2
 
 BLOCK_SEC="${1:?usage: blockade_sweep.bash <block_sec> <restore_mps> <reverse_max_distance>...}"
 RESTORE="${2:?restore speed [m/s] for the rival}"
-EGO_VMAX_KMH="${EGO_VMAX_KMH:-50.0}"   # 戻す値。config.yaml の v_max と揃えること
+EGO_VMAX_KMH="${EGO_VMAX_KMH:-50.0}" # 戻す値。config.yaml の v_max と揃えること
 shift 2
 
-pset_ego()   { env ROS_DOMAIN_ID=$EGO_DOMAIN   ros2 param set "$1" "$2" "$3" >/dev/null; }
+pset_ego() { env ROS_DOMAIN_ID=$EGO_DOMAIN ros2 param set "$1" "$2" "$3" >/dev/null; }
 pset_rival() { env ROS_DOMAIN_ID=$RIVAL_DOMAIN ros2 param set "$1" "$2" "$3" >/dev/null; }
 
 # 【相手が自力で動き出さないようにする】相手役にも bt_navigator が載っており
@@ -45,34 +45,34 @@ env ROS_DOMAIN_ID=$RIVAL_DOMAIN ros2 param set "$BT" stuck_speed_threshold 0.0 >
 echo "----- rival stuck detection disabled -----"
 
 for dist in "$@"; do
-  echo "===== BLOCKADE reverse_max_distance=${dist} (block ${BLOCK_SEC}s) ====="
-  pset_ego "$MPC" reverse_max_distance "$dist"
+    echo "===== BLOCKADE reverse_max_distance=${dist} (block ${BLOCK_SEC}s) ====="
+    pset_ego "$MPC" reverse_max_distance "$dist"
 
-  # 【毎試行ごとに相手へ追いつき直す・2026-08-04 実測で修正】
-  # 一度追い越すと以降の試行で相手が後ろになり、塞がれる状況を作れない。
-  # ⚠️ 最初の版では「自車を 4km/h に落として相手に抜いてもらう」ようにしたが、
-  # これは逆だった。実測では crawl 開始時点で相手が既に +8.2m 前におり、
-  # 減速したせいで 229秒かけて +532.9m まで引き離しただけだった。
-  # 自車のほうが速い（約7m/s 対 3.89m/s）ので、普通に走れば1周ごとに追いつく。
-  # boost_permitted が false ＝前方15m以内に相手が居る、を合図にする。
-  echo "----- waiting until we catch the rival -----"
-  for _ in $(seq 1 150); do
-    if [ "$(env ROS_DOMAIN_ID=$EGO_DOMAIN timeout 3 ros2 topic echo \
-              /bt_navigator/boost_permitted --once --field data 2>/dev/null)" = "false" ]; then
-      break
-    fi
-    sleep 1
-  done
+    # 【毎試行ごとに相手へ追いつき直す・2026-08-04 実測で修正】
+    # 一度追い越すと以降の試行で相手が後ろになり、塞がれる状況を作れない。
+    # ⚠️ 最初の版では「自車を 4km/h に落として相手に抜いてもらう」ようにしたが、
+    # これは逆だった。実測では crawl 開始時点で相手が既に +8.2m 前におり、
+    # 減速したせいで 229秒かけて +532.9m まで引き離しただけだった。
+    # 自車のほうが速い（約7m/s 対 3.89m/s）ので、普通に走れば1周ごとに追いつく。
+    # boost_permitted が false ＝前方15m以内に相手が居る、を合図にする。
+    echo "----- waiting until we catch the rival -----"
+    for _ in $(seq 1 150); do
+        if [ "$(env ROS_DOMAIN_ID=$EGO_DOMAIN timeout 3 ros2 topic echo \
+            /bt_navigator/boost_permitted --once --field data 2>/dev/null)" = "false" ]; then
+            break
+        fi
+        sleep 1
+    done
 
-  # 相手を止める。ここから「前が塞がれている」区間が始まる。
-  pset_rival "$PP" hard_speed_limit 0.05
-  echo "----- rival stopped -----"
-  sleep "$BLOCK_SEC"
+    # 相手を止める。ここから「前が塞がれている」区間が始まる。
+    pset_rival "$PP" hard_speed_limit 0.05
+    echo "----- rival stopped -----"
+    sleep "$BLOCK_SEC"
 
-  # 相手を戻してコースを空ける。
-  pset_rival "$PP" hard_speed_limit "$RESTORE"
-  echo "----- rival released -----"
-  sleep 10
+    # 相手を戻してコースを空ける。
+    pset_rival "$PP" hard_speed_limit "$RESTORE"
+    echo "----- rival released -----"
+    sleep 10
 done
 
 echo "===== BLOCKADE SWEEP DONE ====="

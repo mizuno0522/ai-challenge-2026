@@ -15,16 +15,16 @@ OFFSET="${1:?usage: wedge_sweep.bash <offset_m> <reverse_max_distance>...}"
 shift
 
 for dist in "$@"; do
-  echo "===== WEDGE reverse_max_distance=${dist} (force_offset=${OFFSET}) ====="
-  ros2 param set "$MPC" reverse_max_distance "$dist" >/dev/null
+    echo "===== WEDGE reverse_max_distance=${dist} (force_offset=${OFFSET}) ====="
+    ros2 param set "$MPC" reverse_max_distance "$dist" >/dev/null
 
-  # 壁へ寄せる。ここで実際に接触・スタックする。
-  ros2 param set "$BT" debug_force_offset "$OFFSET" >/dev/null
-  sleep 14
+    # 壁へ寄せる。ここで実際に接触・スタックする。
+    ros2 param set "$BT" debug_force_offset "$OFFSET" >/dev/null
+    sleep 14
 
-  # 軌道を正規へ戻し、脱出シーケンスに任せる。
-  ros2 param set "$BT" debug_force_offset 0.0 >/dev/null
-  sleep 30
+    # 軌道を正規へ戻し、脱出シーケンスに任せる。
+    ros2 param set "$BT" debug_force_offset 0.0 >/dev/null
+    sleep 30
 done
 
 echo "===== WEDGE SWEEP DONE ====="

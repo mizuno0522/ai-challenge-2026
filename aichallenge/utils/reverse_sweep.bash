@@ -16,20 +16,20 @@ shift
 pset() { ros2 param set "$NODE" "$1" "$2" >/dev/null; }
 
 for combo in "$@"; do
-  spd="${combo%%,*}"
-  acc="${combo##*,}"
-  echo "===== SWEEP reverse_speed=${spd} reverse_accel=${acc} ====="
-  pset reverse_speed "$spd"
-  pset reverse_accel "$acc"
+    spd="${combo%%,*}"
+    acc="${combo##*,}"
+    echo "===== SWEEP reverse_speed=${spd} reverse_accel=${acc} ====="
+    pset reverse_speed "$spd"
+    pset reverse_accel "$acc"
 
-  # 車を止める。bt_navigator の stuck_speed_threshold=0.3m/s を下回れば 1.5s で検知する。
-  pset v_max 0.5
-  sleep 12
+    # 車を止める。bt_navigator の stuck_speed_threshold=0.3m/s を下回れば 1.5s で検知する。
+    pset v_max 0.5
+    sleep 12
 
-  # 脱出シーケンス（後退→前進）が終わるだけの余裕を取ってから速度を戻す。
-  pset v_max "$VMAX_RUN"
-  # 元の速度まで戻して次の測定位置まで走らせる。
-  sleep 25
+    # 脱出シーケンス（後退→前進）が終わるだけの余裕を取ってから速度を戻す。
+    pset v_max "$VMAX_RUN"
+    # 元の速度まで戻して次の測定位置まで走らせる。
+    sleep 25
 done
 
 echo "===== SWEEP DONE ====="
