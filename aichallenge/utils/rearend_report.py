@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""真後ろからの追突（crash 罰）を測る。
+
+なぜ専用の器が要るか
+--------------------
+2026-08-14 の棚卸し（152レース）:
+
+    wall  1888件（1件 中央 6.2秒・計 16848秒）
+    crash   97件（1件 中央 10.0秒・計  1019秒）
+
+件数は wall が圧倒的だが、**crash が出たレースの罰秒は中央 142.6 秒**、
+出なかったレースは **67.9 秒**。crash は「起きたら重い」事象で、
+利用者の言う「真後ろからの追突が勝敗を握る」はこの構造と一致する。
+
+## ⚠️ 罰の時刻は使えない
+
+`penalty_events[].race_time` はログ時刻へ **±5秒（一致率48%）** でしか対応しない。
+これで場所やモードを帰属させると誤る（2026-08-13 に「45%が通常レーン」という
+誤った結論を出した）。したがって:
+
+    ・**件数と秒数だけ**を result-details.json から取る（レース単位なので正確）
+    ・**幾何は bag だけ**から取る（時刻の対応づけが要らない）
+
+の2本立てにする。両者を突き合わせない。
+
+## 幾何の実測（8走行・接近42件、bagのみ）
+
+    相手が前方 90% / 後方 10%      ＝ **追突しているのはこちら**
+    縦 中央 +2.10m  |横| 中央 1.18m
+    自車速 4.87 m/s ← 0.3秒前 4.81 m/s   ＝ **接触直前に減速していない**
+
+最後の1行が機構。「前に遅い車が居るのに減速しない」を副指標に置く。
+
+使い方:
+    python3 aichallenge/utils/rearend_report.py output/20260814-0838*
+    python3 aichallenge/utils/rearend_report.py --manifest output/night_xxx.manifest
+    python3 aichallenge/utils/rearend_report.py --manifest m.manifest --arms   # A/B 比較
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import statistics
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# --- 事前登録した閾値（走行前に固定。あとから動かさない） ---
+APPROACH_ENTER = 3.0   # [m] 中心間距離がこれを下回ったら接近エピソード開始
+APPROACH_EXIT = 4.5    # [m] これを上回ったら終了（ヒステリシス）
+CONTACT_DIST = 1.8     # [m] これ以下まで詰まったら接触相当
+AHEAD_LON = 0.3        # [m] 自車ヘディング系で相手がこれ以上前なら「前方」
+AHEAD_LAT = 2.5        # [m] 横がこれを超えたら別レーン扱いで対象外
+BRAKE_WINDOW = 1.5     # [s] 最接近の何秒前から減速を見るか
+BRAKE_MIN = 0.5        # [m/s] この幅より落ちていなければ「減速していない」
+
+
+def penalties(run):
+    """罰の件数と秒数。時刻は使わないのでレース単位で正確。"""
+    f = os.path.join(run, "d1-result-details.json")
+    try:
+        d = json.load(open(f))
+    except Exception:
+        return None
+    out = {"total_sec": d.get("penalty_total_seconds", 0.0),
+           "total_n": d.get("penalty_count", 0),
+           "laps": len(d.get("laps", []))}
+    # ⚠️ 1件の秒数のキーは `duration`（`seconds` ではない。2026-08-14 に踏んだ）。
+    #    種別の集計は公式が `penalty_by_kind` を出しているのでそれを正とし、
+    #    無い版のときだけイベントから数える。
+    kinds = d.get("penalty_by_kind") or {}
+    for kind in ("wall", "crash", "over"):
+        if kind in kinds:
+            out[kind + "_n"] = kinds[kind].get("count", 0)
+            out[kind + "_sec"] = kinds[kind].get("total_seconds", 0.0)
+        else:
+            ev = [p for p in d.get("penalty_events", []) if p.get("kind") == kind]
+            out[kind + "_n"] = len(ev)
+            out[kind + "_sec"] = sum(p.get("duration", 0.0) for p in ev)
+    return out
+
+
+def bt_counts(run):
+    """BT のログから着手/見送りを数える。定義を曖昧にしないため生の件数で出す。
+
+    実際の行（2026-08-14 確認）:
+      🔥 前方 0.00m のライバルを捕捉。追い越しロジックを許可します。   ← tick ごと
+      🔎 着手見送り: [分離不足] (gap=38.7m, sep=1.16m/1.20m, ...)       ← tick ごと
+      OVERTAKE ACTIVE: target_speed=... min_overtake_clearance=1.20m   ← 着手の瞬間
+    """
+    f = os.path.join(run, "d1/autoware.log")
+    try:
+        txt = open(f, errors="ignore").read()
+    except Exception:
+        return None
+    return {
+        "detect_tick": txt.count("🔥 前方"),
+        "decline_tick": txt.count("🔎 着手見送り"),
+        "sep_short_tick": txt.count("[分離不足]"),
+        "commit": txt.count("OVERTAKE ACTIVE:"),
+    }
+
+
+def approaches(run):
+    """bag だけから、前方の相手へ詰めたエピソードを拾う。"""
+    from encounter_report import load_bag
+    b = glob.glob(os.path.join(run, "d1/rosbag2_autoware/*.mcap"))
+    if not b:
+        return None
+    try:
+        ego, others = load_bag(b[0])
+    except Exception:
+        return None
+    if len(ego) < 100:
+        return None
+    import numpy as np
+    eps = []
+    for pts in others.values():
+        if len(pts) < 50:
+            continue
+        R = np.array([q[0] for q in pts])
+        cur = None
+        for j in range(3, len(ego) - 3):
+            t, x, y, v = ego[j][0], ego[j][1], ego[j][2], ego[j][3]
+            i = int(np.clip(np.searchsorted(R, t), 0, len(pts) - 1))
+            dx, dy = pts[i][1] - x, pts[i][2] - y
+            d = math.hypot(dx, dy)
+            k = min(j + 3, len(ego) - 1)
+            psi = math.atan2(ego[k][2] - y, ego[k][1] - x)
+            lon = math.cos(psi) * dx + math.sin(psi) * dy
+            lat = -math.sin(psi) * dx + math.cos(psi) * dy
+            ahead = lon > AHEAD_LON and abs(lat) < AHEAD_LAT
+            if cur is None:
+                if d < APPROACH_ENTER and ahead:
+                    cur = dict(dmin=d, tmin=t, jmin=j, lat=lat, v=abs(v))
+            else:
+                if d < cur["dmin"]:
+                    cur.update(dmin=d, tmin=t, jmin=j, lat=lat, v=abs(v))
+                if d > APPROACH_EXIT:
+                    eps.append(cur)
+                    cur = None
+        if cur is not None:
+            eps.append(cur)
+    # 最接近の前 BRAKE_WINDOW 秒での速度低下
+    T = [e[0] for e in ego]
+    for e in eps:
+        j = e["jmin"]
+        i0 = j
+        while i0 > 0 and T[j] - T[i0] < BRAKE_WINDOW:
+            i0 -= 1
+        vpre = max(abs(ego[q][3]) for q in range(i0, j + 1)) if j > i0 else e["v"]
+        e["brake"] = vpre - e["v"]
+    return eps
+
+
+def summarize(runs, label="", nobag=False):
+    pen, ap, bt = [], [], []
+    for r in runs:
+        p = penalties(r)
+        if p:
+            pen.append(p)
+        c = bt_counts(r)
+        if c:
+            bt.append(c)
+        if nobag:
+            continue
+        e = approaches(r)
+        if e is not None:
+            ap.append((r, e))
+    if not pen:
+        print(f"  {label}: 読めた走行なし")
+        return None
+    n = len(pen)
+    cn = [p["crash_n"] for p in pen]
+    cs = [p["crash_sec"] for p in pen]
+    ts = [p["total_sec"] for p in pen]
+    withc = sum(1 for x in cn if x > 0)
+    print(f"  {label}走行 {n} 本"
+          f"（bag 読めた {len(ap)} 本）")
+    print(f"    罰秒 全体   中央 {statistics.median(ts):7.1f}  平均 {statistics.mean(ts):7.1f}")
+    print(f"    **crash    {sum(cn)}件 / {n}本 = {sum(cn)/n:.2f}件/本**"
+          f"   秒 中央 {statistics.median(cs):.1f} 平均 {statistics.mean(cs):.1f}"
+          f"   出た走行 {withc}/{n}")
+    print(f"    wall       {sum(p['wall_n'] for p in pen)}件"
+          f" = {sum(p['wall_n'] for p in pen)/n:.2f}件/本"
+          f"   秒 平均 {statistics.mean([p['wall_sec'] for p in pen]):.1f}")
+    if ap:
+        allep = [e for _, es in ap for e in es]
+        if allep:
+            contact = [e for e in allep if e["dmin"] < CONTACT_DIST]
+            nobrake = [e for e in allep if e["brake"] < BRAKE_MIN]
+            print(f"    前方への接近 {len(allep)}件 = {len(allep)/len(ap):.1f}件/本"
+                  f"   最接近 中央 {statistics.median([e['dmin'] for e in allep]):.2f}m")
+            print(f"      接触相当(<{CONTACT_DIST}m) {len(contact)}件"
+                  f" = {100*len(contact)/len(allep):.0f}%")
+            print(f"      **減速せず接近(<{BRAKE_MIN}m/s) {len(nobrake)}件"
+                  f" = {100*len(nobrake)/len(allep):.0f}%**"
+                  f"   減速幅 中央 {statistics.median([e['brake'] for e in allep]):.2f}m/s")
+        else:
+            print("    前方への接近 0件")
+    if bt:
+        m = len(bt)
+        det = sum(c["detect_tick"] for c in bt)
+        print(f"    BT: 🔥検知 {det/m:.0f} tick/本   🔎見送り "
+              f"{sum(c['decline_tick'] for c in bt)/m:.0f} tick/本"
+              f"（うち[分離不足] {sum(c['sep_short_tick'] for c in bt)/m:.0f}）"
+              f"   着手 {sum(c['commit'] for c in bt)/m:.2f} 回/本")
+    return dict(n=n, crash_n=cn, crash_sec=cs, total=ts,
+                wall_n=[p["wall_n"] for p in pen],
+                wall_sec=[p["wall_sec"] for p in pen],
+                eps=[e for _, es in ap for e in es], nbag=len(ap), bt=bt)
+
+
+def poisson_need_n(la, lb):
+    """件数（Poisson）で la→lb の差を両側5%・検出力80%で見るのに要る各アーム本数。"""
+    if la <= 0 or abs(la - lb) < 1e-9:
+        return float("inf")
+    lbar = (la + lb) / 2.0
+    z = (1.96 * math.sqrt(2 * lbar) + 0.84 * math.sqrt(la + lb)) ** 2
+    return z / (la - lb) ** 2
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("runs", nargs="*")
+    ap.add_argument("--manifest")
+    ap.add_argument("--arms", action="store_true", help="manifest の A/B で分けて比較")
+    ap.add_argument("--all", action="store_true", help="無効な走行も含める")
+    ap.add_argument("--nobag", action="store_true",
+                    help="bag を読まない（罰とBTログだけ。速い・走行中でも安全）")
+    a = ap.parse_args()
+
+    if a.manifest:
+        import night_report
+        rows = night_report.read(a.manifest)
+        if not a.all:
+            rows = [r for r in rows if r["valid"]]
+        if a.arms:
+            groups = {}
+            for r in rows:
+                groups.setdefault(r["arm"], []).append(f"output/{r['run']}")
+        else:
+            groups = {"": [f"output/{r['run']}" for r in rows]}
+    else:
+        groups = {"": [r.rstrip("/") for r in a.runs]}
+
+    print("=== 追突（crash 罰）レポート  事前登録した閾値: "
+          f"接近<{APPROACH_ENTER}m 接触<{CONTACT_DIST}m 減速窓{BRAKE_WINDOW}s")
+    out = {}
+    for k in sorted(groups):
+        print(f"\n[{k or 'all'}]")
+        s = summarize(groups[k], "", nobag=a.nobag)
+        if s:
+            out[k] = s
+
+    if len(out) == 2:
+        (na, sa), (nb, sb) = sorted(out.items())
+        la = sum(sa["crash_n"]) / sa["n"]
+        lb = sum(sb["crash_n"]) / sb["n"]
+        print(f"\n===== {na} → {nb}")
+        print(f"  crash 件/本  {la:.2f} → {lb:.2f}")
+        from night_report import mannwhitney
+        u, p = mannwhitney(sa["crash_sec"], sb["crash_sec"])
+        print(f"  crash 秒     中央 {statistics.median(sa['crash_sec']):.1f} → "
+              f"{statistics.median(sb['crash_sec']):.1f}   両側 p = {p:.3f}"
+              f"   {'有意' if p < 0.05 else '有意でない'}")
+        # ★ 罰秒を wall と crash に分ける（ピアの依頼・2026-08-14）。
+        #   接触が増えて 5km/h に固定され、その間に壁へ寄って wall が増える経路が
+        #   一番の危険なので、総罰秒だけ見ていると取り違える。
+        uw, pwl = mannwhitney(sa["wall_sec"], sb["wall_sec"])
+        print(f"  wall 秒      中央 {statistics.median(sa['wall_sec']):.1f} → "
+              f"{statistics.median(sb['wall_sec']):.1f}   両側 p = {pwl:.3f}"
+              f"   {'有意' if pwl < 0.05 else '有意でない'}"
+              f"   ★増えたら失敗")
+        u2, p2 = mannwhitney(sa["total"], sb["total"])
+        print(f"  罰秒 全体    中央 {statistics.median(sa['total']):.1f} → "
+              f"{statistics.median(sb['total']):.1f}   両側 p = {p2:.3f}"
+              f"   {'有意' if p2 < 0.05 else '有意でない'}")
+        for key, name in (("detect_tick", "🔥検知"), ("sep_short_tick", "[分離不足]"),
+                          ("commit", "着手")):
+            if sa.get("bt") and sb.get("bt"):
+                va = sum(c[key] for c in sa["bt"]) / len(sa["bt"])
+                vb = sum(c[key] for c in sb["bt"]) / len(sb["bt"])
+                print(f"  {name:12s} {va:8.2f} → {vb:8.2f} /本")
+        if la > 0:
+            print(f"  → 観測 {la:.2f}件/本 なら **半減**を見るのに各アーム "
+                  f"{poisson_need_n(la, la/2):.0f} 本、"
+                  f"3割減なら {poisson_need_n(la, la*0.7):.0f} 本")
+    elif len(out) == 1:
+        s = next(iter(out.values()))
+        la = sum(s["crash_n"]) / s["n"]
+        print(f"\n===== 事象率の見積もり（単一設定 {s['n']} 本）")
+        print(f"  crash {la:.2f} 件/本")
+        if la > 0:
+            for frac, name in ((0.5, "半減"), (0.7, "3割減")):
+                print(f"    {name}を検出: 各アーム {poisson_need_n(la, la*frac):.0f} 本"
+                      f"（1本9.3分 → {poisson_need_n(la, la*frac)*2*9.3/60:.1f} 時間）")
+        else:
+            print("  ⚠️ 事象が0件。この設定では追突のA/Bは成立しない。増幅が要る。")
+
+
+if __name__ == "__main__":
+    main()

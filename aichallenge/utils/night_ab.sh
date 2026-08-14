@@ -44,7 +44,13 @@ ARM_PRE_A=${ARM_PRE_A-}
 ARM_PRE_B=${ARM_PRE_B-}
 RESTORE=${RESTORE-}
 # 前提の検証: "<node>:<param>=<期待値>" を空白区切りで複数
+# EXPECT_A / EXPECT_B を使うと**アームごとに違う期待値**を検証できる。
+# ⚠️ ファイル差し替えで切る A/B では、切替が無言で効かないことがある
+#    （2026-08-14 に踏んだ: ARM_PRE のスペース分割で cp の引数が消えていた）。
+#    アームごとに実値を読めば、その走行を無効として記録できる。
 EXPECT=${EXPECT:-}
+EXPECT_A=${EXPECT_A-}
+EXPECT_B=${EXPECT_B-}
 # 妥当性ゲート（memory: control_rate_gate_is_blind_with_selector）
 # 【実データで較正・2026-08-13】健全な走行でも一時的な落ち込みは普通に出る。
 # ゴーストA/B 6本の実測: 中央 34.4-38.5Hz なのに 30Hz未満の窓が 1-4件あった。
@@ -75,13 +81,21 @@ apply_arm() {   # $1 = A|B
   # ⚠️ スペースで分割してはいけない。コマンド自体にスペースが入るので壊れる
   #    （2026-08-14 に踏んだ: cp の引数が消えて切替が無言で効かなかった）。
   #    そのため専用の変数 ARM_PRE_A / ARM_PRE_B を使う。
-  [ "$1" = "A" ] && { [ -n "${ARM_PRE_A-}" ] && eval "$ARM_PRE_A"; return; }
-  [ "$1" = "B" ] && { [ -n "${ARM_PRE_B-}" ] && eval "$ARM_PRE_B"; return; }
-  return 0
+  # ⚠️ 引数なしの `return` は直前のコマンドの状態を返す。ARM_PRE が空だと
+  #    `[ -n "" ]` の失敗が伝播して「前処理に失敗」で即中止していた
+  #    （2026-08-14 に踏んだ。前処理フックを足したとき空の経路を通していない）。
+  local pre=
+  [ "$1" = "A" ] && pre=${ARM_PRE_A-}
+  [ "$1" = "B" ] && pre=${ARM_PRE_B-}
+  [ -z "$pre" ] && return 0
+  eval "$pre"
 }
 
 check_expect() {   # 起動直後に実値を読む。今日4回踏んだ「設定したつもりで効いていない」対策
-  [ -z "$EXPECT" ] && return 0
+  local EXPECT=$EXPECT   # ローカルに退避してアーム固有の指定を足す
+  [ "${1-}" = "A" ] && [ -n "$EXPECT_A" ] && EXPECT="$EXPECT $EXPECT_A"
+  [ "${1-}" = "B" ] && [ -n "$EXPECT_B" ] && EXPECT="$EXPECT $EXPECT_B"
+  [ -z "${EXPECT// /}" ] && return 0
   local C
   C=$(docker ps --format '{{.Names}}' | grep -E '^1-autoware' | head -1)
   [ -z "$C" ] && { echo "  ⚠️ コンテナが見つからない"; return 1; }
@@ -120,7 +134,7 @@ run_one() {   # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー
       echo "  ❌ d2 がゴーストを読めていない。中止"; make down >/dev/null 2>&1; exit 1
     fi
   fi
-  if ! check_expect; then
+  if ! check_expect "$arm"; then
     echo -e "${arm}\t${RUN}\t-\t-\t0\t-\t-\tNO\texpect_mismatch" >> "$MAN"
     make down >/dev/null 2>&1; exit 1
   fi
