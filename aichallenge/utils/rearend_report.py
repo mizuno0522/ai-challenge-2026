@@ -55,6 +55,14 @@ AHEAD_LAT = 2.5        # [m] 横がこれを超えたら別レーン扱いで対
 BRAKE_WINDOW = 1.5     # [s] 最接近の何秒前から減速を見るか
 BRAKE_MIN = 0.5        # [m/s] この幅より落ちていなければ「減速していない」
 
+# --- ⚠️ 探索的な指標（事前登録ではない・2026-08-14 に race140 を見た後で追加） ---
+# ピアの依頼。ゲートを 1.20 へ下げた初戦で s=180-200 に 174.6秒の膠着が出て、
+# その 75秒の中心間の横分離が中央 0.42m・車幅未満が 97% だった。
+# 「下げると車体が重なったまま解けない」を定量化する。
+# 主指標・事前登録済みの副指標とは**分けて報告する**。有意でも「予測が当たった」とは書かない。
+INTERLOCK_LAT = 1.45   # [m] 車幅。中心間の横分離がこれ未満なら車体が重なりうる
+INTERLOCK_NEAR = 5.0   # [m] 中心間距離。遠くの車を数えないための足切り
+
 
 def penalties(run):
     """罰の件数と秒数。時刻は使わないのでレース単位で正確。"""
@@ -116,6 +124,8 @@ def approaches(run):
         return None
     import numpy as np
     eps = []
+    interlock_s = 0.0   # 探索的: 近接かつ横分離が車幅未満だった秒数
+    near_s = 0.0        # その母数（近接していた秒数）
     for pts in others.values():
         if len(pts) < 50:
             continue
@@ -131,6 +141,13 @@ def approaches(run):
             lon = math.cos(psi) * dx + math.sin(psi) * dy
             lat = -math.sin(psi) * dx + math.cos(psi) * dy
             ahead = lon > AHEAD_LON and abs(lat) < AHEAD_LAT
+            # 探索的: 近接している間、横分離が車幅を下回っていた時間
+            if d < INTERLOCK_NEAR:
+                dt = ego[j + 1][0] - t
+                if 0.0 < dt < 1.0:      # 欠測でtickが飛んだぶんは数えない
+                    near_s += dt
+                    if abs(lat) < INTERLOCK_LAT:
+                        interlock_s += dt
             if cur is None:
                 if d < APPROACH_ENTER and ahead:
                     cur = dict(dmin=d, tmin=t, jmin=j, lat=lat, v=abs(v))
@@ -151,11 +168,11 @@ def approaches(run):
             i0 -= 1
         vpre = max(abs(ego[q][3]) for q in range(i0, j + 1)) if j > i0 else e["v"]
         e["brake"] = vpre - e["v"]
-    return eps
+    return {"eps": eps, "interlock_s": interlock_s, "near_s": near_s}
 
 
 def summarize(runs, label="", nobag=False):
-    pen, ap, bt = [], [], []
+    pen, ap, bt, lock = [], [], [], []
     for r in runs:
         p = penalties(r)
         if p:
@@ -167,7 +184,8 @@ def summarize(runs, label="", nobag=False):
             continue
         e = approaches(r)
         if e is not None:
-            ap.append((r, e))
+            ap.append((r, e["eps"]))
+            lock.append((e["interlock_s"], e["near_s"]))
     if not pen:
         print(f"  {label}: 読めた走行なし")
         return None
@@ -206,7 +224,13 @@ def summarize(runs, label="", nobag=False):
               f"{sum(c['decline_tick'] for c in bt)/m:.0f} tick/本"
               f"（うち[分離不足] {sum(c['sep_short_tick'] for c in bt)/m:.0f}）"
               f"   着手 {sum(c['commit'] for c in bt)/m:.2f} 回/本")
-    return dict(n=n, crash_n=cn, crash_sec=cs, total=ts,
+    if lock:
+        il = [x[0] for x in lock]
+        print(f"    ⚠️探索的（事前登録ではない）: 近接(<{INTERLOCK_NEAR}m)かつ"
+              f"横分離<{INTERLOCK_LAT}m の時間 中央 {statistics.median(il):.1f}s/本"
+              f"（近接の総時間 中央 {statistics.median([x[1] for x in lock]):.1f}s、"
+              f"うち {100*sum(il)/max(1e-9, sum(x[1] for x in lock)):.0f}%）")
+    return dict(n=n, crash_n=cn, crash_sec=cs, total=ts, lock=[x[0] for x in lock],
                 wall_n=[p["wall_n"] for p in pen],
                 wall_sec=[p["wall_sec"] for p in pen],
                 eps=[e for _, es in ap for e in es], nbag=len(ap), bt=bt)
@@ -277,6 +301,11 @@ def main():
         print(f"  罰秒 全体    中央 {statistics.median(sa['total']):.1f} → "
               f"{statistics.median(sb['total']):.1f}   両側 p = {p2:.3f}"
               f"   {'有意' if p2 < 0.05 else '有意でない'}")
+        if sa.get("lock") and sb.get("lock"):
+            ul, pl = mannwhitney(sa["lock"], sb["lock"])
+            print(f"  ⚠️探索的 横分離<{INTERLOCK_LAT}m の時間  中央 "
+                  f"{statistics.median(sa['lock']):.1f} → {statistics.median(sb['lock']):.1f} s/本"
+                  f"   両側 p = {pl:.3f}   （事前登録ではない。予測の的中とは書かない）")
         for key, name in (("detect_tick", "🔥検知"), ("sep_short_tick", "[分離不足]"),
                           ("commit", "着手")):
             if sa.get("bt") and sb.get("bt"):
