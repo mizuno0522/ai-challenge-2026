@@ -61,8 +61,7 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
     --ranking on \
     --camera off \
     --lidar off \
-    --target-fps 30 \
-    -headless
+    --target-fps 30
 # 【描画を削る・2026-07-31】Autoware N台ぶんと AWSIM が1台のPCを取り合うため、
 # 描画に回す CPU を削って制御ループへ渡す。mpc_controller の制御周期の実測
 # (Ryzen 5 4600H / 12スレッド、参考: クラウドは1台1マシンで 39.7Hz):
@@ -75,6 +74,17 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
 # 制御周期が落ちても操舵指令の中身は正常に見えるので、ログだけでは気づけない。
 # 走行後は必ず utils/race_report.py で確認すること。
 
+# 【❌ -headless は撤回・2026-08-15 06:40】**AWSIM が SIGSEGV で落ちる。**
+#   output/ の awsim.log 705本を全数走査した結果:
+#       headless    **5 / 7 本**でクラッシュ（mono_thread_is_foreign → mono_thread_set_name）
+#       非headless  **0 / 698 本**
+#       Fisher 両側 **p = 1.5e-11**
+#   1本は 11分走ってから exit 139 で死に、A/B の走行が1本無効になった。
+#   得られるはずだった利得（周期 36.6→38.9/35.3Hz、30Hz未満の窓 4→0/1件）は n=2 で、
+#   **標本が壊れる危険と釣り合わない**。制御周期の問題は別の手段で解く。
+#   ⚠️ 一度「-headless 無しでも出た」という情報を根拠に続行を判断しかけたが、
+#      自分で全数走査したら**逆だった**。他人の測定値は出所を確かめてから使うこと。
+#
 # 【描画を切る・2026-08-15】このPCは AMD Radeon で NVIDIA/CUDA が無い。
 # --camera/--lidar off・30fps でも AWSIM 単独で **CPU 93.8%** を使っており、
 # 2台構成の制御周期が 30.5-38.9Hz（公称40Hz）まで落ちて、22走行中3本が無効になった。
