@@ -314,6 +314,13 @@ private:
   bool corridor_ego_idx_valid_ = false;
   // 追い越しの着手判定を「相手が居る地点」の幅で行う[m]。0 で従来（自車位置の幅）。
   double overtake_gate_pass_point_span_m_ = 6.0;
+  // 前走車を選ぶとき「経路上（線からの横距離が rival_lateral_tolerance 以内）」の車を
+  // 優先する。0 で従来（縦距離が最も近い1台を無条件に選ぶ）。詳細は
+  // update_front_vehicle() の実装コメント。
+  double front_vehicle_path_first_ = 1.0;
+  // 前走車の「前方」判定を、この距離[m]より遠い車では弧長で行う（近い車は従来どおり
+  // 自車の姿勢で判定し、真横の車を前走車にしない）。0 で従来（常に姿勢基準）。
+  double front_vehicle_arc_ahead_range_ = 8.0;
   // 満オフセット到達後、前走車を抜き切ってレーンへ戻るまで横位置を保つ区間[m]。
   // コリドー判定の窓長は corridor_lookahead_m_ + これ。
   double corridor_hold_m_ = 15.0;

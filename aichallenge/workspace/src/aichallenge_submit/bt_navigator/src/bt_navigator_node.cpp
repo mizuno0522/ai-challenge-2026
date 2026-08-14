@@ -295,6 +295,10 @@ rcl_interfaces::msg::SetParametersResult BtNavigatorNode::on_parameters_set(
       corridor_near_window_m_ = v;  // 0 で 2026-08-13 以前の動作へ切り戻す
     } else if (p.get_name() == "overtake_gate_pass_point_span") {
       overtake_gate_pass_point_span_m_ = v;  // 0 で自車位置基準へ切り戻す
+    } else if (p.get_name() == "front_vehicle_path_first") {
+      front_vehicle_path_first_ = v;  // 0 で「縦距離が最も近い1台」へ切り戻す
+    } else if (p.get_name() == "front_vehicle_arc_ahead_range") {
+      front_vehicle_arc_ahead_range_ = v;  // 0 で常に自車の姿勢基準へ切り戻す
     } else if (p.get_name() == "offset_speed_scale_v") {
       blackboard_->set("param_offset_speed_scale_v", v);      // 0 で無効
     } else if (p.get_name() == "offset_speed_scale_min") {
@@ -440,6 +444,13 @@ void BtNavigatorNode::init_behavior_tree()
   // 経緯: update_overtake_viability の該当ブロック
   overtake_gate_pass_point_span_m_ =
     this->declare_parameter<double>("overtake_gate_pass_point_span", 6.0);
+  // 前走車の選択で「経路上の車」を優先するか。0 で従来動作。
+  // 経緯: update_front_vehicle() の該当ブロック（race142 の追突）
+  front_vehicle_path_first_ =
+    this->declare_parameter<double>("front_vehicle_path_first", 1.0);
+  // これより遠い車の「前方」判定を弧長で行う[m]。0 で常に自車の姿勢基準（従来）。
+  front_vehicle_arc_ahead_range_ =
+    this->declare_parameter<double>("front_vehicle_arc_ahead_range", 8.0);
   // 直線とみなす曲率のしきい値。boost_supervisor の straight_kappa_threshold(0.02) は
   // ブースト用に厳しく、追い越しに必要な18m以上の直線が1周に2箇所しか取れない。
   // 0.05 なら3箇所（実測: traj_mincurv.csv より）。
@@ -1183,6 +1194,9 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   //   衝突する。blocking_vehicle_* は front_vehicle_* とは独立に、配列内の全車を
   //   毎tick評価して求める。
   bool found = false;
+  // 選ばれている1台が「経路上（線からの横距離が rival_lateral_tolerance 以内）」か。
+  // 経路上の候補が1台でも現れたら、以後は経路上の候補だけで最至近を競わせる。
+  bool best_on_path = false;
   double best_gap = std::numeric_limits<double>::max();
   double best_lateral = 0.0;
   double best_lateral_rel = 0.0;
@@ -1413,12 +1427,63 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 判定は弧長ではなく自車の姿勢基準で行う（弧長は曲率で符号がぶれる）。
     const double long_rel_for_front =
       ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
-    if (long_rel_for_front <= kFrontMinLongM) {
+
+    // 【遠方はコースが曲がっているので弧長で見る・2026-08-14 追加】
+    // 上の姿勢基準は**近傍では正しい**（真横の車を前走車にしない）。しかし遠方に
+    // 効かせると、**カーブの先に居る車が丸ごと見えなくなる**。コースは周回で曲がって
+    // いるので、弧長で30-40m前方の車は自車の正面には居ない。
+    // ★実測（8レース・bagで再現、「経路上(線から2.0m以内)に前方車が居る」時間に対して）:
+    //     その全員が姿勢基準で消えていた時間 … race141 18.6% / race142 16.0% /
+    //     race129 8.1% / race127 8.1% / 他 2.5-6.1%
+    //     消えていた車の弧長gap … **中央 30.5-40.0m**（＝計画を立てたい距離帯そのもの）
+    // ★切り替え半径の掃引（同8レース、新たに前方車として見えるようになる秒）:
+    //     R=4m 147.0 / R=6m 147.0 / **R=8m 147.0** / R=12m 131.1 / R=20m 63.4
+    //   便益は R<=8 で頭打ち（新たに見える車はすべて8m以遠）なので、
+    //   **近傍の厳格判定を最大限残せる 8m** を既定にする。グリッドの車間は2-4.5mで、
+    //   2026-08-08 の「真横の車が gap=0.00m の前走車になり完全停止」はこの内側の話。
+    // ★病的ケース（弧長では至近 gap<5m なのに空間的に遠い >6m ＝ ヘアピンの向こう側）は
+    //   **全半径で 0.0秒**。この周回にそういう折り返しは存在しない。
+    // front_vehicle_arc_ahead_range=0 で従来（常に姿勢基準）へ切り戻せる。
+    // d_real は上の「挟まれ検知用」ブロック内の局所変数なのでここでは取り直す。
+    const double dist_real = std::hypot(vx_pos - ego_x, vy_pos - ego_y);
+    const bool is_front_vehicle =
+      (front_vehicle_arc_ahead_range_ <= 0.0 || dist_real < front_vehicle_arc_ahead_range_)
+        ? (long_rel_for_front > kFrontMinLongM)   // 近傍: 従来どおり自車の姿勢で
+        : (s_rel > kFrontMinLongM);               // 遠方: 弧長で
+    if (!is_front_vehicle) {
       continue;   // 真横または後ろ。前走車ではない
     }
 
-    if (gap < best_gap) {
+    // 【横に外れた手前の車が、真正面の車を隠す・2026-08-14 race142 で判明】
+    // ここは縦距離(gap)だけで1台に絞り、その1台の lateral を front_vehicle_lateral として
+    // 下流へ流す。ところが IsRivalAhead は
+    //     if (|lateral| > rival_lateral_tolerance(2.0)) return FAILURE;
+    // と、**選ばれた1台だけを見て棄却する**。次の候補へ落ちる経路が無い。
+    // ＝ 線から外れた手前の車が居ると、その後ろの「経路上の車」ごと見えなくなる。
+    // ★race142 の敗因（d2 6.12周 vs 自 6.05周、差24m）:
+    //     t=6.1-10.1 の4秒間、真正面2.5-4.1m に d3 が居るのに OvertakeLayer も
+    //     FollowLayer も IsRivalAhead で FAILURE。最後のフォールバック
+    //     ↩️Lane(オフセット)（gap も速度も見ない）が走り、指令9.60/加速+1.37 の
+    //     フルスロットルのまま追突。実減速 -7.0m/s²（a_min は -2.50）。
+    //     以後 9.6秒 1.39m/s に張り付き＝負け幅(≒3.5秒)を単独で超える。
+    //     隠していたのは d2（1.9m先・線から3.2m外）。最初の 🔥捕捉 は **衝突の1秒後**。
+    // ★頻度（8レース・bagで再現）: 「選ばれた1台が棄却され、かつ45m以内の前方に
+    //   通る候補が別に居た」時間は前方車ありの **0.9-5.2%**（race142 は 4.3%、
+    //   隠された車の縦gap 中央 4.5m ＝ すぐ目の前）。
+    // ここでは経路上の候補を優先する。**経路上の候補が1台も無ければ従来どおり**
+    // 最至近を選ぶので、front_vehicle_* が新たに無効になる場面は生じない。
+    // front_vehicle_path_first=0 で従来動作へ切り戻せる。
+    double rival_lateral_tolerance = 2.0;
+    blackboard_->get("param_rival_lateral_tolerance", rival_lateral_tolerance);
+    const bool on_path = (front_vehicle_path_first_ > 0.0) &&
+      (std::abs(lateral) <= rival_lateral_tolerance);
+
+    // 経路上の候補が現れたら、それまでの「経路外の最至近」は捨てて置き換える。
+    const bool take = on_path ? (!best_on_path || gap < best_gap)
+                              : (!best_on_path && gap < best_gap);
+    if (take) {
       found = true;
+      best_on_path = on_path;
       best_gap = gap;
       best_lateral = lateral;
       best_lateral_rel = lateral_rel;

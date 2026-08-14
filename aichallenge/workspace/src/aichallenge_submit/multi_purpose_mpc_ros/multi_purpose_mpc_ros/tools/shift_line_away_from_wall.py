@@ -47,24 +47,35 @@ ENV = os.path.normpath(os.path.join(
 TRAJ = os.path.join(ENV, "traj_mincurv_opt2.csv")
 COR = os.path.join(ENV, "corridor_t48.csv")
 
-CORE = (34, 62)      # ずらす中核の row 範囲（両端含む）
-TAPER_ROWS = 8       # 前後この行数で 0 へ戻す
-SHIFT_M = -0.35      # 負 = 右（左壁から離れる）
 HALF_W = 0.725
+
+# 【適用済みの区間はここから外すこと】このツールは **加算** で効くので、既に当てた区間を
+# 残したまま再実行すると二重にずれる。
+#   ✅ T1-T2 (row 26-70, s=27-71, 右へ最大0.35m) … commit cd8c6f9 で適用済み。
+#      実測の効果: 壁までのクリアランス +0.21m(平均)、両側検定 p=0.0286。
+#      ⚠️ それでも race142 では s=46.8 で単独の罰速度張り付き 9.6秒が出ている
+#         （ただし原因は壁ではなく **前車への追突**だった。詳細は
+#          memory/front_vehicle_search_was_not_path_based）。
+#
+# 【いま当てる区間】T8（弧長 s=272.1-287.7m、左へ最大0.45m）
+# ここは単独・線上・全開で壁に当たる事象が4件集中した場所（s=277-281）。
+# 右壁が近いので左へ寄せる。左の余裕を 1.90m 以上に保つ制約つきで最大量を決めてある:
+#     右の余裕 中央 1.53 -> **1.98m**   余裕/σ(0.680) 2.26 -> **2.92**
+#     隣接行の差 最大 0.117 m/行（キンクの目安 0.1 前後で許容範囲）
+# プロファイルは弧長基準の raised-cosine を離散化して検証済みの実値。行間隔が
+# 一様でない（0.8-1.1m）ため、row index の cos では再現できない。**この実値を使う。**
+SEGMENT_START_ROW = 277
+SHIFT_PROFILE = [
+    0.067, 0.167, 0.283, 0.383, 0.433,          # 立ち上がり
+    0.450, 0.450, 0.450, 0.450, 0.450, 0.450, 0.450,   # 平坦（s=277.2-282.8）
+    0.433, 0.383, 0.283, 0.167, 0.067,          # 立ち下がり
+]                                                # 正 = 左（右壁から離れる）
 
 
 def shift_profile(n):
     d = np.zeros(n)
-    a, b = CORE
-    for i in range(n):
-        if a <= i <= b:
-            d[i] = SHIFT_M
-        elif a - TAPER_ROWS <= i < a:
-            u = (i - (a - TAPER_ROWS)) / TAPER_ROWS
-            d[i] = SHIFT_M * (1 - math.cos(math.pi * u)) / 2
-        elif b < i <= b + TAPER_ROWS:
-            u = (i - b) / TAPER_ROWS
-            d[i] = SHIFT_M * (1 + math.cos(math.pi * u)) / 2
+    for k, v in enumerate(SHIFT_PROFILE):
+        d[(SEGMENT_START_ROW + k) % n] = v
     return d
 
 
@@ -98,15 +109,16 @@ def main():
     ub2, lb2 = ub0 - d, lb0 - d
 
     m = d != 0.0
+    peak = max(SHIFT_PROFILE, key=abs)
     print(f"ずらす行 {int(m.sum())}/{len(x)}  s={s0[m].min():.1f}-{s0[m].max():.1f}m  "
-          f"最大 {abs(SHIFT_M):.2f}m（右へ）")
+          f"最大 {abs(peak):.2f}m（{'左' if peak > 0 else '右'}へ）")
     print(f"\n{'row':>5}{'s':>7}{'ずらし':>8}{'左壁 前→後':>16}{'右壁 前→後':>16}"
-          f"{'車体端の余裕(左)':>18}")
-    for i in range(CORE[0] - TAPER_ROWS, CORE[1] + TAPER_ROWS + 1, 4):
+          f"{'車体端の余裕(右)':>18}")
+    for i in range(SEGMENT_START_ROW - 2, SEGMENT_START_ROW + len(SHIFT_PROFILE) + 2, 2):
         if not (0 <= i < len(x)):
             continue
         print(f"{i:5d}{s0[i]:7.1f}{d[i]:8.2f}{ub0[i]:8.2f}->{ub2[i]:6.2f}"
-              f"{-lb0[i]:8.2f}->{-lb2[i]:6.2f}{ub2[i]-HALF_W:16.2f}m")
+              f"{-lb0[i]:8.2f}->{-lb2[i]:6.2f}{-lb2[i]-HALF_W:16.2f}m")
 
     print(f"\n曲率 |kappa|: 変更前 中央 {np.median(np.abs(k0)):.4f} / 最大 {np.abs(k0).max():.4f}"
           f"   変更後 中央 {np.median(np.abs(k2)):.4f} / 最大 {np.abs(k2).max():.4f}")
