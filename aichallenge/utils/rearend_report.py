@@ -109,6 +109,13 @@ def bt_counts(run):
         txt = open(f, errors="ignore").read()
     except Exception:
         return None
+    # ★★ 進行の指標（2026-08-15 未明、利用者の指摘で追加。走行の途中で登録）
+    #    「チキンになるのは本末転倒」。罰が減っても遅くなれば負ける。
+    #    罰・接触の指標だけでは「安全になった」と「臆病になった」が区別できない。
+    #    6周に要した秒数（＝レースの結果そのもの）を co-primary に置く。
+    #    ⚠️ 打ち切られた走行は周回数が違うので **1周あたりの秒数**も併記する。
+    import re as _re2
+    laps = [float(x) for x in _re2.findall(r"Lap \d completed! Lap time: ([\d.]+)", txt)]
     # ★追い越しの中断（2026-08-14 夜、ピアの依頼で追加）
     # 緊急制動を早く発火させると「横クリアランスを稼ぐ前に止まる」方向に働く。
     # overtake_time_to_collision が 1.0秒と短いのは永久デッドロックを避けるためで、
@@ -128,6 +135,9 @@ def bt_counts(run):
         "ot_tick": sum(1 for x in srcs if "Overtake" in x),
         "es_tick": sum(1 for x in srcs if "EmergencyStop" in x),
         "interrupt": interrupt,
+        "laps": len(laps),
+        "race_sec": sum(laps) if laps else float("nan"),
+        "sec_per_lap": (sum(laps) / len(laps)) if laps else float("nan"),
     }
 
 
@@ -254,6 +264,11 @@ def summarize(runs, label="", nobag=False):
               f"{sum(c['decline_tick'] for c in bt)/m:.0f} tick/本"
               f"（うち[分離不足] {sum(c['sep_short_tick'] for c in bt)/m:.0f}）"
               f"   着手 {sum(c['commit'] for c in bt)/m:.2f} 回/本")
+        _ok = [c for c in bt if c["laps"] >= 6]
+        print(f"    ★**6周に要した秒数 中央 "
+              f"{statistics.median([c['race_sec'] for c in _ok]):.1f}s "
+              f"({len(_ok)}/{m}本が6周完走)**   "
+              f"1周あたり 中央 {statistics.median([c['sec_per_lap'] for c in bt]):.1f}s")
         print(f"        🔄Overtake {sum(c['ot_tick'] for c in bt)/m:.0f} tick"
               f"   🛑EmergencyStop {sum(c['es_tick'] for c in bt)/m:.0f} tick"
               f"   ★**中断 {sum(c['interrupt'] for c in bt)/m:.2f} 回/本**")
@@ -340,6 +355,18 @@ def main():
         print(f"  罰秒 全体    中央 {statistics.median(sa['total']):.1f} → "
               f"{statistics.median(sb['total']):.1f}   両側 p = {p2:.3f}"
               f"   {'有意' if p2 < 0.05 else '有意でない'}")
+        for key, name in (("race_sec", "★6周の秒数"), ("sec_per_lap", "★1周あたり秒")):
+            if sa.get("bt") and sb.get("bt"):
+                va = [c[key] for c in sa["bt"] if c[key] == c[key]
+                      and (key != "race_sec" or c["laps"] >= 6)]
+                vb = [c[key] for c in sb["bt"] if c[key] == c[key]
+                      and (key != "race_sec" or c["laps"] >= 6)]
+                if va and vb:
+                    _u, _p = mannwhitney(va, vb)
+                    print(f"  {name:14s} 中央 {statistics.median(va):7.1f} → "
+                          f"{statistics.median(vb):7.1f}   両側 p = {_p:.3f}"
+                          f"   {'有意' if _p < 0.05 else '有意でない'}"
+                          f"   ★遅くなったら失敗")
         if sa.get("lock") and sb.get("lock"):
             ul, pl = mannwhitney(sa["lock"], sb["lock"])
             print(f"  ⚠️探索的 横分離<{INTERLOCK_LAT}m の時間  中央 "
