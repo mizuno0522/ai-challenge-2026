@@ -36,6 +36,13 @@ GHOST=${GHOST:-}
 RIVAL_VMAX=${RIVAL_VMAX:-14}
 DEADLINE=${DEADLINE:-800}
 SETTLE=${SETTLE:-20}
+# アームごとに走らせる前処理（ファイルの差し替えなど）。ARM_PRE_A / ARM_PRE_B に
+# シェルコマンドを直接入れる。
+# ⚠️ 環境変数で切れない差分（参照線・コリドーの CSV など）はこれを使う。
+#    異常終了時は下の trap が RESTORE を実行してツリーを戻す。
+ARM_PRE_A=${ARM_PRE_A-}
+ARM_PRE_B=${ARM_PRE_B-}
+RESTORE=${RESTORE-}
 # 前提の検証: "<node>:<param>=<期待値>" を空白区切りで複数
 EXPECT=${EXPECT:-}
 # 妥当性ゲート（memory: control_rate_gate_is_blind_with_selector）
@@ -59,6 +66,20 @@ echo -e "# arm\trun\thz_med\thz_bad\tlaps\tpen_sec\tpen_n\tvalid\tnote" >> "$MAN
 
 bad_streak=0
 
+# 【ツリーを必ず戻す】ファイルを差し替える A/B では、中断時に B のまま残ると
+# 以後の走行・提出が汚染される。exit/INT/TERM のいずれでも戻す。
+cleanup() { [ -n "$RESTORE" ] && eval "$RESTORE" && echo "  [復元] ツリーを戻した"; }
+trap cleanup EXIT INT TERM
+
+apply_arm() {   # $1 = A|B
+  # ⚠️ スペースで分割してはいけない。コマンド自体にスペースが入るので壊れる
+  #    （2026-08-14 に踏んだ: cp の引数が消えて切替が無言で効かなかった）。
+  #    そのため専用の変数 ARM_PRE_A / ARM_PRE_B を使う。
+  [ "$1" = "A" ] && { [ -n "${ARM_PRE_A-}" ] && eval "$ARM_PRE_A"; return; }
+  [ "$1" = "B" ] && { [ -n "${ARM_PRE_B-}" ] && eval "$ARM_PRE_B"; return; }
+  return 0
+}
+
 check_expect() {   # 起動直後に実値を読む。今日4回踏んだ「設定したつもりで効いていない」対策
   [ -z "$EXPECT" ] && return 0
   local C
@@ -80,6 +101,7 @@ check_expect() {   # 起動直後に実値を読む。今日4回踏んだ「設�
 run_one() {   # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アーム名
   local envs=$1 arm=$2 note=""
   make down >/dev/null 2>&1; sleep 3
+  apply_arm "$arm" || { echo "  ❌ アーム $arm の前処理に失敗"; exit 1; }
   # shellcheck disable=SC2086
   env $envs HYBRID_PP=false USE_STUCK_RECOVERY=false \
     make overtake-ab RIVAL_SIMPLE=true RIVAL_GHOST="$GHOST" "RIVAL_VMAX=${RIVAL_VMAX}" \
