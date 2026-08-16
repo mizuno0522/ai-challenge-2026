@@ -513,6 +513,10 @@ void BtNavigatorNode::init_behavior_tree()
   // だけで着手できないデッドロック（A/A 実測で見送りの 35%）が解ける。
   const double overtake_need_room_sep_scale_not_closing =
     this->declare_parameter<double>("overtake_need_room_sep_scale_not_closing", 1.0);
+  // 【横応答時間 T・2026-08-17】着手ゲートは実質 need_room = T*closing + need_sep。
+  // 既定 3.5 は従来どおり。詳しい経緯は l_response を計算している箇所のコメント。
+  const double lateral_response_sec =
+    this->declare_parameter<double>("lateral_response_sec", kLateralResponseSec);
   // 追い越し予定地点の得点で、横余地をどこまで評価するか[m]。1.8 は従来どおりで
   // 挙動不変（＝1.8m以上の候補が全部同点になる）。根拠は update_pass_plan の
   // 「幅の寄与を頭打ちにしない」コメント。
@@ -739,6 +743,7 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
   blackboard_->set("param_overtake_need_room_sep_scale_not_closing",
                    overtake_need_room_sep_scale_not_closing);
+  blackboard_->set("param_lateral_response_sec", lateral_response_sec);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
   // 【既定を 0.0 -> 1.0 へ・2026-08-08】脱出の左右判定に、参照線基準の投影ではなく
@@ -2344,7 +2349,21 @@ void BtNavigatorNode::update_overtake_viability()
     // マニューバ長15mは 8m/s で約1.8秒ぶんしかなく、車が寄り切る前にランプが
     // 終わって相手に到達していた。これが「指令1.80mに対し実横移動0.25m
     // (比0.06)」の正体で、Q[e_psi] は無関係だった。
-    const double l_response = ego_speed * kLateralResponseSec;
+    // 【2026-08-17】この定数ひとつが着手ゲート全体を決めていることが分かったので
+    // 外から動かせるようにする（既定 3.5 = 従来どおり）。
+    // l_response が支配的な領域では need_room が次まで簡約される:
+    //     need_room = l_eff*closing_ratio + need_sep
+    //               = (ego*T)*(closing/ego) + need_sep
+    //               = **T * closing + need_sep**          ← ego_speed が消える
+    // 実測（現行ビルド42本）の見送り[寄り切り距離不足]・走行中 1269件で
+    //     closing 中央 2.60 → 3.5*2.60 + 1.45 = **10.7m** = need_room 中央 10.70m と一致。
+    // ⚠️ T=3.5 は「50%到達 3.50秒」の実測と一致しており、**ゲートの較正は正しい**。
+    //    ただしその実測は指令自体が offset_d/T に律速された状態で取っているので、
+    //    「車の限界」なのか「指令の設定」なのかは観測データでは分離できない
+    //    （l_eff = ego*T なので l_eff と速度が構造的に完全交絡する）。走らせるしかない。
+    const double lat_response_sec =
+      bb_double(blackboard_, "param_lateral_response_sec", kLateralResponseSec);
+    const double l_response = ego_speed * lat_response_sec;
     const double l_need = std::max(l_accel, l_response);
     // 【停止した相手には幾何的な下限まで下げる・2026-08-02 実測で追加】
     // kMinManeuverLength=5.0m は「横応答に要する時間」を距離へ換算した下限だが、
