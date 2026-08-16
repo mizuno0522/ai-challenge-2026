@@ -21,6 +21,12 @@ trap cleanup_rosbag EXIT SIGINT SIGTERM
 source "/aichallenge/workspace/install/setup.bash"
 
 # Topics with data (excluding 0-message topics from original bag)
+# ⚠️⚠️ **このスクリプトはレース実行時には使われていない。**
+#   実際に記録を起動するのは autostart_orchestrator_node.py:562 で、トピック一覧は
+#   aichallenge_system/autostart_orchestrator_py/config/autostart_orchestrator.param.yaml
+#   の `rosbag_topics`。**そちらを編集すること。**
+#   2026-08-11 にここへ gear_cmd を足したが実行経路ではなかったため5日間記録されず、
+#   脱出の診断で「後退指令が0%」という誤った所見を出しかけた（2026-08-16 に発見）。
 TOPICS=(
     "/control/command/control_cmd"
     # 【2026-08-11 追加】脱出の前進相で車が後退したままだったのを race88 で見つけたが、

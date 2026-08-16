@@ -16,6 +16,13 @@
     capture_stop_timeout_sec: 60.0
     rosbag_topics:
       - /control/command/control_cmd
+      # 【2026-08-16 追加】**後退はギアで表現される**（AWSIM は REVERSE + 正の speed で下がる）。
+      # control_cmd の速度は常に非負なので、これが無いと**前進と後退の区別がつかない**。
+      # 2026-08-11 に同じ理由で utils/record_rosbag.bash へ追加されていたが、
+      # **実際に走るのはこちらの一覧**（autostart_orchestrator_node.py:562 が読む）で、
+      # 編集先が実行されないファイルだったため5日間記録されていなかった。
+      # 実害: 脱出の診断で「後退指令が0%」という誤った所見を出しかけた（2026-08-16）。
+      - /control/command/gear_cmd
       - /clock
       - /localization/acceleration
       - /localization/kinematic_state
