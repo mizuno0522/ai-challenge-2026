@@ -508,6 +508,11 @@ void BtNavigatorNode::init_behavior_tree()
   // 根拠は kMinSepFloorDefaultM のコメント。
   const double min_overtake_clearance_floor =
     this->declare_parameter<double>("min_overtake_clearance_floor", kMinSepFloorDefaultM);
+  // 【接近していないときに need_sep を縦の要求へ足すか・2026-08-17】
+  // 既定 1.0 で従来どおり。0.0 にすると「横は足りているのに縦が 0.2m 足りない」
+  // だけで着手できないデッドロック（A/A 実測で見送りの 35%）が解ける。
+  const double overtake_need_room_sep_scale_not_closing =
+    this->declare_parameter<double>("overtake_need_room_sep_scale_not_closing", 1.0);
   // 追い越し予定地点の得点で、横余地をどこまで評価するか[m]。1.8 は従来どおりで
   // 挙動不変（＝1.8m以上の候補が全部同点になる）。根拠は update_pass_plan の
   // 「幅の寄与を頭打ちにしない」コメント。
@@ -732,6 +737,8 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_blockade_cluster_gap", blockade_cluster_gap);
   blackboard_->set("param_min_overtake_clearance", min_overtake_clearance);
   blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
+  blackboard_->set("param_overtake_need_room_sep_scale_not_closing",
+                   overtake_need_room_sep_scale_not_closing);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
   // 【既定を 0.0 -> 1.0 へ・2026-08-08】脱出の左右判定に、参照線基準の投影ではなく
@@ -2390,7 +2397,35 @@ void BtNavigatorNode::update_overtake_viability()
     } else {
       closing_ratio = 1.0;                       // 遅いのに詰めている＝最悪を仮定
     }
-    const double need_room = l_eff * closing_ratio + need_sep;
+    // 【接近していないときの need_sep を縦の要求から外せるようにする・2026-08-17】
+    // need_sep は **横方向**の必要分離（min_overtake_clearance = 両車の半幅の和 + 余裕）
+    // だが、それがそのまま **縦方向**の要求 need_room に足され、gap（縦距離）と
+    // 比較されている。接近速度が 0 のとき closing_ratio=0 なので第1項が消え、
+    //     need_room = need_sep
+    // ＝ **横の量を縦の要求として課す**だけの式に退化する。横の要求は既に
+    // (2) sep >= sep_required が見ており、二重かつ単位が違う。
+    //
+    // 実測（A/A 8走行、着手見送り 428件）:
+    //     横の分離は足りている              342件 (80%)
+    //     自車が停止(ego<0.5)               157件 (37%)
+    //     **横は足りる・停止・縦が足りない  149件 (35%)**
+    //       そのとき gap 中央 1.00m / need_room 中央 1.20m / **不足 0.20m**
+    //       横の分離は 4.55m（要求 1.20m）で **3.8倍も余っている**
+    // 停止しているので gap は自然には開かず、この条件は二度と満たされない。
+    //
+    // 同じ型のデッドロックは過去に3回、個別に潰されている:
+    //   2026-08-02 closing_ratio を 1.0 に倒していた（gap=4.98 対 need_room=5.00、2cm差）
+    //   2026-08-02 min_len が速度0で過大（gap=3.9 対 need_room=6.5）
+    //   2026-08-08 stop_dist の 2.5m（gap=2.0、211.2秒停止）
+    // **これはその最後の残り。**
+    //
+    // ⚠️ 既定 1.0 は従来どおり（need_sep を満額で足す）。0.0 で外す。
+    //    外しても横の分離は (2) が担保するので、真横に並ぶ危険は増えない。
+    const double not_closing_sep_scale =
+      bb_double(blackboard_, "param_overtake_need_room_sep_scale_not_closing", 1.0);
+    const double need_sep_room =
+      (closing_ratio <= 0.0) ? need_sep * not_closing_sep_scale : need_sep;
+    const double need_room = l_eff * closing_ratio + need_sep_room;
 
     // (4) 断念しても追突せずに済むか。bt_navigator は MPC の減速度を知らないので
     //     専用パラメータで持つ（MPC の a_min より必ず保守的に）。
@@ -2538,7 +2573,7 @@ void BtNavigatorNode::update_overtake_viability()
     // need_room 中央9.4m。不足2.5m はほぼ倍率ぶんの水増しだった。
     // 倍率が無ければ着手できたのなら、その倍率は害でしかないので戻す。
     if (!viable && retry_scale > 1.0 && (sep >= need_sep) && (gap >= stop_dist)) {
-      const double need_room_unscaled = l_eff_unscaled * closing_ratio + need_sep;
+      const double need_room_unscaled = l_eff_unscaled * closing_ratio + need_sep_room;
       if (gap >= need_room_unscaled) {
         blackboard_->set("overtake_retry_reset", true);
         RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
