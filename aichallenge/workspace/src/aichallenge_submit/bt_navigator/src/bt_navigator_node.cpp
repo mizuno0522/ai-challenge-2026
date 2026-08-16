@@ -515,8 +515,10 @@ void BtNavigatorNode::init_behavior_tree()
     this->declare_parameter<double>("overtake_need_room_sep_scale_not_closing", 1.0);
   // 【横応答時間 T・2026-08-17】着手ゲートは実質 need_room = T*closing + need_sep。
   // 既定 3.5 は従来どおり。詳しい経緯は l_response を計算している箇所のコメント。
+  // ⚠️ 既定値は下の kLateralResponseSec と**同じ値**にすること。あちらは無名名前空間で
+  //    この関数より後に宣言されているので、ここからは参照できない。
   const double lateral_response_sec =
-    this->declare_parameter<double>("lateral_response_sec", kLateralResponseSec);
+    this->declare_parameter<double>("lateral_response_sec", 3.5);
   // 追い越し予定地点の得点で、横余地をどこまで評価するか[m]。1.8 は従来どおりで
   // 挙動不変（＝1.8m以上の候補が全部同点になる）。根拠は update_pass_plan の
   // 「幅の寄与を頭打ちにしない」コメント。
