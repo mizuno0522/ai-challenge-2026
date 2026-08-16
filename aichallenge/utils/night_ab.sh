@@ -170,10 +170,24 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
         echo "  ❌ アーム $arm の前処理に失敗"
         exit 1
     }
+    # ⚠️【起動に時間制限を掛ける・2026-08-16 に追加】**7時間を失った原因はここ**。
+    #    AWSIM が起動時に mono クラッシュすると `make overtake-ab` が返ってこず、
+    #    下の DEADLINE の待機ループに**一度も入らない**ので永久に止まる。
+    #    実測: 16:46 に起動 → シーン未ロードのまま Autoware だけが 7時間回り続けた。
+    #    起動は通常60秒以内なので 300秒で切る。
     # shellcheck disable=SC2086
-    env $envs HYBRID_PP=false USE_STUCK_RECOVERY=false \
+    if ! timeout 300 env $envs HYBRID_PP=false USE_STUCK_RECOVERY=false \
         make overtake-ab RIVAL_SIMPLE=true RIVAL_GHOST="$GHOST" "RIVAL_VMAX=${RIVAL_VMAX}" \
-        >/dev/null 2>&1
+        >/dev/null 2>&1; then
+        echo "  ❌ 起動が300秒で完了しなかった。この走行を飛ばす"
+        make down >/dev/null 2>&1
+        bad_streak=$((bad_streak + 1))
+        [ "$bad_streak" -ge "$ABORT_AFTER" ] && {
+            echo "  ❌ 起動失敗が続いた。中止"
+            exit 1
+        }
+        return 0
+    fi
 
     local RUN LOG start
     # 最新の走行ディレクトリ。ls を使うと shellcheck(SC2010/SC2012) に掛かるうえ、
@@ -206,6 +220,15 @@ run_one() { # $1 = 環境変数の並び（例 "USE_MPPI=true"）, $2 = アー�
     local sim_dead=""
     while true; do
         grep -q 'Lap 6 completed' "$LOG" 2>/dev/null && break
+        # 【mono クラッシュを検出する・2026-08-16 に追加】
+        # AWSIM が mono クラッシュするとシーンのロードに到達せず、コンテナは生きたまま
+        # Autoware だけが回り続ける。終了コードでは捕まらない。
+        # ⚠️ awsim.log の更新停止は使えない（**正常な走行でも 1777 バイトで止まる**）。
+        if [ -n "${RUN-}" ] && ls "output/${RUN}"/mono_crash*.blob >/dev/null 2>&1; then
+            sim_dead=1
+            echo "  ❌ AWSIM が mono クラッシュ（mono_crash blob）。この走行を無効にする"
+            break
+        fi
         if ! docker ps --format '{{.Names}}' | grep -q 'simulator'; then
             # ⚠️【exit 0 でも無効にする・2026-08-15 に再修正】
             #    一度「exit 0 なら AWSIM の自前 timeout による正常終了」として
