@@ -102,7 +102,16 @@ def bt_counts(run):
     実際の行（2026-08-14 確認）:
       🔥 前方 0.00m のライバルを捕捉。追い越しロジックを許可します。   ← tick ごと
       🔎 着手見送り: [分離不足] (gap=38.7m, sep=1.16m/1.20m, ...)       ← tick ごと
-      OVERTAKE ACTIVE: target_speed=... min_overtake_clearance=1.20m   ← 着手の瞬間
+      🔄 Overtaking. offset -2.15/0.00m (... gap=4.02m, closing=-4.45m/s ...)  ← tick ごと
+
+    ⚠️【2026-08-17 訂正】着手を `OVERTAKE ACTIVE:` で数えていたのは**誤り**。
+      これは bt_navigator_node.cpp:985 の **ノード起動時の設定バナー**で、
+      実戦42本すべてで **ちょうど1件/本**（＝走行内容に依らない定数）。
+      A/B の副指標「着手 1.00 → 1.00 回/本」は差が出ないのではなく
+      **構造上つねに 1.00** で、何も測っていなかった。
+      正しい着手＝`🔄 Overtaking.` 行の**連続塊の先頭**（2秒以上の空白で区切る）。
+      実戦42本で **21.9回/本**（速度4.0m/s以上での着手も 10.1回/本ある）。
+      → 「速度が乗った状態では着手できない」という仮説も、これで**否定**される。
     """
     f = os.path.join(run, "d1/autoware.log")
     try:
@@ -127,11 +136,27 @@ def bt_counts(run):
     srcs = _re.findall(r"出所=(\S+)", txt)
     interrupt = sum(1 for i in range(1, len(srcs))
                     if "Overtake" in srcs[i - 1] and "EmergencyStop" in srcs[i])
+    # 着手＝🔄 Overtaking. の連続塊の先頭。2秒以上あいたら別の着手とみなす。
+    # 併せて「速度が乗った状態(>=4.0m/s)での着手」も出す。臆病化の検査に使う。
+    ot_ts = [(float(t), float(v))
+             for t, v in _re.findall(
+                 r"\[(\d+\.\d+)\].*?🔄 Overtaking\..*?ego_speed=([\d.]+)m/s", txt)]
+    commit = 0
+    commit_fast = 0
+    prev = -1e9
+    for t, v in ot_ts:
+        if t - prev > 2.0:
+            commit += 1
+            if v >= 4.0:
+                commit_fast += 1
+        prev = t
     return {
         "detect_tick": txt.count("🔥 前方"),
         "decline_tick": txt.count("🔎 着手見送り"),
         "sep_short_tick": txt.count("[分離不足]"),
-        "commit": txt.count("OVERTAKE ACTIVE:"),
+        "commit": commit,
+        "commit_fast": commit_fast,
+        "banner": txt.count("OVERTAKE ACTIVE:"),  # 起動バナー。1でなければログ欠損
         "ot_tick": sum(1 for x in srcs if "Overtake" in x),
         "es_tick": sum(1 for x in srcs if "EmergencyStop" in x),
         "interrupt": interrupt,
@@ -378,7 +403,8 @@ def main():
                   f"{statistics.median(sa['tail']):.1f} → {statistics.median(sb['tail']):.1f} s/本"
                   f"   両側 p = {pt:.3f}   （事前登録ではない）")
         for key, name in (("detect_tick", "🔥検知"), ("sep_short_tick", "[分離不足]"),
-                          ("commit", "着手"), ("ot_tick", "🔄Overtake滞在"),
+                          ("commit", "着手"), ("commit_fast", "★4m/s以上での着手"),
+                          ("ot_tick", "🔄Overtake滞在"),
                           ("es_tick", "🛑EmergencyStop滞在"),
                           ("interrupt", "★追い越しの中断")):
             if sa.get("bt") and sb.get("bt"):
