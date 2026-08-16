@@ -72,6 +72,48 @@ def read_manifest(path):
     return rows
 
 
+_WALL_CACHE = {}
+
+
+def _wall_near(run_dir):
+    """走行中に壁のそばに居た時間の割合[%]。占有格子の距離変換で測る。
+
+    真値（result-details.json の wall 罰件数）との Spearman は **0.868**（走行中）。
+    閾値 0.65m は「中心から壁まで」。⚠️ 占有格子は膨張している可能性が高く
+    （0.65m に床が無く 0m にスパイクがある）、**接触時間そのものではない**。
+    """
+    import glob as _g
+    import re as _r
+
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import distance_transform_edt
+
+    import overtake_ab_report as _O
+    if "dist" not in _WALL_CACHE:
+        y = (_O.ENV / "occupancy_grid_map.yaml").read_text()
+        _WALL_CACHE["org"] = [float(v) for v in _r.findall(r"^- ([-\d.]+)", y, _r.M)]
+        _WALL_CACHE["res"] = float(_r.search(r"resolution: ([\d.]+)", y).group(1))
+        img = np.array(Image.open(_O.ENV / "occupancy_grid_map.pgm"))
+        _WALL_CACHE["dist"] = distance_transform_edt(~(img < 100)) * _WALL_CACHE["res"]
+    dist = _WALL_CACHE["dist"]
+    org, res = _WALL_CACHE["org"], _WALL_CACHE["res"]
+    h, w = dist.shape
+    bags = (_g.glob(os.path.join(run_dir, "d1/rosbag2_autoware*/*.mcap"))
+            + _g.glob(os.path.join(run_dir, "d1/rosbag2_autoware.mcap")))
+    if not bags:
+        return float("nan")
+    ego, _ = _O.read_bag(bags[0])
+    if len(ego) < 1000:
+        return float("nan")
+    col = ((ego[:, 2] - org[0]) / res).astype(int)
+    row = (h - 1 - (ego[:, 3] - org[1]) / res).astype(int)
+    ok = (row >= 0) & (row < h) & (col >= 0) & (col < w)
+    d = dist[row[ok], col[ok]]
+    v = ego[ok, 1]
+    return float(100.0 * ((d < 0.65) & (v >= 1.0)).mean())
+
+
 def metrics(run):
     """1走行ぶんの指標。ログが無ければ None。"""
     d = os.path.join("output", run)
@@ -92,6 +134,17 @@ def metrics(run):
             out["room_short_tick"] = txt.count("[寄り切り距離不足]")
     except Exception as e:  # noqa: BLE001
         print(f"  ⚠️ bt_counts 失敗 {run}: {e}")
+    # 壁の指標（bag が要るので重い。--wall を付けたときだけ）。
+    # 【なぜ罰秒でなくこれか・2026-08-17】`result-details.json` の wall 罰秒は
+    # ばらつきが大きい。占有格子で測った「壁の近くを走っている時間」は
+    # **壁罰件数との Spearman が 0.868**（走行中・14走行）で、指標として鋭い。
+    # ⚠️ 物理的な接触条件は d≈0 のほうが近い（0.65m に床が無く 0m にスパイクがある）。
+    #    これは「接触時間」ではなく **「壁の近くを走っている時間」** と読むこと。
+    if os.environ.get("PAIRED_WALL"):
+        try:
+            out["wall_near_frac"] = _wall_near(d)
+        except Exception as e:  # noqa: BLE001
+            print(f"  ⚠️ 壁指標 失敗 {run}: {e}")
     try:
         from approach_report import summarize
         s = summarize(log)
@@ -110,6 +163,7 @@ LABELS = [
     ("commit", "★着手回数", False),
     ("commit_fast", "★4m/s以上での着手", False),
     ("stopped_frac", "★接近中に止まった率", True),
+    ("wall_near_frac", "★壁のそばを走った時間%", True),
     ("sec_per_lap", "★1周あたり秒", True),
     ("race_sec", "総秒数", True),
     ("laps", "周回数", False),
