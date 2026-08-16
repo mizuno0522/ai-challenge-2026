@@ -1738,3 +1738,57 @@ GUARD_FILES（bt_navigator バイナリの md5）に引っかかり、進行中�
 記録するよう `autostart_orchestrator.param.yaml` に追加済み（2026-08-16）。
 **REVERSE ギアが出ている区間 = 脱出**なので、bag だけで (i) を分離できる。
 ⚠️ 測ったbag(08-15)にはまだこのトピックが無い。**次に回す走行から使える。**
+
+---
+
+## 手順書: 17:00 以降（2026-08-17 08:15 に用意。実行時に迷わないため）
+
+### ① デッドロック A/B の集計（走行なし・数分）
+
+    python3 aichallenge/utils/paired_report.py output/deadlock_ab_20260817-071948.manifest
+
+⚠️ **事前登録の順で読む**。まず★操作チェック `[寄り切り距離不足]` が B で減っているか。
+減っていなければ、主指標に差があってもそれは変更の効果ではない。
+⚠️ `night_report.py`（Mann-Whitney／プール）**では判定しない**。A/A でプール p=0.053 が出ている。
+
+### ② 別セッションの (b) に 5分譲る（約束済み）
+
+### ③ ビルド（走行中はできなかったもの）
+
+    docker build --target eval -t aichallenge-2025-eval .   # ← eval を測るなら必須
+    make autoware-build                                      # bt_navigator の変更を焼く
+
+⚠️ [[make_eval_runs_a_baked_image]]: eval は作業ツリーをマウントしない。
+
+### ④ A/A パイロット: 事象率が 10-11 ep/本 に乗るか（別セッションの提案）
+
+分散の8割は「1本あたりの事象数が少ない」ことから来ている（別セッションの分解）。
+**7 → 10-11 ep/本 にすれば 50%削減が 36ペア → 26ペア**で一晩に収まる。
+⚠️ **12倍は要らない。母集団を変える量は小さいほど良い。**
+クラウド実戦が 11-14 ep/本 なので、**これは実戦へ近づける方向**。
+
+    GHOST=ghost_race130_d3.csv RIVAL_VMAX=11 PAIRS=3 \
+      MAN=output/aa_rate_$(date +%Y%m%d-%H%M%S).manifest \
+      bash aichallenge/utils/night_ab.sh          # ← 両アームとも前処理なし＝A/A
+
+    判定: python3 aichallenge/utils/approach_report.py output/<各run>
+          **接近回数/本 が 10-11 に乗ったか**。乗らなければ RIVAL_VMAX をもう一段下げる。
+
+### ⑤ 本番: 横応答 T の A/B（26ペア）
+
+    ARM_PRE_A="git checkout -- 'aichallenge/workspace/src/aichallenge_submit/bt_navigator/config/racing.yaml'"
+    ARM_PRE_B="git checkout -- 'aichallenge/workspace/src/aichallenge_submit/bt_navigator/config/racing.yaml' && \
+               sed -i '/^  ros__parameters:$/a\\    lateral_response_sec: 2.0' \
+               'aichallenge/workspace/src/aichallenge_submit/bt_navigator/config/racing.yaml'"
+    EXPECT_A=/planning/scenario_planning/bt_navigator_node:lateral_response_sec=3.5
+    EXPECT_B=/planning/scenario_planning/bt_navigator_node:lateral_response_sec=2.0
+
+⚠️ **事前登録どおり、判定は `paired_report.py`**。★操作チェックは
+「`[寄り切り距離不足]` が B で減り、**着手回数（修正後の定義）が増える**」。
+⚠️ 旧定義の `OVERTAKE ACTIVE` は起動バナーで**つねに 1.00**。使わない。
+⚠️ 基準率が変わるので、**効果は率の比で読む。絶対値は実戦へ外挿しない。**
+
+### ⑥ ついでに取れるもの（追加走行ゼロ）
+
+④⑤ で回す走行の bag には **`/control/command/gear_cmd`** が入る（2026-08-16 に追加済み）。
+**REVERSE 区間＝脱出**として、「壁重なり 2.87%（走行中）」が脱出由来かを bag だけで分離できる。
