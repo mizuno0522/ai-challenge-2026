@@ -497,8 +497,23 @@ BT::NodeStatus IsStuck::tick()
         // ⚠️ 上位は判定量に path（経路長）を使い disp（変位）は使わないと
         //    パラメータで明示している（spin_exit_use_displacement=false）。
         //    こちらの解除条件を min_progress_ 基準にしたのと同じ結論。
+        // 【諦めの距離閾値が、この相構成では構造的に届かない・2026-08-17 実測】
+        // 実戦42本の『諦め』246件の正味移動は **二峰性**:
+        //     0.0-0.5m  **30.5%**（本当に詰まっている）
+        //     4.5-5.0m  **36.2%**（＝閾値 5.0m に 1-50cm 届かず打ち切られている）
+        //     ★正味 4.5m 以上 動いていたのに諦めた件が **49.2%**
+        // 相の実測は 後退 中央 2.03m / 前進 中央 0.21m ＝ 1サイクル(約6.5秒)の正味 約1.8m。
+        // 12秒 ≒ 1.85サイクル ≒ 正味 **約3.3m** なので、**5.0m は12秒では構造的に届かない**。
+        // ＝「進捗なし」の判定が、進捗の有無ではなく **ほぼ必ず成立する条件**になっている。
+        // 諦めた後は 8秒の抑止に入り、そこは実車速 0.00m/s の死に時間
+        // （[[giveup_cooldown_is_dead_time]]）。動けている脱出を切ってそこへ落としている。
+        // ⚠️ 既定は 5.0（従来どおり）。下げると「本当に詰まっている 0.5m 未満」だけが
+        //    諦めの対象になり、動けている脱出は 18秒の無条件上限まで続く。
+        const double giveup_m =
+          get_blackboard_double(config().blackboard, "param_escape_giveup_progress_m",
+                                kEscapeGiveUpM);
         const bool hard_cap = engaged_elapsed_ >= kEscapeHardCapSec;
-        if ((engaged_elapsed_ >= kEscapeGiveUpSec && moved < kEscapeGiveUpM) || hard_cap) {
+        if ((engaged_elapsed_ >= kEscapeGiveUpSec && moved < giveup_m) || hard_cap) {
           // 同じ場所で諦めを繰り返すほど抑止を延ばす（race80 は8秒抑止では足りず
           // 15回の諦めを繰り返して390秒張り付いた）。上限は kMaxGiveUpSuppressSec。
           static rclcpp::Clock giveup_clock(RCL_STEADY_TIME);
@@ -513,7 +528,7 @@ BT::NodeStatus IsStuck::tick()
                       "🏳️ 脱出を諦める(%s): %.0f秒かけて正味 %.2fm しか動けていない"
                       "（上限%.0f秒/%.1fm、無条件上限%.0f秒）。通常走行へ返し、%.0f秒は再発動しない",
                       hard_cap ? "上限" : "進捗なし",
-                      engaged_elapsed_, moved, kEscapeGiveUpSec, kEscapeGiveUpM,
+                      engaged_elapsed_, moved, kEscapeGiveUpSec, giveup_m,
                       kEscapeHardCapSec, giveup_suppress_s_);
           engaged_ = false;
           engaged_elapsed_ = 0.0;

@@ -777,6 +777,13 @@ void BtNavigatorNode::init_behavior_tree()
   // 0 で従来動作。詳細は condition_nodes.cpp の IsStuck::tick() のコメント。
   blackboard_->set("param_escape_giveup_release_stopped_sec",
                    this->declare_parameter<double>("escape_giveup_release_stopped_sec", 2.0));
+  // 【諦めの距離閾値・2026-08-17】既定 5.0 は従来どおり。実戦42本の『諦め』246件は
+  // 正味移動が二峰性（0.0-0.5m が 30.5% / 4.5-5.0m が 36.2%）で、**4.5m 以上動いて
+  // いたのに諦めた件が 49.2%**。相の実測（後退2.03m / 前進0.21m ＝ 1サイクル約1.8m）
+  // から 12秒で出せる正味は約3.3m なので、**5.0m は構造的に届かない**。
+  // 下げると「本当に詰まっている」ときだけ諦める。詳細は condition_nodes.cpp。
+  blackboard_->set("param_escape_giveup_progress_m",
+                   this->declare_parameter<double>("escape_giveup_progress_m", 5.0));
   // 【脱出方向の反転を止める・2026-08-09 race66 の壁接触の分類で追加】
   // 壁への接触は全部リカバリー中の這い速度(1.10-1.20m/s)で起きており、原因は
   // free_space_* のノイズで脱出方向が反転して車が左右に振られること。
