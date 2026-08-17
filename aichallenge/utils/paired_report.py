@@ -5,7 +5,7 @@
 `night_report.py` は Mann-Whitney（**プール比較**）で判定していた。しかし A/A
 （処置なしで両アームを同一設定にした帰無実験）で
 
-    プール比較   p = **0.053**   ← 処置が無いのに有意すれち
+    プール比較   p = **0.053**   ← 処置が無いのに有意すれすれ
     ペア内差分   p = 0.302
 
 が出ている。走行は時間とともにドリフトする（マシンの状態・相手の挙動）ので、
@@ -258,7 +258,8 @@ def metrics(run):
         c = bt_counts(d)
         if c:
             for k in ("commit", "commit_fast", "decline_tick", "sep_short_tick",
-                      "interrupt", "laps", "race_sec", "sec_per_lap"):
+                      "interrupt", "laps", "race_sec", "sec_per_lap",
+                      "worst_lap", "lap_spread"):
                 if k in c:
                     out[k] = c[k]
             # 操作チェック用。事前登録どおり [寄り切り距離不足] が B で減ること。
@@ -309,6 +310,8 @@ LABELS = [
     ("wall_near_frac", "壁のそば%(前進のみ)", True),
     ("wall_near_absv", "壁のそば%(|v|)", True),
     ("sec_per_lap", "★1周あたり秒", True),
+    ("worst_lap", "★最悪ラップ秒（裾）", True),
+    ("lap_spread", "  ラップの幅（裾）", True),
     ("race_sec", "総秒数", True),
     ("laps", "周回数", False),
     ("interrupt", "追い越しの中断", True),

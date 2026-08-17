@@ -161,6 +161,13 @@ def bt_counts(run):
         "es_tick": sum(1 for x in srcs if "EmergencyStop" in x),
         "interrupt": interrupt,
         "laps": len(laps),
+        # ★裾で判定する（2026-08-17）。相手との差は中央値ではなく裾にある:
+        #   我々の停滞区間(>=10秒)は 清走 0件 / 崩れた回 4-5件、相手 0-1件/レース。
+        #   ＝ 相手は「我々の良い回」と同水準で、**我々の悪い回だけが外れている**。
+        #   ペア内差分の中央値で見ると裾の改善は埋もれるので、最悪ラップを併記する。
+        #   利用者の方針 [[stability_beats_speed]]「判定は平均でなく最悪ラップ・分散・失点数で」。
+        "worst_lap": max(laps) if laps else float("nan"),
+        "lap_spread": (max(laps) - min(laps)) if len(laps) > 1 else float("nan"),
         "race_sec": sum(laps) if laps else float("nan"),
         "sec_per_lap": (sum(laps) / len(laps)) if laps else float("nan"),
     }
