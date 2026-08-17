@@ -211,7 +211,16 @@ def _escape_metrics(log):
         during = any(pinned(k) for k in range(a, b + 1))
         if during and not before:
             newpin += 1
+    # ★裾の指標（2026-08-17）。0-2周は稀すぎて26ペアでは検出できないが、
+    #   |v|<0.1 の割合は tick 単位なので標本が多く、清走と崩れた回で **3.1% 対 11.3%**
+    #   と分離が良い（別セッションが相手と閾値を揃えて実測）。相手は 2.8-3.7% で
+    #   **我々の清走と区別がつかない**＝「能力の差ではなく、たまに壊れることの差」。
+    vs = [abs(x[2]) for x in seq]
+    slow01 = 100.0 * sum(1 for v in vs if v < 0.1) / len(vs)
+    slow10 = 100.0 * sum(1 for v in vs if v < 1.0) / len(vs)
     return {
+        "slow_frac_01": float(slow01),
+        "slow_frac_10": float(slow10),
         "escape_n": len(eps),
         "escape_sec": float(sum(seq[b][0] - seq[a][0] for a, b in eps)),
         "escape_newpin_frac": float(100.0 * newpin / len(eps)),
@@ -311,6 +320,8 @@ LABELS = [
     ("wall_near_absv", "壁のそば%(|v|)", True),
     ("sec_per_lap", "★1周あたり秒", True),
     ("worst_lap", "★最悪ラップ秒（裾）", True),
+    ("slow_frac_01", "★|v|<0.1 の割合%（裾）", True),
+    ("slow_frac_10", "  |v|<1.0 の割合%", True),
     ("lap_spread", "  ラップの幅（裾）", True),
     ("race_sec", "総秒数", True),
     ("laps", "周回数", False),
