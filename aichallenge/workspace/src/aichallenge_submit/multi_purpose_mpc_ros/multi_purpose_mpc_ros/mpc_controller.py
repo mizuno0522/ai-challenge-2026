@@ -515,6 +515,12 @@ class MPCController(Node):
             self.declare_parameter("escape_min_phase_m", self.ESCAPE_MIN_PHASE_M)
             self.declare_parameter("reverse_dist_escalate", self.REVERSE_DIST_ESCALATE)
             self.declare_parameter("reverse_dist_cap", self.REVERSE_DIST_CAP)
+            # 【2026-08-17】streak の窓。bt_navigator の諦め抑止が連鎖で 8→14.4→25.9→40秒
+            # と伸びるため、20秒だと**連鎖した瞬間に streak がリセットされ、
+            # 「失敗するたびに後退を伸ばす」機構が本当に詰まった場面でだけ死ぬ**。
+            # 実測: distance limit は42本全部で 3.0m（エスカレーション発火 0 回）、
+            # time limit の最大 4.1s = streak 1 相当。2 以上に到達した痕跡が無い。
+            self.declare_parameter("reverse_streak_reset_sec", self.REVERSE_STREAK_RESET_SEC)
 
         def param_cb(parameters):
             cfg_mpc = self._cfg.mpc # type: ignore
@@ -683,7 +689,8 @@ class MPCController(Node):
                                      "reverse_max_distance", "reverse_max_duration",
                                      "reverse_cooldown", "escape_fwd_speed",
                                      "escape_min_phase_sec", "escape_min_phase_m",
-                                     "reverse_dist_escalate", "reverse_dist_cap")
+                                     "reverse_dist_escalate", "reverse_dist_cap",
+                                     "reverse_streak_reset_sec")
                       and param.type_ == Parameter.Type.DOUBLE):
                     # 次の tick から効く。実行中の後退にも即座に反映されるが、
                     # 距離・時間上限は開始時ではなく毎tick比較なので途中で縮めれば
@@ -701,6 +708,7 @@ class MPCController(Node):
                         "escape_fwd_launch_mps": "ESCAPE_FWD_LAUNCH_MPS",
                         "reverse_dist_escalate": "REVERSE_DIST_ESCALATE",
                         "reverse_dist_cap": "REVERSE_DIST_CAP",
+                        "reverse_streak_reset_sec": "REVERSE_STREAK_RESET_SEC",
                     }[param.name]
                     setattr(self, attr, float(param.value))
                     self.get_logger().warn(f"{attr} was updated to '{param.value}'")
