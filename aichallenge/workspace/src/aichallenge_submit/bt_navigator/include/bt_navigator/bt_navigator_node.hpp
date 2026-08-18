@@ -316,6 +316,13 @@ private:
   // 素の走行可能幅を引くのに使う（詳細はそちらのコメント）。未確定なら false。
   size_t corridor_ego_idx_ = 0;
   bool corridor_ego_idx_valid_ = false;
+  // 【禁止帯・2026-08-18】累積弧長と状態。既定 -1 ＝ 無効。
+  std::vector<double> corridor_arc_;
+  double overtake_forbid_s_min_ = -1.0;
+  double overtake_forbid_s_max_ = -1.0;
+  bool in_forbid_band_ = false;
+  bool rival_dead_ = false;
+  double rival_slow_since_ = -1.0;
   // 追い越しの着手判定を「相手が居る地点」の幅で行う[m]。0 で従来（自車位置の幅）。
   double overtake_gate_pass_point_span_m_ = 6.0;
   // 前走車を選ぶとき「経路上（線からの横距離が rival_lateral_tolerance 以内）」の車を

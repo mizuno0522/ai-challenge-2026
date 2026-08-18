@@ -236,6 +236,17 @@ void BtNavigatorNode::load_corridor(const std::string & path)
     CorridorPoint c{};
     if (iss >> c.x >> c.y >> c.ub >> c.lb) { corridor_.push_back(c); }
   }
+  // 【累積弧長・2026-08-18】禁止帯の判定に使う。行間隔はほぼ1mだが仮定しない。
+  corridor_arc_.clear();
+  corridor_arc_.reserve(corridor_.size());
+  double acc = 0.0;
+  for (size_t i = 0; i < corridor_.size(); ++i) {
+    if (i > 0) {
+      acc += std::hypot(corridor_[i].x - corridor_[i - 1].x,
+                        corridor_[i].y - corridor_[i - 1].y);
+    }
+    corridor_arc_.push_back(acc);
+  }
   RCLCPP_INFO(this->get_logger(), "Loaded corridor with %zu points from %s",
               corridor_.size(), path.c_str());
 }
@@ -513,6 +524,9 @@ void BtNavigatorNode::init_behavior_tree()
   // だけで着手できないデッドロック（A/A 実測で見送りの 35%）が解ける。
   const double overtake_need_room_sep_scale_not_closing =
     this->declare_parameter<double>("overtake_need_room_sep_scale_not_closing", 1.0);
+  // 【ヘアピン追い越し禁止帯・2026-08-18】既定 -1 ＝ 無効。詳細は update_overtake_viability。
+  overtake_forbid_s_min_ = this->declare_parameter<double>("overtake_forbid_s_min", -1.0);
+  overtake_forbid_s_max_ = this->declare_parameter<double>("overtake_forbid_s_max", -1.0);
   // 【横応答時間 T・2026-08-17】着手ゲートは実質 need_room = T*closing + need_sep。
   // 既定 3.5 は従来どおり。詳しい経緯は l_response を計算している箇所のコメント。
   // ⚠️ 既定値は下の kLateralResponseSec と**同じ値**にすること。あちらは無名名前空間で
@@ -2637,6 +2651,44 @@ void BtNavigatorNode::update_overtake_viability()
                            "🟢 追い越し可能: gap=%.1fm (必要%.1fm, 停止距離%.1fm), "
                            "分離%.2fm (必要%.2fm), ego=%.1fm/s closing=%.1fm/s",
                            gap, need_room, stop_dist, sep, need_sep, ego_speed, closing);
+    }
+
+    // 【ヘアピン追い越し禁止帯・2026-08-18】既定 -1 ＝ 無効（挙動不変）。
+    // 帯内(s∈[min,max])では「動いている相手」への着手を禁止し、追従で通す。
+    // 根拠(16レース・バッグ判定): 帯内マニューバ57件 = 成功7(12%)/接触14(25%)/中断36。
+    // **成功の2倍の頻度でぶつけている**。帯内起点の大失点 ≈600m/レース。
+    // ★死んだ相手の例外（必須）: 無条件に禁じると race96(132秒)/race188後半(381秒)の
+    //   「死体の後ろで永眠」を制度化する。rival < 0.8m/s が 3.0秒続いたら「死んだ」
+    //   とみなし禁止を解く（>1.2m/s で復活。0.8-1.2 はヒステリシス帯）。
+    //   ⚠️ 1tickで判定しない: 座礁車は接触物理で 1.8-2.9m/s のジッタを出す（188のd3実測）。
+    // 帯端にも ±1m のヒステリシス（s定義差±3mの実績があるため帯自体を余裕側に取ること）。
+    if (overtake_forbid_s_min_ >= 0.0 && corridor_ego_idx_valid_ &&
+        corridor_ego_idx_ < corridor_arc_.size())
+    {
+      const double s_now = corridor_arc_[corridor_ego_idx_];
+      if (in_forbid_band_) {
+        in_forbid_band_ = (s_now >= overtake_forbid_s_min_ - 1.0 &&
+                           s_now <= overtake_forbid_s_max_ + 1.0);
+      } else {
+        in_forbid_band_ = (s_now >= overtake_forbid_s_min_ &&
+                           s_now <= overtake_forbid_s_max_);
+      }
+      const double rival_v = std::max(0.0, ego_speed - closing);
+      const double t_now = this->now().seconds();
+      if (rival_v < 0.8) {
+        if (rival_slow_since_ < 0.0) { rival_slow_since_ = t_now; }
+        if (t_now - rival_slow_since_ >= 3.0) { rival_dead_ = true; }
+      } else {
+        if (!rival_dead_) { rival_slow_since_ = -1.0; }
+        if (rival_v > 1.2) { rival_dead_ = false; rival_slow_since_ = -1.0; }
+      }
+      if (in_forbid_band_ && !rival_dead_ && viable) {
+        viable = false;
+        static rclcpp::Clock forbid_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(this->get_logger(), forbid_clock, 2000,
+                             "🔎 着手見送り: [禁止帯] (s=%.1fm, 帯[%.0f,%.0f], rival=%.2fm/s)",
+                             s_now, overtake_forbid_s_min_, overtake_forbid_s_max_, rival_v);
+      }
     }
   }
 
