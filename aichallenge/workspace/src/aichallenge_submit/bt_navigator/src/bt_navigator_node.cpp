@@ -816,6 +816,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 【接触域の床ゼロ・2026-08-18】既定 0.0 ＝ 無効。詳細は apply_min_cruise_speed。
   min_cruise_contact_zero_gap_m_ =
     this->declare_parameter<double>("min_cruise_contact_zero_gap_m", 0.0);
+  // 【3.00床の押し込み・2026-08-19】既定 0.0 ＝ 無効。
+  min_cruise_ladder_rival_margin_ =
+    this->declare_parameter<double>("min_cruise_ladder_rival_margin", 0.0);
   // 【穴1・穴2・2026-08-19】既定 0.0 ＝ 無効。詳細は各使用箇所。
   blackboard_->set("param_emergency_brake_envelope_decel",
     this->declare_parameter<double>("emergency_brake_envelope_decel", 0.0));
@@ -2928,6 +2931,26 @@ void BtNavigatorNode::apply_min_cruise_speed(
                              blocking_gap, release_gap, rival_v);
       } else if (blocking_gap < close_quarters_release_gap_m_) {
         capped_floor = std::min(capped_floor, close_quarters_min_mps_);
+        // 【3.00床の押し込み・2026-08-19】既定 0 ＝ 無効。B″実測で接触8件中4件が
+        // 「v_traj=3.00 のまま gap3.8-5.1m の這う相手に低速追突」だった。
+        // この帯は release式(a=2.5)だと停止距離 2.8m < gap で「床維持が正しい」と
+        // 判定される穴。梯子の床値を **相手速度＋マージン** でクランプする
+        // （相手より速く押し込まない。相手が走っていれば実質不変）。
+        const double m = min_cruise_ladder_rival_margin_;
+        if (m > 0.0) {
+          double cl = 0.0;
+          blackboard_->get("blocking_vehicle_closing_speed", cl);
+          double ev = 0.0;
+          blackboard_->get("ego_speed", ev);
+          const double rv = std::max(0.0, ev - cl);
+          if (rv + m < capped_floor) {
+            capped_floor = rv + m;
+            static rclcpp::Clock lm_clock(RCL_STEADY_TIME);
+            RCLCPP_INFO_THROTTLE(this->get_logger(), lm_clock, 2000,
+                                 "🪜 梯子の床を相手基準へ: %.2fm/s (相手%.2f+%.1f, gap=%.2fm)",
+                                 rv + m, rv, m, blocking_gap);
+          }
+        }
       }
     }
   }
