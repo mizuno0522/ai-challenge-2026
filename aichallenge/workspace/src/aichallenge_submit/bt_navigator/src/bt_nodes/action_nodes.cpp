@@ -1205,6 +1205,26 @@ BT::NodeStatus EscapeManeuverAction::tick()
       // 中心線側（ego_lat の符号）へ最低限の切れ角を与える。
       steer = (ego_lat >= 0.0 ? 1.0 : -1.0) * 0.25;
     }
+    // 【深い楔では後退の舵を殺す・2026-08-18】既定 1.0 ＝ 挙動不変。0.0 で有効。
+    // cloud162（0.15周・465秒の楔）の解剖: |e_psi|>60度 の楔では上の「向きを戻す舵」
+    // 分岐が**毎回**上書きするため、5種の型（直進・逆向き）は計算されるだけで
+    // **一度も車輪に届かない**（実測: 型は39回回ったのに舵の符号は58回連続同一、
+    // 後方6.15m空きで物理閉塞なし、Δ|e_psi| +14.6度/回・悪化率100%）。
+    // 「後退で向きを直そうとする」こと自体が回転の駆動源＝リミットサイクルの発生器。
+    // [[escape_reverse_must_not_fix_heading]]「向きの修正は前進で行う」と、
+    // race178 の他チーム（復帰24/24が Δ|e_psi| +0.7度＝**回さずに**下がって2.8秒で完了）
+    // に整合する。幾何の単体試験でも cloud162 の実姿勢12点すべてで舵0の後退が
+    // 5m 完走（Δyaw 0）を確認済み（wedge_escape_sim.py）。
+    // ⚠️ スケール対象はこの「深い楔」のときだけ。|e_psi|<=60度 の通常の後退
+    // （型・中心線側の最低舵）は従来どおり。
+    // ⚠️ 上の cycles>=2 の±0.25 フォールバックも楔では同符号源になるので一緒に殺す。
+    {
+      const double rev_hr_scale =
+        get_bb_double(config().blackboard, "param_escape_reverse_heading_scale", 1.0);
+      if (std::abs(e_psi) > kHeadingRecoverLimit && rev_hr_scale < 1.0) {
+        steer *= rev_hr_scale;
+      }
+    }
     config().blackboard->set("reverse_request", true);
     config().blackboard->set("reverse_steer", steer);
     config().blackboard->set("escape_direction", -1.0);

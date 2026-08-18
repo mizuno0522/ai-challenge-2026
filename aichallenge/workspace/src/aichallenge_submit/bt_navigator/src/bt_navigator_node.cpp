@@ -795,6 +795,10 @@ void BtNavigatorNode::init_behavior_tree()
   // 詳細は action_nodes.cpp の「壁に触れる前に後退をやめる」コメント。0 で無効。
   blackboard_->set("param_escape_wall_abort_clearance_m",
                    this->declare_parameter<double>("escape_wall_abort_clearance_m", 0.0));
+  // 【深い楔（|e_psi|>60度）での後退の舵スケール・2026-08-18】1.0 で従来どおり、
+  // 0.0 で「楔ではまっすぐ下がる」。詳細は action_nodes.cpp の該当コメント。
+  blackboard_->set("param_escape_reverse_heading_scale",
+                   this->declare_parameter<double>("escape_reverse_heading_scale", 1.0));
   // 【スタートダッシュの横オフセット・2026-08-10】詳細は action_nodes.cpp の
   // start_dash_target のコメント。0 で無効。
   blackboard_->set("param_start_dash_offset_m",
