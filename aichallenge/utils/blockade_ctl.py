@@ -84,6 +84,10 @@ def main():
     ap.add_argument("--at", type=float, required=True, help="止めたい地点の s[m]")
     ap.add_argument("--window", type=float, default=15.0)
     ap.add_argument("--block", type=float, default=60.0)
+    # 【這行水準・2026-08-18】race188 の解剖（ピア）で、楔の入口の相手は「死体」ではなく
+    # 2.2m/s で這う車だったと判明。入口の再現には --speed 2.0、袋の再現には既定 0.05。
+    ap.add_argument("--speed", type=float, default=0.05,
+                    help="窓内での相手の速度[m/s]。0.05=静止(既定) / 2.0=這行(188の入口)")
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--restore", type=float, default=3.89)
     ap.add_argument("--max-wait", type=float, default=180.0)
@@ -120,7 +124,7 @@ def main():
                     print(f"      待機中: 相手 s={sr:.0f}m / 自車の {gap:+.0f}m 前", flush=True)
                 if (abs((sr - args.at + node.total / 2) % node.total - node.total / 2)
                         <= args.window and args.min_gap <= gap <= args.max_gap):
-                    set_rival_speed(0.05)
+                    set_rival_speed(args.speed)
                     print(f"----- rival stopped at s={sr:.0f}m (自車の {gap:.1f}m 前) -----",
                           flush=True)
                     ok = True
