@@ -813,6 +813,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 0.0 で「楔ではまっすぐ下がる」。詳細は action_nodes.cpp の該当コメント。
   blackboard_->set("param_escape_reverse_heading_scale",
                    this->declare_parameter<double>("escape_reverse_heading_scale", 1.0));
+  // 【接触域の床ゼロ・2026-08-18】既定 0.0 ＝ 無効。詳細は apply_min_cruise_speed。
+  min_cruise_contact_zero_gap_m_ =
+    this->declare_parameter<double>("min_cruise_contact_zero_gap_m", 0.0);
   // 【スタートダッシュの横オフセット・2026-08-10】詳細は action_nodes.cpp の
   // start_dash_target のコメント。0 で無効。
   blackboard_->set("param_start_dash_offset_m",
@@ -2854,6 +2857,25 @@ void BtNavigatorNode::apply_min_cruise_speed(
         blackboard_->get("ego_speed", ego_v);
         const double rival_v = std::max(0.0, ego_v - closing);
         capped_floor = std::min(capped_floor, rival_v);
+        // 【穴B: 接触域では「相手と同速」も過大・2026-08-18】既定 0.0 ＝ 無効。
+        // 上の rival_v 床は「相手が止まっていれば0」の設計だが、封鎖の実測で
+        // 相手が 0.6-3.3m/s で**這っている**と、車体接触域(gap 1-2m。前端が触れるのは
+        // 2.064m)でも「相手と同速で押し続けろ」になる:
+        //     0.00→2.36 @gap1.99m / 0.00→3.46 @1.92m / 0.00→0.96 @0.98m
+        //     （封鎖の接触8件の窓で ES出力31tick中29件=94%が持ち上げられていた）
+        // 接触域では床を **0** にして ES をそのまま車へ届かせる。
+        // ⚠️ 詰まりの再発はしない: Follow 自身の指令が相手速度基準なので、床0でも
+        //     這いは Follow から出る。ES が 0 を出すのは切迫時だけで、相手が離れて
+        //     gap が開けば従来の床に戻る。
+        if (min_cruise_contact_zero_gap_m_ > 0.0 &&
+            blocking_gap < min_cruise_contact_zero_gap_m_)
+        {
+          capped_floor = 0.0;
+          static rclcpp::Clock cz_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(this->get_logger(), cz_clock, 1000,
+                               "🧯 接触域 %.2fm（<%.2fm）: 床を0にする（緊急停止をそのまま通す）",
+                               blocking_gap, min_cruise_contact_zero_gap_m_);
+        }
         static rclcpp::Clock brake_clock(RCL_STEADY_TIME);
         RCLCPP_WARN_THROTTLE(this->get_logger(), brake_clock, 1000,
                              "🛑 前方 %.2fm（<%.2fm）なので床を前車の速度 %.2fm/s まで下げる"
