@@ -194,6 +194,7 @@ private:
   double min_cruise_contact_zero_gap_m_ = 0.0;
   double blocking_latch_close_m_ = 0.0;
   double blocking_prev_gap_ = std::numeric_limits<double>::max();
+  double blocking_lost_at_s_ = -1.0;
   double min_cruise_brake_release_standoff_ = 2.0;
   // スタート直後だけ最低速度を別値にする窓[m]と、その窓での下限[m/s]。
   // 詳細は apply_min_cruise_speed の「グリッドでは下限が接触を作る」コメント。

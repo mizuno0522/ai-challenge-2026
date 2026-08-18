@@ -1717,6 +1717,7 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   if (blocking_found) {
     blocking_vehicle_miss_streak_ = 0;
     blocking_prev_gap_ = best_blocking_gap;
+    blocking_lost_at_s_ = -1.0;
     blackboard_->set("blocking_vehicle_valid", true);
     blackboard_->set("blocking_vehicle_gap", best_blocking_gap);
     blackboard_->set("blocking_vehicle_closing_speed", best_blocking_closing);
@@ -1740,8 +1741,25 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     RCLCPP_INFO_THROTTLE(this->get_logger(), latch_clock, 1000,
                          "🧷 blocking をラッチ: gap=%.2fm 横差=%.2fm（クリア1.45m未満）",
                          best_gap, std::abs(ego_lateral - best_lateral));
+  } else if (blocking_latch_close_m_ > 0.0 &&
+             blocking_prev_gap_ < blocking_latch_close_m_ &&
+             (this->now().seconds() - blocking_lost_at_s_) < 3.0)
+  {
+    // 【🧷第2経路・2026-08-19 バグ修正】B″の実測 t+882.7 で第1経路（front値の流用）が
+    // 不発だった。原因: 回廊から外れた相手は front_vehicle のパスフィルタからも同時に
+    // 落ちることがあり、found を要求する第1経路は**構造的に発火できない**。
+    // 至近（latch 未満）で見失った直後 3.0秒は、直前の gap を凍結して保持する
+    // （保守側: 凍結 gap は実際より小さい方向にしか外れない＝ブレーキが早い側）。
+    if (blocking_lost_at_s_ <= 0.0) { blocking_lost_at_s_ = this->now().seconds(); }
+    blackboard_->set("blocking_vehicle_valid", true);
+    blackboard_->set("blocking_vehicle_gap", blocking_prev_gap_);
+    static rclcpp::Clock latch2_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(this->get_logger(), latch2_clock, 1000,
+                         "🧷 blocking を凍結保持: gap=%.2fm（見失い後 %.1fs/3.0s）",
+                         blocking_prev_gap_, this->now().seconds() - blocking_lost_at_s_);
   } else if (++blocking_vehicle_miss_streak_ > kMissToleranceTicks) {
     blocking_prev_gap_ = std::numeric_limits<double>::max();
+    blocking_lost_at_s_ = -1.0;
     blackboard_->set("blocking_vehicle_valid", false);
     blackboard_->set("blocking_vehicle_gap", std::numeric_limits<double>::max());
   }
