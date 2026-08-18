@@ -816,6 +816,11 @@ void BtNavigatorNode::init_behavior_tree()
   // 【接触域の床ゼロ・2026-08-18】既定 0.0 ＝ 無効。詳細は apply_min_cruise_speed。
   min_cruise_contact_zero_gap_m_ =
     this->declare_parameter<double>("min_cruise_contact_zero_gap_m", 0.0);
+  // 【穴1・穴2・2026-08-19】既定 0.0 ＝ 無効。詳細は各使用箇所。
+  blackboard_->set("param_emergency_brake_envelope_decel",
+    this->declare_parameter<double>("emergency_brake_envelope_decel", 0.0));
+  blocking_latch_close_m_ =
+    this->declare_parameter<double>("blocking_latch_close_m", 0.0);
   // 【スタートダッシュの横オフセット・2026-08-10】詳細は action_nodes.cpp の
   // start_dash_target のコメント。0 で無効。
   blackboard_->set("param_start_dash_offset_m",
@@ -1711,10 +1716,32 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
 
   if (blocking_found) {
     blocking_vehicle_miss_streak_ = 0;
+    blocking_prev_gap_ = best_blocking_gap;
     blackboard_->set("blocking_vehicle_valid", true);
     blackboard_->set("blocking_vehicle_gap", best_blocking_gap);
     blackboard_->set("blocking_vehicle_closing_speed", best_blocking_closing);
+  } else if (blocking_latch_close_m_ > 0.0 && found &&
+             blocking_prev_gap_ < blocking_latch_close_m_ &&
+             best_gap < blocking_latch_close_m_ &&
+             std::abs(ego_lateral - best_lateral) < 1.45)
+  {
+    // 【穴2: 至近の blocking ロストにラッチ・2026-08-19】既定 0.0 ＝ 無効。
+    // 封鎖実測 t+158.0: gap≈9m で自車が横オフセット保持中に相手が blocking 回廊から
+    // 外れ blocking_gap=-1.00 → 出所が ↩️Lane 9.60 に復帰＝**衝突2.4秒前に加速指令**。
+    // 至近（latch_close_m 未満）で直前まで blocking だった相手は、横の実クリアランスが
+    // 車体限界(1.45m)未満のあいだ front_vehicle の値で blocking を継続する。
+    // ＝「本当に横に抜けきる（>=1.45m）まで、前の車は前の車」。
+    blocking_vehicle_miss_streak_ = 0;
+    blocking_prev_gap_ = best_gap;
+    blackboard_->set("blocking_vehicle_valid", true);
+    blackboard_->set("blocking_vehicle_gap", best_gap);
+    blackboard_->set("blocking_vehicle_closing_speed", best_closing);
+    static rclcpp::Clock latch_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(this->get_logger(), latch_clock, 1000,
+                         "🧷 blocking をラッチ: gap=%.2fm 横差=%.2fm（クリア1.45m未満）",
+                         best_gap, std::abs(ego_lateral - best_lateral));
   } else if (++blocking_vehicle_miss_streak_ > kMissToleranceTicks) {
+    blocking_prev_gap_ = std::numeric_limits<double>::max();
     blackboard_->set("blocking_vehicle_valid", false);
     blackboard_->set("blocking_vehicle_gap", std::numeric_limits<double>::max());
   }

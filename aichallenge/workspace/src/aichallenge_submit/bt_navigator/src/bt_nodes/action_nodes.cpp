@@ -667,6 +667,28 @@ BT::NodeStatus EmergencyStopAction::tick()
     emergency_floor = std::max(0.0, blk_rival_speed - emergency_open_rate);
     v_target = std::max(v_target, emergency_floor);
   }
+  // 【穴1: 線形ランプは遠方で無拘束・2026-08-19】既定 0.0 ＝ 無効。
+  // 上の v_target = brake_gain*(gap-hard_stop_gap) は**線形**（0.8×距離）なので、
+  // gap 17.27m で v_target=12.22m/s ＝ 現速6.95より高く**何も起きない**。
+  // 噛み始めるのは gap < ego/0.8+2 ≈ 10.7m から（封鎖実測: t_react=1.2秒の正体）。
+  // ここに**一定減速の制動包絡線** v = rival + sqrt(2a(gap-hard_stop)) を min で重ねる。
+  // a=1.2（実測の実効減速）なら gap17.27 で env=6.06 < 現速 → **発火した瞬間から効く**。
+  // ⚠️ emergency_floor（相手より open_rate 遅い下限）は env より常に低いので順序は安全。
+  {
+    const double env_a = get_bb_double(
+      config().blackboard, "param_emergency_brake_envelope_decel", 0.0);
+    if (env_a > 0.05 && gap > hard_stop_gap && gap < 1.0e5) {
+      const double env = blk_rival_speed
+        + std::sqrt(2.0 * env_a * std::max(0.0, gap - hard_stop_gap));
+      if (env < v_target) {
+        v_target = env;
+        static rclcpp::Clock env_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), env_clock, 1000,
+                             "🪂 制動包絡線: v_target=%.2f (gap=%.2fm, rival=%.2f, a=%.2f)",
+                             env, gap, blk_rival_speed, env_a);
+      }
+    }
+  }
 
   // 【完全停止にスラックを入れる・2026-08-02 実測で追加】
   // hard_stop_gap の内側では無条件に 0 を焼き込むので、**前走車が止まっていると
