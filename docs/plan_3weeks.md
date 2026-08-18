@@ -3333,3 +3333,14 @@ B 1巡目は `emergency_brake_decel` が**ランタイム 0.0** だった（raci
     (a) 🧷不発の修正（ラッチ条件 or param 配線のバグ。EXPECT に latch を足す）
     (b) 3.8-5.1m 帯の穴（contact_zero 半径 or 3.00梯子の gap 連動化）
     (c) t_react 下流の計測（トラジェクトリ持ち上げ350点 / MPC追従）
+
+---
+
+## ✅ リリース: 賭け構成（2026-08-19 00:35、利用者承認済み）
+
+    submit/aichallenge_submit.tar.gz = **568433dc**（gamble・HEAD=3c6ae9a）
+    旧 revsteer 1fffd79e は prev として保全（切り戻し cp 1発）
+    eval: **6周 [40.7-42.0]・罰 0/0/0・停止距離発火0・[禁止帯]0・🧯🪂🧷すべて0（単独走行で正しく不活性）**
+    構成: contact_zero=3.0（検証済みの栓・持ち上げ91%→0%）+ forbid[235,295]（死に車例外つき）
+    根拠: 直近2戦の失点 追突52%/帯起点42%。未検証物（envelope/latch/decel/ladder）は全てOFF
+    次バッチ実装済み（OFF休眠）: 🧷ラッチ第2経路 / 🪜3.00床クランプ。残: t_react下流の計測
