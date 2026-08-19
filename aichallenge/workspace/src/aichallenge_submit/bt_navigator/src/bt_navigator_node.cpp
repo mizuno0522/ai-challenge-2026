@@ -1746,8 +1746,12 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
                          best_gap, std::abs(ego_lateral - best_lateral));
   } else if (blocking_latch_close_m_ > 0.0 &&
              blocking_prev_gap_ < blocking_latch_close_m_ &&
-             (this->now().seconds() - blocking_lost_at_s_) < 3.0)
+             (blocking_lost_at_s_ <= 0.0 ||
+              (this->now().seconds() - blocking_lost_at_s_) < 3.0))
   {
+    // ⚠️【2026-08-19 再修正】初回ロスト tick は blocking_lost_at_s_=-1 のままなので、
+    // 時刻ガードを先に評価すると (now-(-1)) が巨大になり**恒久的に偽**＝第2経路も
+    // 到達不能だった（A/B 39本・前提場面295回で発火0の原因）。未初期化(-1)を許可する。
     // 【🧷第2経路・2026-08-19 バグ修正】B″の実測 t+882.7 で第1経路（front値の流用）が
     // 不発だった。原因: 回廊から外れた相手は front_vehicle のパスフィルタからも同時に
     // 落ちることがあり、found を要求する第1経路は**構造的に発火できない**。
