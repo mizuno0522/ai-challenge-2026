@@ -946,6 +946,10 @@
     escape_speed: 10.0
     escape_forward_sec: 2.5
     escape_forward_progress_m: 0.5
+    # 【向きの階段・2026-08-19】0.0 ＝ 無効（既定）。連続諦め k 回目の前進相で
+    # 目標向きを step の 1,2,3,4 倍で巡回させてずらす（上限 4×step）。
+    # A/B 用に明示しておく。0.0 のあいだは挙動不変。
+    escape_attempt_heading_step_deg: 0.0
     escape_reverse_sec: 3.0
       # 【2026-07-30 短縮】bt_navigator はこの秒数だけ後退を要求し続けるが、
       # mpc_controller 側は距離(REVERSE_MAX_DISTANCE)で先に打ち切る。両者がずれていると、

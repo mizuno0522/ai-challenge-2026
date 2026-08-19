@@ -428,7 +428,8 @@ Trajectory build_offset_trajectory(
   double anchor_x, double anchor_y,
   bool has_closest_idx_hint = false, size_t closest_idx_hint = 0,
   size_t * out_closest_idx = nullptr,
-  const CorridorShaping * shaping = nullptr)
+  const CorridorShaping * shaping = nullptr,
+  double * out_shaped_at_ego = nullptr)
 {
   Trajectory out = base;
   if (out.points.empty() || maneuver_length <= 1e-3) return out;
@@ -550,16 +551,44 @@ Trajectory build_offset_trajectory(
                                 : std::max(std::min(offs[i], 0.0), lo);
     }
     // 傾きの制限。ds は上で積んだ弧長。
+    // 【clamp から min へ・2026-08-19】clamp は下限側（隣 - lim）でも縛るので、
+    // 上のクランプで room まで下げた点を**隣の大きい値へ引き戻す**。つまり
+    // 「各点で壁から wall_margin 以上」という保証が、この平滑化で壊れていた。
+    // 地図で検算（plateau=1.80 を一様に載せて実装どおり3パス）:
+    //     clamp: corridor 違反 **20/350点・最大 +0.38m**（s=222.5 で成形後1.10 > room0.72）
+    //            → 参照線が壁から 0.92m まで寄る。車体半幅0.725を引くと残り0.195m
+    //     min  : 違反 **0点**、実効最大傾きは同じ 0.250 m/m、出せる量は中央1.80→1.78
+    // 「隣 + lim を超えない」だけにすれば、増加は前向きパス・減少は後ろ向きパスが
+    // 縛るので |Δoffs| <= lim は両方向で成立し、かつ値を引き上げない。
+    // ⚠️道幅が 0.25m/m より速く狭まる辺は全698辺中91箇所あり、特異点ではない。
+    // 現在は scalar 拘束(live_allowed)が plateau を 0.6-1.2 に抑えているため違反は
+    // 休眠しているが、corridor_hold を開けると顕在化する。
+    // ⚠️ 右側へ出すとき offs は**負**なので、素の min では逆向き（壁側）へ広がる。
+    // 符号を保ったまま**大きさ**に対して包絡を取る。
+    auto shrink_to = [](double v, double limit_abs) {
+      const double a = std::abs(v);
+      if (a <= limit_abs) { return v; }
+      return (v >= 0.0 ? 1.0 : -1.0) * limit_abs;
+    };
     for (size_t i = 1; i < offs.size(); ++i) {
       const double ds = std::max(1e-3, s[i] - s[i - 1]);
       const double lim = shaping->max_slope * ds;
-      offs[i] = std::clamp(offs[i], offs[i - 1] - lim, offs[i - 1] + lim);
+      offs[i] = shrink_to(offs[i], std::abs(offs[i - 1]) + lim);
     }
     for (size_t i = offs.size() - 1; i > 0; --i) {
       const double ds = std::max(1e-3, s[i] - s[i - 1]);
       const double lim = shaping->max_slope * ds;
-      offs[i - 1] = std::clamp(offs[i - 1], offs[i] - lim, offs[i] + lim);
+      offs[i - 1] = shrink_to(offs[i - 1], std::abs(offs[i]) + lim);
     }
+  }
+
+  // 【診断・2026-08-19】自車位置の点で、点ごと成形まで通した後に実際に載った
+  // オフセット。スカラー拘束(live_allowed)が無かった場合に足元へ出ていたはずの値と
+  // 比べるために出す。壁防御は上の成形（wall_margin=1.30・傾き0.25）が各点で
+  // 独立に行っており、スカラー側と同じマージンなので、両者の差はそのまま
+  // 「スカラー拘束が余分に削った量」になる。
+  if (out_shaped_at_ego != nullptr) {
+    *out_shaped_at_ego = (closest_idx < offs.size()) ? offs[closest_idx] : 0.0;
   }
 
   // 法線は **元の** 幾何から求める（ずらした後の点から求めると自己参照になる）。
@@ -2603,6 +2632,32 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
                                     committed_offset_magnitude_ * hold);
       }
     }
+    // 【拘束の出所を記録する・2026-08-19】既定 0 ＝ 無効。
+    // s≈70 で指令が潰される経路は live_allowed だと実測で確定しているが
+    // （lb と指令が小数第2位まで一致）、その live_allowed を作る sustain が
+    // 「先の狭さを shape で割って甘く見積もっている」かどうかは、
+    // sustain / 生の room / live_allowed のどれもログに出ていないので検証できない。
+    // 3値と、commit hold の下限が上書きされたかを1行で出す。
+    if (get_bb_double(config().blackboard, "param_debug_allowed_log", 0.0) > 0.0) {
+      const double raw_room = (side_sign_ >= 0.0)
+        ? get_bb_double(config().blackboard, "corridor_room_ub_raw", -1.0)
+        : get_bb_double(config().blackboard, "corridor_room_lb_raw", -1.0);
+      const double sustain = (side_sign_ >= 0.0)
+        ? get_bb_double(config().blackboard, "corridor_sustain_ub", -1.0)
+        : get_bb_double(config().blackboard, "corridor_sustain_lb", -1.0);
+      const double floor_from_hold =
+        (hold > 0.0 && committed_offset_magnitude_ >= commit_min)
+          ? committed_offset_magnitude_ * hold : 0.0;
+      static rclcpp::Clock dbg_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(
+        rclcpp::get_logger("bt_navigator"), dbg_clock, 500,
+        "🔍 許容の内訳: side=%s live_allowed=%.2f (sustain=%.2f 生room=%.2f margin=%.2f) "
+        "hold下限=%.2f 採用=%.2f 点ごと成形後@足元=%.2f(前tick)%s",
+        (side_sign_ >= 0.0) ? "右" : "左", live_allowed, sustain, raw_room, corridor_margin,
+        floor_from_hold, std::min(std::abs(offset_magnitude), live_allowed),
+        std::abs(shaped_at_ego_),
+        (floor_from_hold > live_allowed + 1e-3) ? " ← hold下限が上書きされた" : "");
+    }
     offset_magnitude = std::min(std::abs(offset_magnitude), live_allowed);
   }
 
@@ -2626,7 +2681,7 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     applied, maneuver_length_eff,
     anchor_x_, anchor_y_,
     has_closest_idx_hint_, closest_idx_hint_, &new_closest_idx,
-    shaping.pts ? &shaping : nullptr);
+    shaping.pts ? &shaping : nullptr, &shaped_at_ego_);
   closest_idx_hint_ = new_closest_idx;
   has_closest_idx_hint_ = true;
 

@@ -883,6 +883,12 @@ void BtNavigatorNode::init_behavior_tree()
                    this->declare_parameter<double>("overtake_commit_hold", 0.0));
   blackboard_->set("param_overtake_commit_min",
                    this->declare_parameter<double>("overtake_commit_min", 1.0));
+  // 追い越しの横オフセットが「何に拘束されたか」を1行で出す診断ログ。0 で無効（既定）。
+  // 指令を潰しているのが live_allowed であることは実測済みだが、その live_allowed を
+  // 作る sustain が先の狭さを shape で割って甘く見積もっているかは未検証で、
+  // sustain / 生の room / live_allowed のどれもログに出ていない。
+  blackboard_->set("param_debug_allowed_log",
+                   this->declare_parameter<double>("debug_allowed_log", 0.0));
   // 着手後は追従へ落とさない（＝速度を相手に合わせて落とさない）。0 で従来どおり。
   blackboard_->set("param_overtake_no_yield",
                    this->declare_parameter<double>("overtake_no_yield", 0.0));
@@ -2094,6 +2100,17 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     blackboard_->set("corridor_yaw_margin", yaw_excess);
     blackboard_->set("corridor_ub", std::max(0.0, sustain_ub - yaw_excess) + margin);
     blackboard_->set("corridor_lb", -(std::max(0.0, sustain_lb - yaw_excess) + margin));
+    // 【拘束の出所を追えるようにする・2026-08-19】sustain は先の狭さを shape で
+    // 割って評価しており（上の room/shape）、着手時点では実際より甘く出る疑いがある。
+    // 生の room（自車位置の素の幅）と並べて出せるようにしておく。
+    // debug_allowed_log を立てたときだけ ExecuteOvertakeAction が読む。
+    blackboard_->set("corridor_sustain_ub", sustain_ub);
+    blackboard_->set("corridor_sustain_lb", sustain_lb);
+    {
+      const size_t here = best % corridor_.size();
+      blackboard_->set("corridor_room_ub_raw", std::max(0.0, corridor_[here].ub - margin));
+      blackboard_->set("corridor_room_lb_raw", std::max(0.0, -corridor_[here].lb - margin));
+    }
 
     // 【追い越し地点の事前選定・第2段階・2026-08-01】
     // 記録した相手のプロファイル（弧長ごとの速度と走行ライン）と、コリドー幅、
