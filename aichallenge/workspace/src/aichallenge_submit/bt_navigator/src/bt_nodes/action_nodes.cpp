@@ -1542,6 +1542,22 @@ BT::NodeStatus EscapeManeuverAction::tick()
       kHeadingRecoverGain * e_psi_eff - reverse_steer_gain * ego_lat * escalation,
       -fwd_max, fwd_max);
 
+    // 【前進相にもログを出す・2026-08-19】後退相には `🔙 スタック脱出: 後退中`
+    // (下の 1289 行) があるのに前進相には対応する行が無く、**grep で相を数えると
+    // 「前進0行」という誤った像が出る**。実際 race197 の解析で「340秒ずっと後退」と
+    // 誤読され、そこから「出荷中の revsteer が効いていない」という重い仮説まで
+    // 立った（どちらも後にコードで棄却）。舵 0.450rad の正体は
+    // heading_recover_steer_max で、|e_psi| > escape_forward_steer_open_deg のとき
+    // だけ開く**前進相の設計値**だった。後から相を判定できるよう、e_psi と fwd_max を
+    // 必ず含める（20度の閾値をまたいだかが読める）。後退側と対称に既定で出す。
+    {
+      static rclcpp::Clock fwd_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), fwd_clock, 1000,
+                           "🔜 スタック脱出: 前進中 (e_psi=%.0f度, fwd_max=%.2frad, "
+                           "舵=%.3frad, ego_lat=%.2fm)",
+                           e_psi * 180.0 / M_PI, fwd_max, fwd_steer, ego_lat);
+    }
+
     // 【経路追従に差し替える】out は既に「避ける側」へずらした経路なので、そこへ
     // 繋ぐ曲線の上を追えば、避ける向きと戻る向きが1本で表せる。
     if (get_bb_double(config().blackboard, "param_escape_use_return_path", 0.0) > 0.5) {
