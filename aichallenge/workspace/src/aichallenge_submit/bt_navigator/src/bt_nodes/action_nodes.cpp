@@ -1479,11 +1479,17 @@ BT::NodeStatus EscapeManeuverAction::tick()
         ? std::max(reverse_steer_max, heading_recover_steer_max)
         : reverse_steer_max;
     // 【向きの階段・2026-08-19】既定 0 ＝ 無効。連続諦め k 回目の前進相は
-    // 目標向きを (-1)^k × k × step[deg] だけずらす。
+    // 目標向きを step[deg] の倍数だけずらす。振幅は 1,2,3,4 を巡回させて有界にする。
     // 根拠: race197 = s=70 で468秒の諦めサイクル。試行36回の正味変位/経路比
     // 中央0.10・78%が<0.3 ＝ **毎回同じ往復で正味ゼロ**（実測で確認済み）。
     // [[bounded_escape_becomes_limit_cycle]]「効くのは試行のたびに何かを変える設計」の、
     // 変える対象を「量」でなく**「向き」**にした版（streak距離延長の反証を踏まえる）。
+    // ⚠️ k は青天井にしてはいけない: リセット条件 moved>=2.0 は楔では正味変位が
+    // 中央0.13m のため約2%しか成立せず、k は中央24・最大49 まで育つ（ピア実測）。
+    // k×step をそのまま足すと偏差が中央245度・最大490度となり、舵がクランプに
+    // 張り付いて片側全開の円運動＝[[wedge_reverse_spins_with_full_steer]]を前進相で
+    // 再演する。振幅を 4 で巡回させ、上限を 4×step（step=15度なら60度＝fwd_open_deg
+    // と同じ土俵）に抑える。
     // ⚠️ 後退相は触らない（revsteer=直進後退を維持）。前進相の狙い先だけ変える。
     double e_psi_eff = e_psi;
     {
@@ -1493,12 +1499,13 @@ BT::NodeStatus EscapeManeuverAction::tick()
       config().blackboard->get("escape_giveup_chain", chain);
       const int k = static_cast<int>(chain);
       if (step_deg > 0.0 && k > 0) {
-        const double off = ((k % 2) ? -1.0 : 1.0) * k * step_deg * M_PI / 180.0;
+        const int m = ((k - 1) % 4) + 1;  // 1,2,3,4,1,2,3,4,... で有界
+        const double off = ((k % 2) ? -1.0 : 1.0) * m * step_deg * M_PI / 180.0;
         e_psi_eff = e_psi + off;
         static rclcpp::Clock stair_clock(RCL_STEADY_TIME);
         RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), stair_clock, 1000,
-                             "🪞 向きの階段: k=%d offset=%+.0f度（e_psi %.0f→%.0f度）",
-                             k, off * 180.0 / M_PI,
+                             "🪞 向きの階段: k=%d m=%d offset=%+.0f度（e_psi %.0f→%.0f度）",
+                             k, m, off * 180.0 / M_PI,
                              e_psi * 180.0 / M_PI, e_psi_eff * 180.0 / M_PI);
       }
     }
