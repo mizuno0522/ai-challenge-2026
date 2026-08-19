@@ -449,7 +449,7 @@
       # "Relaxed safety margin" が 579回、車は壁際に押し付けられて18回スタック、
       # 1周に85分かかった（2026-07-28、run 20260728-080405 の d1）。
       # bicycle_model.width を変えたら、この値も width/sqrt(2) に追随させること。
-    corridor_hold: 0.0
+    corridor_hold: 5.0
       # 【15.0(コード既定) -> 5.0・2026-08-01 本番実測】コリドーの先読み窓は
       # maneuver_length(30m) + corridor_hold で、その区間の *最も狭い1点* が
       # 手前の全域で出せるオフセットを決める。15 だと窓45mになり、コース幅が
