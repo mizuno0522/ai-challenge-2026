@@ -819,6 +819,9 @@ void BtNavigatorNode::init_behavior_tree()
   // 【3.00床の押し込み・2026-08-19】既定 0.0 ＝ 無効。
   min_cruise_ladder_rival_margin_ =
     this->declare_parameter<double>("min_cruise_ladder_rival_margin", 0.0);
+  // 【向きの階段・2026-08-19】既定 0 ＝ 無効。詳細は action_nodes.cpp の前進相。
+  blackboard_->set("param_escape_attempt_heading_step_deg",
+    this->declare_parameter<double>("escape_attempt_heading_step_deg", 0.0));
   // 【穴1・穴2・2026-08-19】既定 0.0 ＝ 無効。詳細は各使用箇所。
   blackboard_->set("param_emergency_brake_envelope_decel",
     this->declare_parameter<double>("emergency_brake_envelope_decel", 0.0));

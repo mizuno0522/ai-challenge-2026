@@ -1478,8 +1478,32 @@ BT::NodeStatus EscapeManeuverAction::tick()
       (std::abs(e_psi) > fwd_open_rad)
         ? std::max(reverse_steer_max, heading_recover_steer_max)
         : reverse_steer_max;
+    // 【向きの階段・2026-08-19】既定 0 ＝ 無効。連続諦め k 回目の前進相は
+    // 目標向きを (-1)^k × k × step[deg] だけずらす。
+    // 根拠: race197 = s=70 で468秒の諦めサイクル。試行36回の正味変位/経路比
+    // 中央0.10・78%が<0.3 ＝ **毎回同じ往復で正味ゼロ**（実測で確認済み）。
+    // [[bounded_escape_becomes_limit_cycle]]「効くのは試行のたびに何かを変える設計」の、
+    // 変える対象を「量」でなく**「向き」**にした版（streak距離延長の反証を踏まえる）。
+    // ⚠️ 後退相は触らない（revsteer=直進後退を維持）。前進相の狙い先だけ変える。
+    double e_psi_eff = e_psi;
+    {
+      const double step_deg = get_bb_double(
+        config().blackboard, "param_escape_attempt_heading_step_deg", 0.0);
+      double chain = 0.0;
+      config().blackboard->get("escape_giveup_chain", chain);
+      const int k = static_cast<int>(chain);
+      if (step_deg > 0.0 && k > 0) {
+        const double off = ((k % 2) ? -1.0 : 1.0) * k * step_deg * M_PI / 180.0;
+        e_psi_eff = e_psi + off;
+        static rclcpp::Clock stair_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), stair_clock, 1000,
+                             "🪞 向きの階段: k=%d offset=%+.0f度（e_psi %.0f→%.0f度）",
+                             k, off * 180.0 / M_PI,
+                             e_psi * 180.0 / M_PI, e_psi_eff * 180.0 / M_PI);
+      }
+    }
     double fwd_steer = std::clamp(
-      kHeadingRecoverGain * e_psi - reverse_steer_gain * ego_lat * escalation,
+      kHeadingRecoverGain * e_psi_eff - reverse_steer_gain * ego_lat * escalation,
       -fwd_max, fwd_max);
 
     // 【経路追従に差し替える】out は既に「避ける側」へずらした経路なので、そこへ

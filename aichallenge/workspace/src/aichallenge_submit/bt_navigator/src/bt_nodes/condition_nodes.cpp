@@ -523,6 +523,17 @@ BT::NodeStatus IsStuck::tick()
           } else {
             giveup_suppress_s_ = kEscapeGiveUpSuppressSec;
           }
+          // 【向きの階段の連鎖カウンタ・2026-08-19】正味2.0m以上動けた諦めは
+          // 「別の場所へ進んだ」とみなし 0 へ（＝弧長+2.0mリセットの実装）。
+          // 連鎖（kGiveUpChainSec 以内の再諦め）なら +1、途切れたら 1 から。
+          if (moved >= 2.0) {
+            escape_giveup_chain_ = 0.0;
+          } else if (now_s_gu - last_giveup_s_ < kGiveUpChainSec) {
+            escape_giveup_chain_ += 1.0;
+          } else {
+            escape_giveup_chain_ = 1.0;
+          }
+          config().blackboard->set("escape_giveup_chain", escape_giveup_chain_);
           last_giveup_s_ = now_s_gu;
           RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
                       "🏳️ 脱出を諦める(%s): %.0f秒かけて正味 %.2fm しか動けていない"

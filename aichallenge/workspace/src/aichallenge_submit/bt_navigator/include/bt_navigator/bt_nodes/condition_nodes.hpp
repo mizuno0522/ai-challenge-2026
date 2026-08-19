@@ -169,6 +169,7 @@ private:
   double min_progress_ = 0.0;
   // 諦めの連鎖を抑えるための状態（同じ場所で繰り返すほど抑止を延ばす）。
   double last_giveup_s_ = -1e9;
+  double escape_giveup_chain_ = 0.0;   // 向きの階段の連鎖カウンタ（2026-08-19）
   double giveup_suppress_s_ = 8.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
