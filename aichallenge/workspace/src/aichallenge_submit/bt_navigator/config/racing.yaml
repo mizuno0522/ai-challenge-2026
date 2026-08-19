@@ -18,8 +18,6 @@
 # 失われている。offset は必ず走行可能幅で頭打ちにされる。
 /planning/scenario_planning/bt_navigator_node:
   ros__parameters:
-    min_cruise_ladder_rival_margin: 0.5
-    blocking_latch_close_m: 12.0
     time_to_collision: 3.5  # 緊急ブレーキの最終ライン[s]
     overtake_time_to_collision: 1.0  # 追い越し中だけ使う、より短いTTC閾値[s]
     # 【停止距離ベースの切迫判定・2026-08-14 追加】固定TTCは接近速度に追随できない。
