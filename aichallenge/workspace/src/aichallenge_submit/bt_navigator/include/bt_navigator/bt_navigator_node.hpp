@@ -344,6 +344,10 @@ private:
   bool in_forbid_band_ = false;
   bool rival_dead_ = false;
   double rival_slow_since_ = -1.0;
+  // 【復活側のヒステリシス・2026-08-20】rival_v > 1.2 が続き始めた時刻。-1 は未計測。
+  // 死亡判定(3.0秒)と対称に、復活も持続を要求するために要る。
+  double rival_fast_since_ = -1.0;
+  double overtake_forbid_revive_sec_ = 0.0;   // 0 で従来（1tickで復活）
   // 追い越しの着手判定を「相手が居る地点」の幅で行う[m]。0 で従来（自車位置の幅）。
   double overtake_gate_pass_point_span_m_ = 6.0;
   // 前走車を選ぶとき「経路上（線からの横距離が rival_lateral_tolerance 以内）」の車を

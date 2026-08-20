@@ -524,8 +524,18 @@ void BtNavigatorNode::init_behavior_tree()
   // だけで着手できないデッドロック（A/A 実測で見送りの 35%）が解ける。
   const double overtake_need_room_sep_scale_not_closing =
     this->declare_parameter<double>("overtake_need_room_sep_scale_not_closing", 1.0);
+  // 【両者停止なら closing_ratio の最悪値を外す・2026-08-20】既定 0.0 ＝ 無効（挙動不変）。
+  // 正の値[s] を入れると「自車も相手も stopped_rival_speed 以下」が
+  // その秒数だけ続いたとき、closing_ratio を 0 にする。詳細は
+  // update_overtake_viability の closing_ratio のコメント。
+  const double overtake_both_stopped_closing_sec =
+    this->declare_parameter<double>("overtake_both_stopped_closing_sec", 0.0);
   // 【ヘアピン追い越し禁止帯・2026-08-18】既定 -1 ＝ 無効。詳細は update_overtake_viability。
   overtake_forbid_s_min_ = this->declare_parameter<double>("overtake_forbid_s_min", -1.0);
+  // 【禁止帯の「復活」にも持続を要求する・2026-08-20】既定 0.0 ＝ 従来（1tickで復活）。
+  // 詳細は update_overtake_viability の rival_dead_ のコメント。
+  overtake_forbid_revive_sec_ =
+    this->declare_parameter<double>("overtake_forbid_revive_sec", 0.0);
   overtake_forbid_s_max_ = this->declare_parameter<double>("overtake_forbid_s_max", -1.0);
   // 【横応答時間 T・2026-08-17】着手ゲートは実質 need_room = T*closing + need_sep。
   // 既定 3.5 は従来どおり。詳しい経緯は l_response を計算している箇所のコメント。
@@ -759,6 +769,8 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_min_overtake_clearance_floor", min_overtake_clearance_floor);
   blackboard_->set("param_overtake_need_room_sep_scale_not_closing",
                    overtake_need_room_sep_scale_not_closing);
+  blackboard_->set("param_overtake_both_stopped_closing_sec",
+                   overtake_both_stopped_closing_sec);
   blackboard_->set("param_lateral_response_sec", lateral_response_sec);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
@@ -2523,11 +2535,63 @@ void BtNavigatorNode::update_overtake_viability()
     //   gap=4.98m に対し need_room=5.00m → **2cm 差で着手を拒否**
     // し、相手が止まっている以上その 2cm は永久に埋まらない。
     // 自車が遅くても、相手に近づいていないなら寄り切る時間は無限にある。
+    //
+    // 【両者停止では最悪値を使わない・2026-08-20 実測で追加】
+    // 上の 2026-08-02 の修正は `closing <= kNotClosingSpeed(0.2)` の枝しか直して
+    // いなかった。**止まっている車どうしの closing は 0 ちょうどにはならない**ので、
+    // ジッタが 0.2 を超えた tick は下の else へ落ち、closing_ratio が最悪値 1.0 に
+    // 倒れて need_room = l_eff + need_sep が要求される。
+    // 実測 (autoware(8).log / 20260820-054314, 4.71周・停止106秒):
+    //   停止 106秒のほぼ全部が s=275-279。d2 は真正面（横±0.4m）でバンパー間
+    //   -0.4〜+0.2m ＝ **接触**。道幅は 6.0-9.7m あり左に 4.1-5.5m 空いている。
+    //   停止中の着手見送り 21件で **横の分離は 21/21 が充足**（sep 1.80-2.71m 対
+    //   要求 1.20m）。落ちているのは縦の gap だけで、うち 7件がこの枝:
+    //     t=140.4 gap=1.9m need_room=5.4m (sep=2.38/1.20) ego=0.0 closing=+0.3
+    //     t=353.2 gap=1.9m need_room=6.3m (sep=2.00/1.20) ego=0.0 closing=+0.4
+    //     t=458.9 gap=1.8m need_room=4.7m (sep=2.29/1.20) ego=0.4 closing=+0.4
+    //   相手が止まっている以上 gap は自然には開かないので**永久に成立しない**。
+    //   3回の停止とも、自車が動き出すのは **d2 が動いた後**で、その間の自車の
+    //   自発的な動きは全部後退だった。
+    // 「遅いのに詰めている＝最悪を仮定」は *相手が走っている* ときの保守側の仮定で、
+    // 相手も止まっているなら詰まる余地が無く、仮定の前提が成立していない。
+    // 同型のデッドロックを潰すのはこれで4回目（closing_ratio / min_len / stop_dist）。
+    //
+    // ⚠️ **スタンディングスタートで発火させない**。グリッドでは全車が停止していて
+    //    ego_speed=0・closing がジッタなので、無条件に外すと発進直後にいきなり
+    //    追い越しへ入る（2026-08-08 に stop_dist を外したときと同じ罠。あちらも
+    //    kSepSlackStartSec で塞いだ）。同じ slack_since_s_ を使い、低速のまま
+    //    張り付いた時間が閾値を超えたときだけ外す。
+    // ⚠️ slack_since_s_ の更新はこの関数の後半（sep_relief の直前）なので、ここで
+    //    読むのは **1tick 前の値**。10-40Hz に対し閾値は秒オーダーなので影響しない。
+    //    順序を入れ替えないこと（sep_relief 側が今tickの gap を前提にしている）。
+    // ⚠️ rival_speed_est は max(0, ego_speed - closing) なので「こちらへ後退してくる
+    //    相手」も 0 と出る。既に min_len が同じ推定を使っており、ここだけ別の
+    //    推定器を作らない（母集団を揃える）。
+    // ⚠️ ego_speed <= stopped_th の項はこの枝(ego_speed <= 0.5)では常に真で冗長だが、
+    //    🅿️「両者停止」の緩和と**同じ条件式**であることを読み手に見せるため残す。
+    //    片方の条件だけ後から動かすと、2つの緩和が別の瞬間に発火するようになる。
+    const double both_stopped_sec =
+      bb_double(blackboard_, "param_overtake_both_stopped_closing_sec", 0.0);
+    bool both_stopped_waived = false;
+    if (both_stopped_sec > 0.0) {
+      const double rival_speed_pre = std::max(0.0, ego_speed - closing);
+      const double stopped_th_pre = bb_double(blackboard_, "param_stopped_rival_speed", 1.5);
+      both_stopped_waived =
+        rival_speed_pre <= stopped_th_pre && ego_speed <= stopped_th_pre &&
+        slack_since_s_ > 0.0 && (this->now().seconds() - slack_since_s_) > both_stopped_sec;
+    }
     double closing_ratio;
     if (closing <= kNotClosingSpeed) {
       closing_ratio = 0.0;                       // 近づいていない
     } else if (ego_speed > 0.5) {
       closing_ratio = std::clamp(closing / ego_speed, 0.0, 1.0);
+    } else if (both_stopped_waived) {
+      closing_ratio = 0.0;                       // 両者停止＝詰まる余地が無い
+      static rclcpp::Clock bs_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), bs_clock, 2000,
+                           "🅿️ 両者停止(%.1f秒)。接近速度 %.2fm/s は"
+                           "ジッタなので縦の要求を外す (gap=%.1fm, sep=%.2fm, ego=%.2fm/s)",
+                           this->now().seconds() - slack_since_s_, closing, gap, sep, ego_speed);
     } else {
       closing_ratio = 1.0;                       // 遅いのに詰めている＝最悪を仮定
     }
@@ -2763,12 +2827,52 @@ void BtNavigatorNode::update_overtake_viability()
       }
       const double rival_v = std::max(0.0, ego_speed - closing);
       const double t_now = this->now().seconds();
+      // 【復活側にも持続を要求する・2026-08-20 実測で追加】
+      // 死亡側は「<0.8m/s が 3.0秒」と持続を課しているのに、復活側は
+      // **1tick でも >1.2m/s を読めば即座に rival_dead_ と3秒クロックを両方潰す**。
+      // 上の ⚠️「1tickで判定しない: 座礁車は接触物理で 1.8-2.9m/s のジッタを出す」が
+      // 死亡側にしか適用されていない。rival_v = max(0, ego_speed - closing) は
+      // gap の差分から作るので、接触してバンパー越しに押し合っている間は特にはねる。
+      // 実測 (autoware(8).log / 20260820-054314, s=275-279 の停止3区間):
+      //   t=130.8 のログは rival=1.86m/s だが、v2x で測った d2 の実速度は 0.86m/s。
+      //   この1tickだけで復活し、また 3.0秒 数え直しになる。
+      //   同じ推定器をバッグから再現して帯内の「着手できる時間の割合」を測ると
+      //     現状(1tick)      70.6%
+      //     0.5秒 / 1.0秒 / 2.0秒  いずれも 84.1%（**0.5秒で飽和する**）
+      //   ＝ 0.5秒だけ持続を課せば +13.5ポイント。長くしても増えない。
+      // ⚠️ これは「本当に止まっている相手をノイズで生きていると誤判定する」場合だけを
+      //    直す。**動いている相手への着手は一切増えない**ので、帯を置いた根拠
+      //    （帯内マニューバ 成功7(12%)/接触14(25%)）には触らない。
+      // ⚠️ 死亡側の 3.0秒 は動かさない。ここで対称にしているのは「持続を課す」ことだけで、
+      //    復活のほうが速くてよい（生き返った相手に突っ込む方が高くつく）。
+      const double revive_sec = std::max(0.0, overtake_forbid_revive_sec_);
       if (rival_v < 0.8) {
         if (rival_slow_since_ < 0.0) { rival_slow_since_ = t_now; }
         if (t_now - rival_slow_since_ >= 3.0) { rival_dead_ = true; }
+        rival_fast_since_ = -1.0;
       } else {
         if (!rival_dead_) { rival_slow_since_ = -1.0; }
-        if (rival_v > 1.2) { rival_dead_ = false; rival_slow_since_ = -1.0; }
+        if (rival_v > 1.2) {
+          if (rival_fast_since_ < 0.0) { rival_fast_since_ = t_now; }
+          if (t_now - rival_fast_since_ >= revive_sec) {
+            if (rival_dead_ && revive_sec > 0.0) {
+              RCLCPP_INFO(this->get_logger(),
+                          "💀 禁止帯: 相手が %.2fm/s を %.1f秒続けたので"
+                          "「死んでいる」判定を解除する", rival_v, revive_sec);
+            }
+            rival_dead_ = false;
+            rival_slow_since_ = -1.0;
+            rival_fast_since_ = -1.0;
+          } else if (rival_dead_) {
+            static rclcpp::Clock rv_clock(RCL_STEADY_TIME);
+            RCLCPP_INFO_THROTTLE(this->get_logger(), rv_clock, 2000,
+                                 "💀 禁止帯: 相手 %.2fm/s は %.1f秒 続いていないので"
+                                 "「死んでいる」判定を維持（%.2f/%.1f秒）",
+                                 rival_v, revive_sec, t_now - rival_fast_since_, revive_sec);
+          }
+        } else {
+          rival_fast_since_ = -1.0;
+        }
       }
       if (in_forbid_band_ && !rival_dead_ && viable) {
         viable = false;
