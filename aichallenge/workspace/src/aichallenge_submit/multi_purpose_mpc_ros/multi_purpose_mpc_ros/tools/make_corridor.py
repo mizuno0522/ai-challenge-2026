@@ -58,12 +58,29 @@ DIST = distance_transform_edt(~occ) * RES
 WALL_CLEARANCE_FLOOR = 1.20   # 車体中心が壁へ寄ってよい下限[m]。config.yaml とは独立
 
 def clearance(x, y):
+    """参照点における壁までの真の距離[m]（距離変換の双線形補間）。
+
+    ⚠️【格子の外は 0 を返す・2026-08-20 に追加】以前は np.clip で添字を丸めるだけで、
+    **格子の外へ出たレイが縁のセルの値を読んでいた**。free_at() には in-bounds の
+    判定があるのに、こちらには無かった。
+    実害（corridor_t48.csv の row12、走行線 traj_mincurv_t48 で再現）:
+        参照線が格子の下端 OY=43117.15 のわずか 0.7m 上にあり、左法線が **格子の外**へ出る。
+        t=4.0m で fr=760（H=759 なので範囲外）だが clip で r0=757 の値 1.38m を読み、
+        「まだ空いている」と判定してレイが maxd=12.0 まで走破。
+        ub = 12.00 + 1.30 = **13.30m**（真値は 3.84+1.30 = 5.14m）を申告していた。
+        bt_navigator は room = ub - 1.30 = 12.00m まで出してよいと解釈する。
+        ⚠️実際には offset_d(1.80) で頭打ちになるので実害は出ていない可能性が高いが、
+        **申告が真値の3倍**である以上、線を引き直すたびに危険な地点で再発しうる。
+    格子の外は「走行可能とわかっていない」ので、占有と同じ 0 を返すのが安全側。
+    """
     fc = (x - OX) / RES
     fr = (H - 1) - (y - OY) / RES
+    inb = (fc >= 0) & (fc < W - 1) & (fr >= 0) & (fr < H - 1)
     c0 = np.clip(fc.astype(int), 0, W - 2); r0 = np.clip(fr.astype(int), 0, H - 2)
     tx = np.clip(fc - c0, 0, 1); ty = np.clip(fr - r0, 0, 1)
-    return ((DIST[r0, c0] * (1 - tx) + DIST[r0, c0 + 1] * tx) * (1 - ty)
-            + (DIST[r0 + 1, c0] * (1 - tx) + DIST[r0 + 1, c0 + 1] * tx) * ty)
+    val = ((DIST[r0, c0] * (1 - tx) + DIST[r0, c0 + 1] * tx) * (1 - ty)
+           + (DIST[r0 + 1, c0] * (1 - tx) + DIST[r0 + 1, c0 + 1] * tx) * ty)
+    return np.where(inb, val, 0.0)
 
 def ray(x, y, dx, dy, maxd=12.0, step=0.02):
     """How far the car may shift along (dx,dy) before its TRUE clearance drops
