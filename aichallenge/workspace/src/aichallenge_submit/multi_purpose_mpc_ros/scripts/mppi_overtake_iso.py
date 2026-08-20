@@ -190,6 +190,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
     engaged_ticks = 0
     dist = 0.0            # 実走距離。弧長は最近傍wpが飛ぶと壊れるので使わない
     n_contact = 0         # 壁接触の回数
+    clr_min = 99.0        # 走行中の最小余裕[m]（中心から左右へのレイの小さいほう）
     penalty_sec = 0.0     # 罰として課された秒数の合計
     penalty_left = 0.0    # 残っている制限時間
     d_real = 0.0          # 実現タイヤ角[rad]。ケースごとに 0 から始める
@@ -236,6 +237,11 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         dist += v * dt
         # 接触判定は車体の外接円（幾何: sqrt((L/2)^2+(W/2)^2)=0.906m）で見る。
         # 罰の最中は再判定しない（同じ接触を二重に数えないため）。
+        # 【最小余裕も記録する・2026-08-21】接触は二値なので、機構が効いているのに
+        # 接触に届かない改善（余裕が 0.9->1.4m になった等）を取り逃がす。
+        clr_min = min(clr_min,
+                      free_distance(state[0], state[1], state[2], +1.0, 3.0),
+                      free_distance(state[0], state[1], state[2], -1.0, 3.0))
         if penalty_left <= 0.0:
             if min(free_distance(state[0], state[1], state[2], +1.0, contact_r + 0.1),
                    free_distance(state[0], state[1], state[2], -1.0, contact_r + 0.1)) \
@@ -277,6 +283,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         # 走路外の量。half_width=0（地図実測）のときは接触/罰のほうが直接的なので 0 を返す
         off_track=float(max(0.0, np.max(np.abs(lats)) - half_width)) if half_width > 0 else 0.0,
         contacts=int(n_contact),
+        clearance_min=float(clr_min),
         penalty=float(penalty_sec),
         engaged=float(engaged_ticks / max(1, steps)),
     )

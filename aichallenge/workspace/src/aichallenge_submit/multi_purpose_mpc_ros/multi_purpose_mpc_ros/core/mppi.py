@@ -460,7 +460,13 @@ class MPPI:
                               cfg.a_min, cfg.a_max))
 
         # warm start: 1ステップ進めて末尾を複製する
-        best = np.argmin(cost)
-        pred = np.stack([X[best], Y[best]], axis=1)
+        # 【返す予測は「実際に出す制御列」のものにする・2026-08-21 実車の検算で修正】
+        # ここは長らく **最小コストのサンプル** X[argmin] を返していた。しかし車に
+        # 出すのは重み付き平均 u_nom（さらに時間方向に平滑したもの）で、両者は別物。
+        # 予測誤差を測ると「一度も指令していない軌道」と実車を比べることになる
+        # （[[measurement_validity_checklist]] の「測った量が使われる量と違う」）。
+        # K=1 のロールアウトを1本足すだけなので計算量は無視できる。
+        PX, PY, _PSI, _V = self._rollout(state, self.u_nom[None, :, :], dt_c, steer0)
+        pred = np.stack([PX[0], PY[0]], axis=1)
         self.u_nom = np.vstack([self.u_nom[1:], self.u_nom[-1:]])
         return steer, accel, pred

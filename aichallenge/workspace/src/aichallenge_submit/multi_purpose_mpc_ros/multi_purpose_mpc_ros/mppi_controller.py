@@ -20,6 +20,7 @@ engage（MPPI へ渡す）条件
 
 import math
 import time
+from collections import deque
 
 import numpy as np
 import rclpy
@@ -81,6 +82,12 @@ class MppiControllerNode(Node):
         self._use_emergency_engage = self.declare_parameter(
             "use_emergency_engage", _emg not in ("false", "0", "no")).value
         self._engaged_since = None
+        # 【ロールアウトの検算・2026-08-21】0 で無効。predict の地平[s]。
+        self._pred_horizon = self.declare_parameter("pred_diag_horizon_s", 1.0).value
+        self._pred_q = deque()
+        self._pred_err_eng, self._pred_err_off = [], []
+        self._last_state, self._last_t = None, 0.0
+        self._pred_last_report = 0
         self._engage_cooldown_until = None
         self._gain = self.declare_parameter("steering_tire_angle_gain_var", 1.639).value
 
@@ -345,6 +352,74 @@ class MppiControllerNode(Node):
             f"右 中央値{np.median(-lb):.2f}m 最小{(-lb).min():.2f}m")
         return ub, lb
 
+    def _check_prediction(self, state, pred) -> None:
+        """ロールアウトの予測位置と、その時刻に実際に居た位置を突き合わせる。
+
+        【なぜ発火数でなくこれを出すのか・2026-08-21】ロールアウトが実車の軌跡を
+        予測できていなければ、壁コストも他車コストも「起きない未来」を採点している
+        ことになる。オフラインでは較正モデルの誤差が 1秒先 0.12m と分かっているが、
+        それは **MPC が運転している間のログ**で測った値で、MPPI 自身が運転している
+        区間で成り立つかは別問題（[[steer_wire_to_tire_is_half]] の適用限界）。
+
+        ⚠️ 比較が意味を持つのは **窓の全区間で MPPI が engage している**ときだけ。
+           NMPC が運転している間は「MPPIが出すはずだった指令」は実行されないので、
+           ずれて当然であり誤差として数えてはいけない。両方を別々に集計する。
+        """
+        if self._pred_horizon <= 0.0 or pred is None or len(pred) == 0:
+            return
+        now = self.get_clock().now().nanoseconds * 1e-9
+        # 予測を積む。刻みは rollout_dt なので、地平に一番近い添字を採る。
+        k = min(len(pred) - 1, max(0, int(round(self._pred_horizon / self._cfg.rollout_dt)) - 1))
+        t_at = now + (k + 1) * self._cfg.rollout_dt
+        since = (self._engaged_since.nanoseconds * 1e-9
+                 if self._engaged_since is not None else None)
+        # 予測を出した時点の方位も持つ。誤差を縦横に分けるため。
+        self._pred_q.append((t_at, float(pred[k][0]), float(pred[k][1]),
+                             self._engaged, since, float(state[2])))
+        # 期限の来たものを実測と比べる
+        while self._pred_q and self._pred_q[0][0] <= now:
+            t_at, px, py, was_engaged, since, psi0 = self._pred_q.popleft()
+            if now - t_at > 0.20:      # 取りこぼした古い予測は捨てる
+                continue
+            # 【1tickぶんの系統誤差を消す・単体試験で発見】popleft は now>=t_at で
+            # 起きるので、素の state と比べると **最大1tick(0.033s)進んだ位置**と
+            # 比べることになる。5m/s で 0.17m、7m/s で 0.23m の下駄で、測りたい量
+            # （オフライン 1秒先 0.12m）より大きい。前tickの位置と内挿して t_at
+            # ちょうどの位置を作る。
+            ax, ay = state[0], state[1]
+            if self._last_state is not None and now > self._last_t + 1e-6:
+                a = (t_at - self._last_t) / (now - self._last_t)
+                a = min(1.0, max(0.0, a))
+                ax = self._last_state[0] + a * (state[0] - self._last_state[0])
+                ay = self._last_state[1] + a * (state[1] - self._last_state[1])
+            # 【縦横に分ける・2026-08-21】壁で効くのは横だけ。harness の下限は
+            # 総0.31m のうち 縦0.25 / 横0.12 で、**縦が本体**だった。実車でも同じ形なら
+            # 「壁の判定に使えるか」の答えは横成分で決まる。
+            ex, ey = px - ax, py - ay
+            c, s_ = math.cos(psi0), math.sin(psi0)
+            err = (math.hypot(ex, ey), abs(c * ex + s_ * ey), abs(-s_ * ex + c * ey))
+            whole_window = (was_engaged and self._engaged
+                            and since is not None and since <= t_at - self._pred_horizon)
+            (self._pred_err_eng if whole_window else self._pred_err_off).append(err)
+        # 【累積で持つ・2026-08-21】engage は稼働5%程度しかないので、400件ごとに
+        # 両方を捨てると **MPPI運転中の統計が毎回 n=数十で出る**。表示の間隔だけ
+        # カウンタで刻み、標本は走行を通して貯める。
+        n = len(self._pred_err_eng) + len(self._pred_err_off)
+        if n - self._pred_last_report >= 400:
+            self._pred_last_report = n
+            def stat(a):
+                if not a:
+                    return "  --"
+                v = np.array(a)
+                return (f"n={len(v):4d} 総{np.median(v[:, 0]):.2f} "
+                        f"[縦{np.median(v[:, 1]):.2f}/横{np.median(v[:, 2]):.2f}] "
+                        f"横p90 {np.percentile(v[:, 2], 90):.2f}m")
+            self.get_logger().info(
+                f"[mppi] 予測誤差@{(k + 1) * self._cfg.rollout_dt:.2f}s "
+                f"| MPPI運転中 {stat(self._pred_err_eng)} "
+                f"| NMPC運転中 {stat(self._pred_err_off)}")
+        self._last_state, self._last_t = (float(state[0]), float(state[1])), now
+
     def _ego_state(self):
         p = self._odom.pose.pose
         v = float(self._odom.twist.twist.linear.x)
@@ -472,10 +547,11 @@ class MppiControllerNode(Node):
             steer0 = math.atan(wz * self._cfg.length / v_now)
 
         t0 = time.perf_counter()
-        steer, accel, _ = self._mppi.solve(
+        steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
             lateral_offset=offset, speed_cap=cap, steer0=steer0)
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
+        self._check_prediction(state, pred)
         if len(self._solve_ms) >= 200:
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(
