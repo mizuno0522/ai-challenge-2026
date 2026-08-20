@@ -75,6 +75,31 @@ def _load_occupancy():
     return _MAP_CACHE["m"]
 
 
+def corner_clearance(x: float, y: float, psi: float) -> float:
+    """車体4隅から壁までの最小距離[m]。距離変換の格子引きなので O(1)。
+
+    【中心からのレイ2本 -> 4隅・2026-08-21】従来の `free_distance` は中心から法線方向へ
+    レイを飛ばすだけで、**ヨーが付いたときの隅の張り出しを見ない**
+    （[[measure_body_corners_not_center]]）。ピアが実走で使っている指標も4隅なので、
+    harness の数字を実車と突き合わせられるようにここを揃える。
+    """
+    if "dist" not in _MAP_CACHE:
+        from scipy.ndimage import distance_transform_edt
+        img, res, ox, oy = _load_occupancy()
+        _MAP_CACHE["dist"] = (distance_transform_edt(img >= 100) * res, res, ox, oy,
+                              img.shape[0], img.shape[1])
+    D, res, ox, oy, H, W = _MAP_CACHE["dist"]
+    c, sn = math.cos(psi), math.sin(psi)
+    out = 9.0
+    for dx, dy in ((1.554, 0.650), (1.554, -0.650), (-0.510, 0.650), (-0.510, -0.650)):
+        px = x + dx * c - dy * sn
+        py = y + dx * sn + dy * c
+        j = min(max(int((px - ox) / res), 0), W - 1)
+        r = min(max(H - 1 - int((py - oy) / res), 0), H - 1)
+        out = min(out, float(D[r, j]))
+    return out
+
+
 def occupied(x: float, y: float) -> bool:
     """その座標が占有セル（＝壁の側）か。範囲外も占有扱い。"""
     img, res, ox, oy = _load_occupancy()
@@ -190,7 +215,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
     engaged_ticks = 0
     dist = 0.0            # 実走距離。弧長は最近傍wpが飛ぶと壊れるので使わない
     n_contact = 0         # 壁接触の回数
-    clr_min = 99.0        # 走行中の最小余裕[m]（中心から左右へのレイの小さいほう）
+    clr_series = []       # 走行中の余裕[m]（中心から左右へのレイの小さいほう）の系列
     penalty_sec = 0.0     # 罰として課された秒数の合計
     penalty_left = 0.0    # 残っている制限時間
     d_real = 0.0          # 実現タイヤ角[rad]。ケースごとに 0 から始める
@@ -239,9 +264,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         # 罰の最中は再判定しない（同じ接触を二重に数えないため）。
         # 【最小余裕も記録する・2026-08-21】接触は二値なので、機構が効いているのに
         # 接触に届かない改善（余裕が 0.9->1.4m になった等）を取り逃がす。
-        clr_min = min(clr_min,
-                      free_distance(state[0], state[1], state[2], +1.0, 3.0),
-                      free_distance(state[0], state[1], state[2], -1.0, 3.0))
+        clr_series.append(corner_clearance(state[0], state[1], state[2]))
         if penalty_left <= 0.0:
             if min(free_distance(state[0], state[1], state[2], +1.0, contact_r + 0.1),
                    free_distance(state[0], state[1], state[2], -1.0, contact_r + 0.1)) \
@@ -283,7 +306,16 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
         # 走路外の量。half_width=0（地図実測）のときは接触/罰のほうが直接的なので 0 を返す
         off_track=float(max(0.0, np.max(np.abs(lats)) - half_width)) if half_width > 0 else 0.0,
         contacts=int(n_contact),
-        clearance_min=float(clr_min),
+        # 【最小値ひとつでなく分位で持つ・2026-08-21 ピアの実測を受けて】
+        # ピアが実走6本で測ったところ、4隅から壁までの距離は**中央値が 1.43-1.61m と
+        # 全走行ほぼ同じで弁別しない**。動くのは p10（最良0.92 対 最悪0.41）と
+        # 「0.15m未満に居た時間」だった。最小値は極値なので1点の外れで動く。
+        # ⚠️ ピアの「接触件数」は**標本間隔に依存**していた（同じ走行で stride 4 なら
+        #    5件・stride 2 なら8件）。二値の件数は連続量に直すこと。
+        clearance_min=float(min(clr_series)) if clr_series else 99.0,
+        clearance_p10=float(np.percentile(clr_series, 10)) if clr_series else 99.0,
+        clearance_p50=float(np.median(clr_series)) if clr_series else 99.0,
+        tight_sec=float(dt * sum(1 for c in clr_series if c < 0.15)),
         penalty=float(penalty_sec),
         engaged=float(engaged_ticks / max(1, steps)),
     )

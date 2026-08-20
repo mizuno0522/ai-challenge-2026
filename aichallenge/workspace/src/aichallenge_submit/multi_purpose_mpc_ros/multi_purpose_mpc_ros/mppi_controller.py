@@ -88,6 +88,7 @@ class MppiControllerNode(Node):
         self._pred_err_eng, self._pred_err_off = [], []
         self._last_state, self._last_t = None, 0.0
         self._pred_last_report = 0
+        self._wall_diag = []
         self._engage_cooldown_until = None
         self._gain = self.declare_parameter("steering_tire_angle_gain_var", 1.639).value
 
@@ -552,6 +553,16 @@ class MppiControllerNode(Node):
             lateral_offset=offset, speed_cap=cap, steer0=steer0)
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
+        d = getattr(self._mppi, "last_diag", None)
+        if d and self._engaged:
+            self._wall_diag.append((d["room_min"], d["tight"], d["bound_over"]))
+        if len(self._wall_diag) >= 600:
+            a = np.array(self._wall_diag); self._wall_diag = []
+            self.get_logger().info(
+                f"[mppi] 壁項(engage中 n={len(a)}) 計画の余裕min 中央"
+                f"{np.median(a[:, 0]):+.2f}m p10 {np.percentile(a[:, 0], 10):+.2f}m "
+                f"| 余裕0.5m未満を含むtick {100 * np.mean(a[:, 1] > 0):.0f}% "
+                f"| 許容を割り込む計画 {100 * np.mean(a[:, 2] > 0):.0f}%")
         if len(self._solve_ms) >= 200:
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(

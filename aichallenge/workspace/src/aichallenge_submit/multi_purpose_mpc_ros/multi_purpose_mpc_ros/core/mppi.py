@@ -146,6 +146,18 @@ class MPPIConfig:
 
     # --- 幾何 ---
     track_bound_clearance: float = 0.85   # 自車半幅 0.725 + 余白
+    # 【4隅で境界を見る・2026-08-21】0 で無効（従来＝中心を点として扱う）。
+    # 正の値を入れると、境界コストと壁バリアを **車体4隅** の位置で評価し、
+    # ここに入れた値（隅から壁までに残したい余裕[m]）で判定する。
+    # なぜ要るか: 現行は中心1点を見て `track_bound_clearance` という定数で
+    # ヨー張り出しをまとめて見込んでいる。定数は「直線でも最悪のヨーを見込む」ので
+    # 走路を一律に絞り、harness では抜きが 13/18 -> 6-9/18 に落ちた。
+    # ロールアウトは PSI を持っているのだから、張り出しは**計算できる**。
+    # 隅で測れば絞るのはヨーが実際に付く場所だけになる。
+    body_corner_bound: float = 0.0
+    body_front: float = 1.554     # base_link から前端 [m]（vehicle_info）
+    body_rear: float = -0.510     # 同 後端
+    body_half_width: float = 0.650
     bound_floor: float = 0.30             # 狭所でこれ以下には縮めない
     wall_influence: float = 1.5           # [m] 壁バリアが立ち上がる距離
     r_safe_lon: float = 2.6               # 他車の楕円安全域（進行方向）
@@ -225,6 +237,7 @@ class MPPI:
         self.u_nom[:, 1] = cfg.v_max
         self._total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
         self._close_active = False   # 直近の solve で近接広探索が効いたか（診断用）
+        self.last_diag = {}          # 直近の solve の内部量（壁項が効く条件に入っているか）
 
         # 入力リフティング用の補間行列。ノットのみサンプリングして N 点へ展開する。
         if cfg.steer_knots and cfg.steer_knots >= 2:
@@ -361,16 +374,44 @@ class MPPI:
         # 参照線が壁に近い区間で ub - clearance が負になるので床止めする。
         ub_eff = np.maximum(rub - cfg.track_bound_clearance, cfg.bound_floor)
         lb_eff = np.minimum(rlb + cfg.track_bound_clearance, -cfg.bound_floor)
-        over = np.maximum(0.0, cte - ub_eff) + np.maximum(0.0, lb_eff - cte)
+        if cfg.body_corner_bound > 0.0:
+            # 4隅それぞれを参照線へ投影し、その点の空きで判定する。
+            # 隅は自分の位置に一番近い waypoint で測る（中心の wp を使うと、
+            # ヨーが付いたときに 1.5m 先の隅を手前の幅で測ることになる）。
+            cs, sn = np.cos(PSI), np.sin(PSI)
+            over = np.zeros_like(cte)
+            room_c = np.full_like(cte, 1e3)
+            for dx, dy in ((cfg.body_front, cfg.body_half_width),
+                           (cfg.body_front, -cfg.body_half_width),
+                           (cfg.body_rear, cfg.body_half_width),
+                           (cfg.body_rear, -cfg.body_half_width)):
+                cx = X + dx * cs - dy * sn
+                cy = Y + dx * sn + dy * cs
+                wpc = ref.grid.query(cx.ravel(), cy.ravel())
+                rxc = ref.x[wpc].reshape(K, N); ryc = ref.y[wpc].reshape(K, N)
+                rpc = ref.psi[wpc].reshape(K, N)
+                ctec = (np.cos(rpc) * (cy - ryc) - np.sin(rpc) * (cx - rxc))
+                ubc = np.maximum(ref.ub[wpc].reshape(K, N) - cfg.body_corner_bound,
+                                 cfg.bound_floor)
+                lbc = np.minimum(ref.lb[wpc].reshape(K, N) + cfg.body_corner_bound,
+                                 -cfg.bound_floor)
+                over += np.maximum(0.0, ctec - ubc) + np.maximum(0.0, lbc - ctec)
+                room_c = np.minimum(room_c, np.minimum(ubc - ctec, ctec - lbc))
+        else:
+            over = np.maximum(0.0, cte - ub_eff) + np.maximum(0.0, lb_eff - cte)
+            room_c = None
         cost += cfg.w_bound * np.sum(over ** 2, axis=1)
 
         # 壁近接バリア。許容量を超える前から立ち上がるので、他車回避が狭い側へ
         # 寄るのを止められる。走路が広い区間では厳密に 0＝単独走行に無影響。
         if cfg.w_wall > 0.0:
-            room_l = np.maximum(0.0, ub_eff - cte)
-            room_r = np.maximum(0.0, cte - lb_eff)
-            near = (np.maximum(0.0, cfg.wall_influence - room_l) ** 2 +
-                    np.maximum(0.0, cfg.wall_influence - room_r) ** 2)
+            if room_c is not None:
+                near = np.maximum(0.0, cfg.wall_influence - np.maximum(0.0, room_c)) ** 2
+            else:
+                room_l = np.maximum(0.0, ub_eff - cte)
+                room_r = np.maximum(0.0, cte - lb_eff)
+                near = (np.maximum(0.0, cfg.wall_influence - room_l) ** 2 +
+                        np.maximum(0.0, cfg.wall_influence - room_r) ** 2)
             cost += cfg.w_wall * np.sum(near, axis=1)
 
         # 他車。経路フレームの楕円で見る。等方円だと横に大きすぎ、実際には安全な
@@ -468,5 +509,28 @@ class MPPI:
         # K=1 のロールアウトを1本足すだけなので計算量は無視できる。
         PX, PY, _PSI, _V = self._rollout(state, self.u_nom[None, :, :], dt_c, steer0)
         pred = np.stack([PX[0], PY[0]], axis=1)
+
+        # 【壁項が実際に効いているかを内部量で出す・2026-08-21】
+        # 掃引ガードは「発火はしているが補正が構造的に0.20m上限で不活性」だった。
+        # 同じ罠を避けるため、**実際に出す軌道**の上での壁までの余裕と、
+        # 壁項が立っている（room < wall_influence）割合を毎周期記録する。
+        # ⚠️ これは「壁コストが働く条件に入っているか」であって効果ではない。
+        ref = self.ref
+        wp_p = ref.grid.query(PX[0], PY[0])
+        rpsi_p = ref.psi[wp_p]
+        cte_p = (np.cos(rpsi_p) * (PY[0] - ref.y[wp_p])
+                 - np.sin(rpsi_p) * (PX[0] - ref.x[wp_p]))
+        ub_p = np.maximum(ref.ub[wp_p] - cfg.track_bound_clearance, cfg.bound_floor)
+        lb_p = np.minimum(ref.lb[wp_p] + cfg.track_bound_clearance, -cfg.bound_floor)
+        room = np.minimum(ub_p - cte_p, cte_p - lb_p)
+        # ⚠️ 当初は「room < wall_influence の割合」を出していたが、harness の陽性対照で
+        #    **常に 100%** になった（地平2.6秒のどこか1点は必ず 1.5m 以内に入る）＝
+        #    飽和して弁別しない。掃引ガードの診断レイが上限に貼り付いていたのと同型。
+        #    動く量（余裕そのものと、許容を割り込む深さ）に置き換える。
+        self.last_diag = dict(
+            room_min=float(room.min()),
+            room_now=float(room[0]),
+            tight=float(np.mean(room < 0.5)),     # 地平のうち余裕0.5m未満の割合
+            bound_over=float(np.mean(room < 0.0)))
         self.u_nom = np.vstack([self.u_nom[1:], self.u_nom[-1:]])
         return steer, accel, pred
