@@ -103,6 +103,13 @@ class MppiControllerNode(Node):
             # （横 1.62m）/ 60000 は避けすぎて 9.6秒・2.7m/s。詳細は core/mppi.py の w_obs。
             w_obs=self.declare_parameter("w_obs", 30000.0).value,
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
+            # 【アクチュエータの較正・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)。
+            # ワイヤへは gain(1.639) を掛けるので、内部δに対する実現率は 0.515*1.639。
+            # core の既定は 1.0/0.0（＝無効）だが、実車ではこれを入れないと
+            # ロールアウトが 1秒先で 1.57m ずれ、壁の余裕を評価できない。
+            steer_realize_gain=self.declare_parameter(
+                "steer_realize_gain", 0.515 * 1.639).value,
+            steer_tau=self.declare_parameter("steer_tau", 0.25).value,
         )
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る
@@ -456,10 +463,18 @@ class MppiControllerNode(Node):
         self._engaged_ticks += 1 if self._engaged else 0
         self._total_ticks += 1
 
+        # 遅れの初期値は「いま実現しているタイヤ角」。ヨーレートから逆算する
+        # （舵角の実測トピックが無いため）。低速では v が分母で暴れるので使わない。
+        v_now = float(state[3])
+        steer0 = None
+        if v_now > 1.0:
+            wz = float(self._odom.twist.twist.angular.z)
+            steer0 = math.atan(wz * self._cfg.length / v_now)
+
         t0 = time.perf_counter()
         steer, accel, _ = self._mppi.solve(
             state, rivals if rivals else None,
-            lateral_offset=offset, speed_cap=cap)
+            lateral_offset=offset, speed_cap=cap, steer0=steer0)
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         if len(self._solve_ms) >= 200:
             a = np.array(self._solve_ms); self._solve_ms = []
@@ -483,8 +498,15 @@ class MppiControllerNode(Node):
         msg.stamp = self.get_clock().now().to_msg()
         msg.lateral.stamp = msg.stamp
         msg.longitudinal.stamp = msg.stamp
-        # NMPC と同じく、車両側のゲインで割ってから出す
-        msg.lateral.steering_tire_angle = float(steer / self._gain)
+        # 【割る→掛ける・2026-08-20 実ログで修正／MPPIが一度も正しく測られなかった原因】
+        # 規約は「ワイヤ上の steering_tire_angle = 望むタイヤ角 × gain」で、
+        # simple_pure_pursuit.cpp:310 も mpc_controller.py:1148 も **掛けて** いる
+        # （後段の actuation_cmd_converter がそれを前提にしている）。ここだけ割っており、
+        # 実測の実現率 0.515 と合わせると 0.515/1.639 = **内部δの 0.314倍**しか
+        # 車に出ていなかった。単体試験(mppi_isolated)は core の steer をそのまま
+        # プラントへ入れる＝ゲイン往復が無いので、この欠陥は出ない。
+        # ⚠️ これまでの実車 MPPI の判定（稼働19.8%・交通で退行）は全部この汚染下にある。
+        msg.lateral.steering_tire_angle = float(steer * self._gain)
         msg.longitudinal.acceleration = float(accel)
         msg.longitudinal.speed = float(max(0.0, state[3] + accel * 0.1))
         self._cmd_pub.publish(msg)

@@ -84,6 +84,19 @@ class MPPIConfig:
     # 0 で無効（a_max をそのまま使う＝従来動作）。
     rollout_a_max: float = 0.0
 
+    # --- 【アクチュエータの較正・2026-08-20 実ログ3本で同定】 ---
+    # ロールアウトは「選んだδが即座に実現する」前提だった。実測はそうではない:
+    #     実現タイヤ角 = 0.515 * ワイヤ指令(t - 0.25s)     R²=0.99（3レースで 0.510-0.522）
+    #     速度帯 1-3 / 3-5 / 5-6.5 / 6.5-12 m/s すべてで同じ比＝滑りではなく静ゲイン
+    # ワイヤへは steering_tire_angle_gain_var(1.639) を掛けて出すので、内部δに対して
+    # 実際に実現するのは 0.515*1.639 = **0.845倍**。これを予測に入れないと開ループの
+    # 予測誤差が 1秒先で 1.57m（較正すると 0.12m、2秒先でも 0.28m）になり、
+    # 壁までの余裕（0.2-0.7m）を評価できない＝ロールアウトが壁を見られない。
+    # ⚠️ 出力のクリップには使わない（rollout_a_max と同じ扱い）。予測にだけ効く。
+    # 既定は 1.0 / 0.0 ＝ 従来と1bitも変わらない。
+    steer_realize_gain: float = 1.0   # 実現タイヤ角 / 内部δ
+    steer_tau: float = 0.0            # [s] 一次遅れの時定数。0 で無効
+
     # --- 車両 ---
     length: float = 1.087
     delta_max: float = np.deg2rad(32.0)
@@ -272,10 +285,13 @@ class MPPI:
         return u
 
     def _rollout(self, state: np.ndarray, u: np.ndarray,
-                 rollout_dt: Optional[float] = None):
+                 rollout_dt: Optional[float] = None,
+                 steer0: Optional[float] = None):
         """運動学自転車モデルで K 本を一括前進。戻り値は [K, N] の軌跡。
 
         rollout_dt を渡すとその周期だけ刻みを差し替える（近接時の先読み延長）。
+        steer0 は現在**実現している**タイヤ角[rad]。steer_tau>0 のとき遅れの初期値に
+        使う（渡さなければ 0 から立ち上がる分だけ悲観側になる）。
         """
         cfg = self.cfg
         K, N = u.shape[0], u.shape[1]
@@ -284,11 +300,16 @@ class MPPI:
         dt = cfg.rollout_dt if rollout_dt is None else rollout_dt
         # 予測にだけ使う加速上限（出力のクリップには a_max を使い続ける）
         a_hi = cfg.rollout_a_max if cfg.rollout_a_max > 0.0 else cfg.a_max
+        # 実現タイヤ角の状態（一次遅れ）。tau=0 なら使わない。
+        d_real = np.full(K, 0.0 if steer0 is None else float(steer0))
 
         X = np.empty((K, N)); Y = np.empty((K, N))
         PSI = np.empty((K, N)); V = np.empty((K, N))
         for n in range(N):
-            delta = u[:, n, 0]
+            delta = u[:, n, 0] * cfg.steer_realize_gain
+            if cfg.steer_tau > 0.0:
+                d_real += (delta - d_real) * min(1.0, dt / cfg.steer_tau)
+                delta = d_real
             a = np.clip(cfg.throttle_kp * (u[:, n, 1] - v), cfg.a_min, a_hi)
             v = np.maximum(0.0, v + a * dt)
             psi = psi + v * np.tan(delta) / cfg.length * dt
@@ -384,13 +405,15 @@ class MPPI:
 
     # ------------------------------------------------------------------
     def solve(self, state, obstacles=None, lateral_offset: float = 0.0,
-              speed_cap: float = float("inf")) -> Tuple[float, float, np.ndarray]:
+              speed_cap: float = float("inf"),
+              steer0: Optional[float] = None) -> Tuple[float, float, np.ndarray]:
         """1周期ぶん解く。
 
         :param state: [x, y, psi, v]
         :param obstacles: [(x, y, vx, vy), ...] 他車。None で単独走行。
         :param lateral_offset: 追従したい横位置[m]（参照線の左が正）。追い越しの横シフト。
         :param speed_cap: 車間追従(ACC)の速度上限[m/s]。inf で無制限＝ソロ挙動。
+        :param steer0: 現在実現しているタイヤ角[rad]。steer_tau>0 のときだけ使う。
         :return: (steer[rad], accel[m/s^2], 予測軌跡[N,2])
         """
         cfg = self.cfg
@@ -416,7 +439,7 @@ class MPPI:
             else:
                 self._close_active = False
         u = self._sample(sig)
-        X, Y, PSI, V = self._rollout(state, u, dt_c)
+        X, Y, PSI, V = self._rollout(state, u, dt_c, steer0)
         cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap, dt_c)
 
         # 重み付き平均。最小コストを引いてから exp するのは数値安定のため。

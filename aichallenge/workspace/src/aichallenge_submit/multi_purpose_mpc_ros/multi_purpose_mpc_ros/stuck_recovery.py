@@ -465,7 +465,12 @@ class StuckRecovery(Node):
         cmd.stamp = stamp
         cmd.lateral.stamp = stamp
         cmd.longitudinal.stamp = stamp
-        cmd.lateral.steering_tire_angle = float(steer / self._gain)
+        # 【割る→掛ける・2026-08-20 実ログで修正】規約は「ワイヤ = 望むタイヤ角 × gain」
+        # （simple_pure_pursuit.cpp:310 / mpc_controller.py:1148）。ここは mppi_controller と
+        # 同じ取り違えをしており、実測の実現率0.515と合わせると steer の **0.314倍**しか
+        # 出ていなかった。⚠️「欠陥4件を直しても3本とも0周」はこれが効いている可能性が高い
+        # （[[stuck_recovery_node_is_not_viable_yet]]）。舵が3分の1では向きが直らない。
+        cmd.lateral.steering_tire_angle = float(steer * self._gain)
         # 【向きは速度の符号ではなくギアで決まる・実測】AWSIM は
         # REVERSE ギア + **正の** speed/acceleration で後退する。負の速度指令は
         # どちらのギアでも何も起きない。

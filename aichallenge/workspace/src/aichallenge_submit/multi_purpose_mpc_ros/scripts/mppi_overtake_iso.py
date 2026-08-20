@@ -42,7 +42,14 @@ from multi_purpose_mpc_ros.core.mppi import (            # noqa: E402
 from multi_purpose_mpc_ros.core.race_tactics import (    # noqa: E402
     RaceTactics, TacticsConfig)
 
-CSV = _PKG / "env/final_ver3/traj_mincurv_opt2.csv"
+# 【opt2 -> t48・2026-08-20】実機が走るのは t48。opt2 とは最大0.60mずれるので、
+# ここが opt2 のままだと harness は走らない線の上で優劣を判定していた。
+CSV = _PKG / "env/final_ver3/traj_mincurv_t48.csv"
+
+# 実車の較正値（実ログ3本・R²0.99）。[[steer_wire_to_tire_is_half]]
+WIRE_GAIN = 1.639        # 内部δ -> ワイヤ（mppi_controller が掛ける値）
+REALIZE_RATIO = 0.515    # ワイヤ -> 実現タイヤ角
+STEER_TAU = 0.25         # [s]
 
 # 罰の実測（[[penalty_seconds_explain_the_race]]）: 速度制限 5.0km/h、1件の中央 6.3秒
 PENALTY_SPEED = 5.0 / 3.6      # [m/s] = 1.389
@@ -185,6 +192,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
     n_contact = 0         # 壁接触の回数
     penalty_sec = 0.0     # 罰として課された秒数の合計
     penalty_left = 0.0    # 残っている制限時間
+    d_real = 0.0          # 実現タイヤ角[rad]。ケースごとに 0 から始める
 
     for k in range(steps):
         wp, _s_ego, ego_lat = _project(ref, state[0], state[1])
@@ -198,7 +206,7 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
             engaged_ticks += 1
 
         steer, accel, _ = mppi.solve(state, rivals, lateral_offset=offset,
-                                     speed_cap=cap)
+                                     speed_cap=cap, steer0=d_real)
 
         # 【壁接触と罰の速度制限・2026-08-13】
         # レースを決めているのは罰秒（[[penalty_seconds_explain_the_race]]、
@@ -215,7 +223,13 @@ def run_case(ref, cfg: MPPIConfig, tcfg: TacticsConfig, *, start_wp: int,
             v_cap = float("inf")
         v = max(0.0, state[3] + min(accel, plant_a_max) * dt)
         v = min(v, v_cap)
-        psi = state[2] + v * math.tan(steer) / cfg.length * dt
+        # 【アクチュエータを入れる・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)、
+        # ワイヤ = steer*1.639。ここが素通しだったので、ノード側のゲイン取り違えが
+        # 単体試験に現れなかった。[[steer_wire_to_tire_is_half]]
+        d_tgt = REALIZE_RATIO * (steer * WIRE_GAIN)
+        d_real = (d_tgt if STEER_TAU <= 0.0
+                  else d_real + (d_tgt - d_real) * min(1.0, dt / STEER_TAU))
+        psi = state[2] + v * math.tan(d_real) / cfg.length * dt
         state = np.array([state[0] + v * math.cos(psi) * dt,
                           state[1] + v * math.sin(psi) * dt, psi, v])
         rival.step(dt)
