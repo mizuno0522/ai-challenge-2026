@@ -895,6 +895,10 @@ void BtNavigatorNode::init_behavior_tree()
     this->declare_parameter<double>("sweep_guard_clearance_m", 0.20);
   sweep_guard_max_correction_m_ =
     this->declare_parameter<double>("sweep_guard_max_correction_m", 0.40);
+  corridor_margin_low_speed_bonus_ =
+    this->declare_parameter<double>("corridor_margin_low_speed_bonus", 0.0);
+  corridor_margin_bonus_vmax_ =
+    this->declare_parameter<double>("corridor_margin_bonus_vmax", 5.0);
   blackboard_->set("param_sweep_guard_clearance_m", sweep_guard_clearance_m_);
   blackboard_->set("param_sweep_guard_max_correction_m", sweep_guard_max_correction_m_);
   // 着手後は追従へ落とさない（＝速度を相手に合わせて落とさない）。0 で従来どおり。
@@ -3190,6 +3194,34 @@ void BtNavigatorNode::on_timer()
     blackboard_->set("free_space_left", fs_ok ? free_space_left_ : -1.0);
     blackboard_->set("free_space_right", fs_ok ? free_space_right_ : -1.0);
     blackboard_->set("free_space_min", fs_ok ? free_space_min_ : -1.0);
+  }
+
+  // 【速度依存の壁マージン・2026-08-20】0.0 ＝ 無効（既定）。
+  // 利用者の指摘「低速では高速と挙動がかなり違う、その対応が入っていない」を検証した実測
+  // （正常なカーブ走行・脱出±2秒と|ヨー|>20度を除外）:
+  //     0.5-2m/s: 内側にいる割合 **95%** / 線から1.28m / **壁まで0.67m**（半幅0.65＝実質2cm）
+  //     2-4m/s  : 77% / 1.18m / 0.81m      4-6m/s: 83% / 0.82m / 1.08m
+  //     6-8m/s  : 78% / 0.53m / 1.30m      8-12m/s: 53% / 0.37m / **1.44m**
+  // ⚠️方向はアンダーステア（外へ膨らむ）ではなく**内側へ切り込む**。
+  //   したがって low_speed_corner_offset（外側へ押す）は実態と噛み合っていない。
+  // `corridor_margin` は速度によらず一律1.30mでこの差を織り込んでいないので、
+  // 低速でだけ上乗せする。目標「壁まで0.95m(半幅0.65+安全0.30)」からの逆算:
+  //     v=1.0→+0.28 / v=3.0→+0.14 / v=5.0以上→0   近似 bonus*clamp(1-v/vmax,0,1)
+  // 代償（ピアが全周で計算・live_allowed 側）: Δ=0.30 で 1.20m が片側で成立する地点は
+  //     349/350 → **347/350（99%）**、きついカーブ内でも 214/215 → 213/215。**2地点だけ**。
+  // ⚠️適用先は live_allowed と点ごと成形の両方（片方だけだと「振幅は絞ったが各点は
+  //   壁寄りのまま」という不整合が残る）。⚠️`param_corridor_margin` 自体は書き換えない
+  //   ——corridor_ub/lb は publish 時に margin を足し、消費時に引く設計なので、
+  //   tick ごとに値が動くと足し引きがずれる。**別のボーナスとして配る**。
+  {
+    double bonus = 0.0;
+    if (corridor_margin_low_speed_bonus_ > 0.0 && current_odom_) {
+      const double v = std::hypot(current_odom_->twist.twist.linear.x,
+                                  current_odom_->twist.twist.linear.y);
+      const double vmax = std::max(0.1, corridor_margin_bonus_vmax_);
+      bonus = corridor_margin_low_speed_bonus_ * std::clamp(1.0 - v / vmax, 0.0, 1.0);
+    }
+    blackboard_->set("param_corridor_margin_bonus", bonus);
   }
 
   // 【掃引ガード・2026-08-20】0.0 ＝ 無効（既定）。

@@ -299,6 +299,8 @@ struct CorridorShaping {
   std::shared_ptr<std::vector<CorridorPoint>> pts;   // 参照線と1:1
   double margin = 0.8;      // 壁からの余裕[m]
   double max_slope = 0.25;  // 横方向の傾き上限[m/m]。曲率＝追従可能性を担保する
+  // 【速度依存の上乗せ・2026-08-20】低速でだけ壁マージンを増やす分。0.0 で無効。
+  double margin_bonus = 0.0;
 };
 
 // 【低速時にコーナーの外側へ寄せる・2026-08-06 実測で追加】
@@ -543,7 +545,10 @@ Trajectory build_offset_trajectory(
       // **全点で限界まで寄せる**この用途には小さすぎた。車体半幅 0.725m を
       // 引くと余裕が 7.5cm しか残らず、追従誤差で壁に当たる（実測で多発）。
       // 半幅 + 追従誤差ぶんを確保する。
-      const double wall_margin = std::max(shaping->margin, kShapingWallMarginM);
+      // ⚠️速度依存の上乗せは live_allowed と**両方**に効かせる。片方だけだと
+      //    「振幅は絞ったが各点は壁寄りのまま」という不整合が残る。
+      const double wall_margin =
+        std::max(shaping->margin, kShapingWallMarginM) + shaping->margin_bonus;
       const double hi = std::max(0.0, cp[i].ub - wall_margin);
       const double lo = std::min(0.0, cp[i].lb + wall_margin);
       // 出したい向きへ、その点で許される限界まで出す（従来は着手時の値で頭打ち）。
@@ -2596,9 +2601,17 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   {
     const double ub = get_bb_double(config().blackboard, "corridor_ub", 99.0);
     const double lb = get_bb_double(config().blackboard, "corridor_lb", -99.0);
+    // 【速度依存の壁マージン・2026-08-20】低速でだけ上乗せする（0.0 で無効＝既定）。
+    // 実測: 0.5-2m/s では95%の時間カーブ内側に張り付き壁まで0.67m（半幅0.65＝実質2cm）、
+    // 8-12m/s では1.44m。corridor_margin 一律1.30 はこの差を織り込んでいない。
+    // ⚠️param_corridor_margin 自体は書き換えない（corridor_ub/lb は publish 時に
+    //    margin を足し消費時に引く設計なので、tick ごとに動くと足し引きがずれる）。
+    const double margin_bonus =
+      get_bb_double(config().blackboard, "param_corridor_margin_bonus", 0.0);
+    const double margin_eff = corridor_margin + margin_bonus;
     double live_allowed = (side_sign_ >= 0.0)
-      ? std::max(0.0, ub - corridor_margin)
-      : std::max(0.0, -lb - corridor_margin);
+      ? std::max(0.0, ub - margin_eff)
+      : std::max(0.0, -lb - margin_eff);
 
     // 【自車位置から実測した空きでも頭打ちにする・2026-08-01】
     // corridor_ub/lb は参照線からの幅なので、車が参照線から外れているぶんが
@@ -2721,6 +2734,9 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
   CorridorShaping shaping;
   config().blackboard->get("corridor_points", shaping.pts);
   shaping.margin = corridor_margin;
+  // ⚠️上の margin_bonus はブロックスコープなので読み直す（同じ値）。
+  shaping.margin_bonus =
+    get_bb_double(config().blackboard, "param_corridor_margin_bonus", 0.0);
   Trajectory out = build_offset_trajectory(
     *base_traj_ptr,
     ego_odom_ptr->pose.pose.position.x, ego_odom_ptr->pose.pose.position.y,

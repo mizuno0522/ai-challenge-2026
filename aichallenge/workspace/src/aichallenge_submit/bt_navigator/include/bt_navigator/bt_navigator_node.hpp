@@ -190,6 +190,11 @@ private:
   // レイもこの長さまで伸ばして、余裕を 0.20m 以上でも実測できるようにする
   // （切っていると「補正が要らない場面」と「ぎりぎりの場面」が区別できない）。
   double sweep_guard_max_correction_m_ = 0.40;
+  // 【速度依存の壁マージン・2026-08-20】低速ほど壁マージンを上乗せする。0.0 で無効。
+  // 実測: 0.5-2m/s では95%の時間カーブ内側に張り付き壁まで0.67m（半幅0.65＝実質2cm）、
+  // 8-12m/s では1.44m。corridor_margin は速度によらず一律1.30でこれを織り込んでいない。
+  double corridor_margin_low_speed_bonus_ = 0.0;
+  double corridor_margin_bonus_vmax_ = 5.0;
   // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
   // 詳細は apply_min_cruise_speed の該当コメント。
   double close_quarters_min_mps_ = 1.0;
