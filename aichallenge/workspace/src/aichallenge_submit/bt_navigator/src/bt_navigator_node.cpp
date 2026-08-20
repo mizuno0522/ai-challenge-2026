@@ -916,8 +916,20 @@ void BtNavigatorNode::init_behavior_tree()
   sweep_guard_horizon_s_ = this->declare_parameter<double>("sweep_guard_horizon_s", 0.0);
   sweep_guard_clearance_m_ =
     this->declare_parameter<double>("sweep_guard_clearance_m", 0.20);
+  // ⚠️【到達不能な設定・2026-08-20 実測で判明】この値は**効かない**。
+  // 補正量は `cut = min(max_correction, clearance - sweep_margin)` で、
+  // sweep_margin >= 0 なので **cut <= clearance** が構造的な上限。
+  // clearance=0.20 のまま max_correction を 0.40 にしても 0.20 を超えられない。
+  // 実測（autoware(9)）も 0.05 / 0.10 / 0.15m と `0.20 - sweep_margin` に一字一句一致:
+  //     余裕0.15 → 1.80→1.75  / 余裕0.10 → 1.80→1.70 / 余裕0.05 → 1.80→1.65
+  // 誤解を避けるため既定を実効値と揃えた（挙動は変わらない）。補正を強めたいなら
+  // 触るのは **clearance のほう**（ただし発火頻度も上がる）。
   sweep_guard_max_correction_m_ =
-    this->declare_parameter<double>("sweep_guard_max_correction_m", 0.40);
+    this->declare_parameter<double>("sweep_guard_max_correction_m", 0.20);
+  // 【診断レイの長さ・2026-08-20】0 以下で従来式。補正の権限とは無関係で、
+  // 「掃引余裕」を何mまで測れるかだけを決める（詳細は tick 側のコメント）。
+  sweep_guard_probe_m_ =
+    this->declare_parameter<double>("sweep_guard_probe_m", 0.0);
   corridor_margin_low_speed_bonus_ =
     this->declare_parameter<double>("corridor_margin_low_speed_bonus", 0.0);
   corridor_margin_bonus_vmax_ =
@@ -3447,7 +3459,19 @@ void BtNavigatorNode::on_timer()
         // その隅から車体の左右へ短いレイを飛ばす。長さは閾値ではなく
         // max(閾値, 補正上限) まで伸ばす＝余裕を 0.20m 以上でも実測でき、
         // 「補正が要らない場面」と「ぎりぎりの場面」が区別できる。
-        const double lim = std::max(sweep_guard_clearance_m_, sweep_guard_max_correction_m_);
+        // 【レイ長を補正上限から切り離す・2026-08-20】
+        // 従来 lim = max(clearance, max_correction) = 0.40m だったため、診断値
+        // 「掃引余裕」が 0.40 で検閲され、**268標本の93-95%が上限に貼り付いて**
+        // 「10m空き」と「0.41m」が区別できなかった。この機構のコメント自身が要求する
+        // 陽性対照（値が上限に張り付かず幾何と整合するか）を満たしていない。
+        // ★挙動は変わらない: 下の補正は `if (sw < thr)` の中でしか動かず、
+        //   `cut = min(cut_max, thr - sw)` は **sw < thr のときの sw** しか使わない。
+        //   ray_to_wall は壁に当たればそこで返すので、sw < thr の領域の値は
+        //   limit を伸ばしても**一字一句同じ**。変わるのは thr を超える側＝ログだけ。
+        // sweep_guard_probe_m <= 0 なら従来式（切り戻し用）。
+        const double lim = (sweep_guard_probe_m_ > 0.0)
+          ? sweep_guard_probe_m_
+          : std::max(sweep_guard_clearance_m_, sweep_guard_max_correction_m_);
         const double dl = ray_to_wall(cx, cyy, -sy, cy, lim);
         const double dr = ray_to_wall(cx, cyy, sy, -cy, lim);
         worst_left = std::min(worst_left, dl);
@@ -3469,7 +3493,10 @@ void BtNavigatorNode::on_timer()
       RCLCPP_INFO_THROTTLE(this->get_logger(), sgv_clock, 2000,
                            "🧹 掃引余裕: 左%.2f 右%.2f (上限%.2f, v=%.2f w=%.2f)",
                            worst_left, worst_right,
-                           std::max(sweep_guard_clearance_m_, sweep_guard_max_correction_m_),
+                           (sweep_guard_probe_m_ > 0.0)
+                             ? sweep_guard_probe_m_
+                             : std::max(sweep_guard_clearance_m_,
+                                        sweep_guard_max_correction_m_),
                            v, wz);
     }
     if (worst_left < sweep_guard_clearance_m_ - 1e-6 ||
