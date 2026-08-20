@@ -180,6 +180,16 @@ private:
   double last_heading_err_ = 0.0;
   double offset_yaw_margin_scale_ = 1.0;
   double offset_yaw_margin_max_m_ = 0.45;
+  // 【掃引ガード・2026-08-20】現在の姿勢と旋回を等曲率で外挿し、車体4隅がこの先
+  // 何m壁に近づくかを見る。0.0 で無効（既定）。動作点はピアの逆算（実戦12接触）で
+  // 0.5秒 / 0.20m（リード中央0.70秒・10/12検出・誤警報2.8%）。
+  double sweep_guard_horizon_s_ = 0.0;
+  double sweep_guard_clearance_m_ = 0.20;
+  // 【検出の感度と介入の強さを分ける・2026-08-20】閾値(clearance)を上げると誤警報が
+  // 増え、補正を増やしたいだけなのに感度まで動いてしまう。補正の上限は別に持つ。
+  // レイもこの長さまで伸ばして、余裕を 0.20m 以上でも実測できるようにする
+  // （切っていると「補正が要らない場面」と「ぎりぎりの場面」が区別できない）。
+  double sweep_guard_max_correction_m_ = 0.40;
   // 「横に出切るまで詰めない」が最低速度の下限を下げてよい限界[m/s]。
   // 詳細は apply_min_cruise_speed の該当コメント。
   double close_quarters_min_mps_ = 1.0;

@@ -2667,12 +2667,42 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
       static rclcpp::Clock dbg_clock(RCL_STEADY_TIME);
       RCLCPP_INFO_THROTTLE(
         rclcpp::get_logger("bt_navigator"), dbg_clock, 500,
-        "🔍 許容の内訳: side=%s live_allowed=%.2f (sustain=%.2f 生room=%.2f margin=%.2f) "
+        "🔍 許容の内訳: s=%.1f side=%s live_allowed=%.2f (sustain=%.2f 生room=%.2f margin=%.2f) "
         "hold下限=%.2f 採用=%.2f 点ごと成形後@足元=%.2f(前tick)%s",
+        get_bb_double(config().blackboard, "ego_arc_s", -1.0),
         (side_sign_ >= 0.0) ? "右" : "左", live_allowed, sustain, raw_room, corridor_margin,
         floor_from_hold, std::min(std::abs(offset_magnitude), live_allowed),
         std::abs(shaped_at_ego_),
         (floor_from_hold > live_allowed + 1e-3) ? " ← hold下限が上書きされた" : "");
+    }
+    // 【掃引ガードを消費する・2026-08-20】既定 OFF（node 側の horizon が 0.0 なら
+    // sweep_guard_* は DBL_MAX なので、この分岐は何もしない）。
+    // 出している側のオフセットについてだけ、掃引で壁に近づくと分かった量ぶん下げる。
+    // ⚠️瞬時値(ego_room)で頭打ちにするのは清走の56%を0.5m絞るので不可だった。掃引は
+    //    誤警報 2.8% で、しかも「これから通る所」を見るので正常な旋回と区別できる。
+    // ⚠️戻すのはレート制限(offset_rate)を通るので急に引き戻さない。
+    {
+      const double thr = get_bb_double(
+        config().blackboard, "param_sweep_guard_clearance_m", 0.20);
+      const double sw = (side_sign_ >= 0.0)
+        ? get_bb_double(config().blackboard, "sweep_guard_left", 1e9)
+        : get_bb_double(config().blackboard, "sweep_guard_right", 1e9);
+      const double cut_max = get_bb_double(
+        config().blackboard, "param_sweep_guard_max_correction_m", 0.40);
+      if (sw < thr - 1e-6) {
+        // 足りない分だけ引く。上限は閾値とは別パラメータ（感度と介入の強さを分ける）。
+        const double cut = std::min(cut_max, thr - sw);
+        const double reduced = std::max(0.0, std::abs(offset_magnitude) - cut);
+        if (reduced < std::abs(offset_magnitude)) {
+          static rclcpp::Clock sgc_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sgc_clock, 1000,
+                               "🧹 掃引ガードでオフセットを %.2f→%.2fm へ下げる"
+                               "（%s側の掃引余裕 %.2fm < 閾値 %.2fm）",
+                               std::abs(offset_magnitude), reduced,
+                               (side_sign_ >= 0.0) ? "左" : "右", sw, thr);
+        }
+        offset_magnitude = reduced;
+      }
     }
     offset_magnitude = std::min(std::abs(offset_magnitude), live_allowed);
   }

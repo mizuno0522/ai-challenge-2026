@@ -889,6 +889,14 @@ void BtNavigatorNode::init_behavior_tree()
   // sustain / 生の room / live_allowed のどれもログに出ていない。
   blackboard_->set("param_debug_allowed_log",
                    this->declare_parameter<double>("debug_allowed_log", 0.0));
+  // 掃引ガード。0.0 で無効（既定）。詳細は on_timer() 内のコメント。
+  sweep_guard_horizon_s_ = this->declare_parameter<double>("sweep_guard_horizon_s", 0.0);
+  sweep_guard_clearance_m_ =
+    this->declare_parameter<double>("sweep_guard_clearance_m", 0.20);
+  sweep_guard_max_correction_m_ =
+    this->declare_parameter<double>("sweep_guard_max_correction_m", 0.40);
+  blackboard_->set("param_sweep_guard_clearance_m", sweep_guard_clearance_m_);
+  blackboard_->set("param_sweep_guard_max_correction_m", sweep_guard_max_correction_m_);
   // 着手後は追従へ落とさない（＝速度を相手に合わせて落とさない）。0 で従来どおり。
   blackboard_->set("param_overtake_no_yield",
                    this->declare_parameter<double>("overtake_no_yield", 0.0));
@@ -2253,6 +2261,7 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     RCLCPP_DEBUG_THROTTLE(this->get_logger(), room_clock, 1000,
                           "自車位置の空き: 左%.2fm 右%.2fm", room_left, room_right);
   }
+
 }
 
 // -----------------------------------------------------------------------------
@@ -3181,6 +3190,94 @@ void BtNavigatorNode::on_timer()
     blackboard_->set("free_space_left", fs_ok ? free_space_left_ : -1.0);
     blackboard_->set("free_space_right", fs_ok ? free_space_right_ : -1.0);
     blackboard_->set("free_space_min", fs_ok ? free_space_min_ : -1.0);
+  }
+
+  // 【掃引ガード・2026-08-20】0.0 ＝ 無効（既定）。
+  // 実戦5本の壁接触12件を占有格子で分類したところ **カーブ中100%** で、s=121(R=6m)の
+  // 4件は「経路は0.62mに正しく絞られているのに実車が1.10-1.13mまで膨らみ、余裕0.64mで
+  // 半幅0.65を割る」＝**コリドーの失敗ではなくコーナーの追従誤差**だった。
+  // ⚠️瞬時値（ego_room_left/right）で頭打ちにする案は**原理的に不可**と実測で確定:
+  //   清走の56%で0.5m以上絞る（縛る量 中央0.52m ＝ コーナーの膨らみと同じ桁）。
+  //   ego_room が拾うのは「危険」ではなく「コーナーで内側の壁に近いこと」そのもので、
+  //   車は線から2-3m外れて曲がる以上、正常な旋回と区別できない。2026-08-01 に
+  //   これで ペナルティ6→15件・スタック64→155tick に悪化した記録がある。
+  // ⚠️このブロックは on_timer() に置くこと。当初 update_front_vehicle()（V2Xコールバック）
+  // に書いたため、**単独走行では他車のメッセージが来ず一度も実行されなかった**。
+  // 陽性対照のログが0行だったので気づけた（発火数だけ見ていたら「0発火＝正常」で通していた）。
+  // ⚠️同じ理由で ego_room_left/right も V2X 依存のままである（未修正）。
+  // ここでは**今の姿勢と旋回を等曲率で外挿し、車体4隅がこの先どこまで壁に近づくか**を見る。
+  // ピアの逆算（実戦5本・接触12件）で動作点を選定:
+  //     地平線0.5s/閾値0.20m → リード中央 **0.70秒**・12件中10件を0.5秒以上前に検出・
+  //     清走での誤警報 **2.8%**（ego_room の56%に対し20分の1）
+  //     地平線を延ばすとリードは伸びるが誤警報が 0.8s:10.4% / 1.0s:17.5% / 1.5s:33.8% と急増
+  //   取り逃す2件は s=78.2 と s=224.3 の高速時（v≈6.2）で、0.5秒では3-4mしか先を見ないため。
+  // ⚠️これは**検出**の分析であって効果ではない。「警告できた」と「反応すれば当たらなかった」
+  //   は別。オフセットを戻すのに offset_rate=1.5m/s で0.5m＝0.33秒要るので時間的には
+  //   間に合う計算だが、**戻した結果どうなるかは走らせないと分からない**。
+  if (occ_.valid && sweep_guard_horizon_s_ > 0.0 && current_odom_) {
+    const auto & q = current_odom_->pose.pose.orientation;
+    double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                            1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    const double v = current_odom_->twist.twist.linear.x;
+    const double wz = current_odom_->twist.twist.angular.z;
+    // 車体4隅（base_link 基準）。vehicle_info: 前1.554 / 後-0.510 / 半幅0.650。
+    constexpr double kFront = 1.554, kRear = -0.510, kHalfW = 0.650;
+    const double corners[4][2] = {
+      {kFront, kHalfW}, {kFront, -kHalfW}, {kRear, kHalfW}, {kRear, -kHalfW}};
+    double px = current_odom_->pose.pose.position.x;
+    double py = current_odom_->pose.pose.position.y;
+    double worst_left = std::numeric_limits<double>::max();
+    double worst_right = std::numeric_limits<double>::max();
+    constexpr double kDt = 0.1;
+    for (double t = kDt; t <= sweep_guard_horizon_s_ + 1e-6; t += kDt) {
+      px += v * std::cos(yaw) * kDt;
+      py += v * std::sin(yaw) * kDt;
+      yaw += wz * kDt;
+      const double cy = std::cos(yaw), sy = std::sin(yaw);
+      for (const auto & c : corners) {
+        const double cx = px + c[0] * cy - c[1] * sy;
+        const double cyy = py + c[0] * sy + c[1] * cy;
+        // その隅から車体の左右へ短いレイを飛ばす。長さは閾値ではなく
+        // max(閾値, 補正上限) まで伸ばす＝余裕を 0.20m 以上でも実測でき、
+        // 「補正が要らない場面」と「ぎりぎりの場面」が区別できる。
+        const double lim = std::max(sweep_guard_clearance_m_, sweep_guard_max_correction_m_);
+        const double dl = ray_to_wall(cx, cyy, -sy, cy, lim);
+        const double dr = ray_to_wall(cx, cyy, sy, -cy, lim);
+        worst_left = std::min(worst_left, dl);
+        worst_right = std::min(worst_right, dr);
+      }
+    }
+    blackboard_->set("sweep_guard_left", worst_left);
+    blackboard_->set("sweep_guard_right", worst_right);
+    // 【陽性対照・2026-08-20】閾値割れでなくても定期的に値そのものを出す。
+    // ⚠️発火回数だけを見ると「生きているか」を判定できない。単独走行では相手が
+    // 居ないので車は参照線の近くを走り、**発火0回が正常**であり得る。それを
+    // 「機構が死んでいる」と読むのも「効いている」と読むのも誤り。
+    // 今夜だけで「🧷が教科書的な場面で0発火（実はバグ）」「🪞が k=1 しか出ない
+    // （実はハーネスが連鎖を作らない）」と、発火数だけでは分からない例が2件出た。
+    // **機構の生死は内部量の観測で確かめる**——値が毎tick更新され、上限に張り付かず、
+    // コーナーで小さくなり、幾何と整合するか。バッグから独立に再現して突き合わせられる。
+    {
+      static rclcpp::Clock sgv_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), sgv_clock, 2000,
+                           "🧹 掃引余裕: 左%.2f 右%.2f (上限%.2f, v=%.2f w=%.2f)",
+                           worst_left, worst_right,
+                           std::max(sweep_guard_clearance_m_, sweep_guard_max_correction_m_),
+                           v, wz);
+    }
+    if (worst_left < sweep_guard_clearance_m_ - 1e-6 ||
+        worst_right < sweep_guard_clearance_m_ - 1e-6)
+    {
+      static rclcpp::Clock sg_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), sg_clock, 1000,
+                           "🧹 掃引ガード: %.1f秒先までに車体4隅が壁へ 左%.2fm 右%.2fm "
+                           "(閾値%.2fm, v=%.1fm/s, ω=%.2frad/s)",
+                           sweep_guard_horizon_s_, worst_left, worst_right,
+                           sweep_guard_clearance_m_, v, wz);
+    }
+  } else {
+    blackboard_->set("sweep_guard_left", std::numeric_limits<double>::max());
+    blackboard_->set("sweep_guard_right", std::numeric_limits<double>::max());
   }
 
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）
