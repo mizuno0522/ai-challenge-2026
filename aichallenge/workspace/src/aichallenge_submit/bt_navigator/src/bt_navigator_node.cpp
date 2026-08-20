@@ -530,6 +530,15 @@ void BtNavigatorNode::init_behavior_tree()
   // update_overtake_viability の closing_ratio のコメント。
   const double overtake_both_stopped_closing_sec =
     this->declare_parameter<double>("overtake_both_stopped_closing_sec", 0.0);
+  // 【前が空いているなら脱出を後退から始めない・2026-08-20】0.0 で無効（挙動不変）。
+  // 単位 m。詳細は ExecuteEscapeAction の forward_first のコメント。
+  const double escape_forward_first_clear_m =
+    this->declare_parameter<double>("escape_forward_first_clear_m", 0.0);
+  // 【戻り切れる分だけ許す・2026-08-20】0.0 で無効（挙動不変）。単位 m/s。
+  // **車体が実際に横へ戻れる速さ**を入れる（指令の offset_rate ではない）。
+  // 詳細は update_corridor_bounds の retreat_ub のコメント。
+  const double corridor_retreat_rate_mps =
+    this->declare_parameter<double>("corridor_retreat_rate_mps", 0.0);
   // 【ヘアピン追い越し禁止帯・2026-08-18】既定 -1 ＝ 無効。詳細は update_overtake_viability。
   overtake_forbid_s_min_ = this->declare_parameter<double>("overtake_forbid_s_min", -1.0);
   // 【禁止帯の「復活」にも持続を要求する・2026-08-20】既定 0.0 ＝ 従来（1tickで復活）。
@@ -771,6 +780,8 @@ void BtNavigatorNode::init_behavior_tree()
                    overtake_need_room_sep_scale_not_closing);
   blackboard_->set("param_overtake_both_stopped_closing_sec",
                    overtake_both_stopped_closing_sec);
+  blackboard_->set("param_corridor_retreat_rate_mps", corridor_retreat_rate_mps);
+  blackboard_->set("param_escape_forward_first_clear_m", escape_forward_first_clear_m);
   blackboard_->set("param_lateral_response_sec", lateral_response_sec);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
@@ -1938,6 +1949,35 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
 
     double sustain_ub = std::numeric_limits<double>::max();
     double sustain_lb = std::numeric_limits<double>::max();
+    // 【戻り切れる分だけ許す・2026-08-20 実測で追加】既定 0.0 ＝ 無効（挙動不変）。
+    // 上の shape 走査は「マニューバはこの点から 0 で始まる」前提で room を shape で割る。
+    // ところが**既に満オフセットまで出し切っている最中**に先が狭くなる場合、その前提は
+    // 偽で、実際にできるのは「今の横位置から戻る」ことだけ。shape は手前ほど小さいので
+    // 割ると許容が跳ね上がる（実測 s=119: 3.5m先の素の余裕 0.62m が shape=0.14 で
+    // 割られて 4.4m として公開され、指令 1.80m が通っていた）。
+    //
+    // ここでは幾何ではなく**戻る速さ**で縛る:
+    //     許容(d) <= room(d) + retreat_rate * d / max(v, 1.0)
+    // ＝「d 先の狭い所に着くまでに戻り切れる量」しか出さない。
+    //
+    // ⚠️ retreat_rate は **offset_rate(0.7m/s) ではない**。指令はその速さで縮むが、
+    //    車がついてこない。autoware(9) s=119 の実測: ego_lat 1.35→0.99 に 2.9秒
+    //    ＝ **0.12m/s**（指令側の 1/6）。指令のレートを入れると効かない。
+    // ⚠️ 「窓の中の素の最小値で切る」版にしてはいけない。それは 2026-07-31 に
+    //    差し戻し済みで、指令中央値が 0.62m に潰れて追い越しが死ぬ（上のコメント）。
+    //    今回の実測でも素の最小は 0.58-0.80m で、同じ数字が再現している。
+    // 事前検算（autoware(9)(10)、追い越し 817tick、指令>0.3m のみ）:
+    //     rate=0.20: 接触の場面で最大 **0.87m** カット / 中央カット **0.00m** p90 0.50m
+    //     rate=0.35: 最大 0.61m / 中央 0.00m p90 0.39m
+    //     rate=0.70: 最大 0.16m ＝ ほぼ無効
+    //   接触5件の許容超過は +0.13〜+0.51m なので 0.20 で覆える。
+    //   中央カットが 0.00m ＝ **通常の追い越しは縛らない**（差し戻し版との決定的な差）。
+    double retreat_ub = std::numeric_limits<double>::max();
+    double retreat_lb = std::numeric_limits<double>::max();
+    double corridor_retreat_rate = 0.0;
+    blackboard_->get("param_corridor_retreat_rate_mps", corridor_retreat_rate);
+    double ego_speed_for_retreat = 0.0;
+    blackboard_->get("ego_speed", ego_speed_for_retreat);
     // 【近傍は shape で割らない・2026-08-13 race118 で追加】
     // 下の shape 走査は「マニューバはこの点から 0 で始まる」という前提で room を
     // shape で割る。ところがこの関数は毎tick再評価されるので、1.8m 出し切った状態で
@@ -1981,6 +2021,37 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       sustain_ub = std::min(sustain_ub, room_ub / shape);
       sustain_lb = std::min(sustain_lb, room_lb / shape);
     }
+    if (corridor_retreat_rate > 0.0) {
+      // shape の走査とは別に、窓全体をもう一度なめて「戻り切れる量」で縛る。
+      // shape<0.05 で continue した近傍の点も、こちらでは必ず見る（そこが一番厳しい）。
+      double d2 = 0.0;
+      for (size_t k = 0; k < corridor_.size(); ++k) {
+        if (k > 0) {
+          const size_t i = (best + k) % corridor_.size();
+          const size_t prev = (best + k - 1) % corridor_.size();
+          d2 += std::hypot(corridor_[i].x - corridor_[prev].x,
+                           corridor_[i].y - corridor_[prev].y);
+          if (d2 > window_m) { break; }
+        }
+        const size_t i = (best + k) % corridor_.size();
+        const double budget =
+          corridor_retreat_rate * d2 / std::max(1.0, ego_speed_for_retreat);
+        retreat_ub = std::min(retreat_ub,
+                              std::max(0.0, corridor_[i].ub - margin) + budget);
+        retreat_lb = std::min(retreat_lb,
+                              std::max(0.0, -corridor_[i].lb - margin) + budget);
+      }
+    }
+    // 【sustain には混ぜない・2026-08-20】corridor_ub/lb は**清走の横目標**でもある
+    // （[[lateral_target_is_corridor_center]]）。ここへ折り込むと清走の走行線が動く。
+    // 実測: 折り込んだ版は eval の走行線が前回と 中央0.10m / p90 0.33m / 最大0.64m ずれ、
+    // 幾何の計算でも中心のずれが v=8.5m/s で p90 0.225m・最大0.814m 出た（246.0秒 vs 243.9秒）。
+    // [[walls_are_corner_tracking_error]] の「ego_room 頭打ちは清走の56%を絞るので不可」と
+    // 同じ轍。よって**別の値として publish し、追い越しのオフセットだけが min を取る**。
+    blackboard_->set("corridor_retreat_ub",
+                     (retreat_ub == std::numeric_limits<double>::max()) ? -1.0 : retreat_ub);
+    blackboard_->set("corridor_retreat_lb",
+                     (retreat_lb == std::numeric_limits<double>::max()) ? -1.0 : retreat_lb);
     if (sustain_ub == std::numeric_limits<double>::max()) { sustain_ub = 0.0; }
     if (sustain_lb == std::numeric_limits<double>::max()) { sustain_lb = 0.0; }
     if (corridor_near_window_m_ > 0.0) {
@@ -3414,6 +3485,44 @@ void BtNavigatorNode::on_timer()
   } else {
     blackboard_->set("sweep_guard_left", std::numeric_limits<double>::max());
     blackboard_->set("sweep_guard_right", std::numeric_limits<double>::max());
+  }
+
+  // 【脱出は前が空いていれば後退しない・2026-08-20 実測で追加】
+  // ExecuteEscapeAction は episode の開始で `in_reverse_phase_ = (reverse_sec > 0.0)`
+  // と**無条件に後退から始める**。前方が通れるかを一度も見ていない。
+  // 実測 (autoware(9)(10) = リリース 8464a140、脱出イベント全12件):
+  //     前進で行ける距離 7.40 / 8.10m（8.10 は掃引の上限＝完全に空き）
+  //     それでも 12/12 が REV から開始し、REV→FWD→REV→REV→FWD で毎回約10秒を捨てる
+  // 利用者の目視「クリアランスがめちゃあるのに何度もバックする」と一致する。
+  // ここで車体形状のまま直進で前へ掃いて、通れる距離を publish する。
+  // ⚠️ 占有格子は**静的地図**なので他車は入っていない。単独でこの値を使うと
+  //    前走車へ突っ込む。消費側で「前方の車までの距離」と **min を取ること**。
+  // ⚠️ 舵は見ない（直進のみ）。「まっすぐ前が空いているか」だけを答える量にする。
+  //    曲がって逃げられるかは別問題で、混ぜると何を測ったのか分からなくなる。
+  if (occ_.valid && current_odom_) {
+    const auto & q = current_odom_->pose.pose.orientation;
+    const double yaw = std::atan2(2.0 * (q.w * q.z + q.x * q.y),
+                                  1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    const double cy = std::cos(yaw), sy = std::sin(yaw);
+    double px = current_odom_->pose.pose.position.x;
+    double py = current_odom_->pose.pose.position.y;
+    constexpr double kFront = 1.554, kHalfW = 0.650;
+    constexpr double kMaxScan = 6.0;
+    // 前バンパーの左端・中央・右端から真っ直ぐ前へレイを飛ばし、最小を取る。
+    // ray_to_wall は格子外も「そこで当たった」として返すので、コース外へは伸びない。
+    double clear = kMaxScan;
+    for (const double b : {-kHalfW, 0.0, kHalfW}) {
+      const double sx = px + kFront * cy - b * sy;
+      const double sy2 = py + kFront * sy + b * cy;
+      clear = std::min(clear, ray_to_wall(sx, sy2, cy, sy, kMaxScan));
+    }
+    blackboard_->set("escape_forward_clear_m", clear);
+    static rclcpp::Clock fc_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(this->get_logger(), fc_clock, 2000,
+                         "🛣️ 前方の空き %.2fm (上限%.1fm, 直進・車体幅で掃引)",
+                         clear, kMaxScan);
+  } else {
+    blackboard_->set("escape_forward_clear_m", -1.0);
   }
 
   // ツリー未構築（XML不正・登録漏れ等）なら何もしない（未構築ツリーの tick はクラッシュ要因）

@@ -934,7 +934,37 @@ BT::NodeStatus EscapeManeuverAction::tick()
       (last_active_s_ > 0.0) && (now_s_esc - last_active_s_ < kEscalationMemorySec);
     last_episode_ = episode;
     has_episode_ = true;
-    in_reverse_phase_ = (reverse_sec > 0.0);
+    // 【前が空いているなら後退から始めない・2026-08-20 実測で追加】
+    // ここは `in_reverse_phase_ = (reverse_sec > 0.0)` と**無条件に後退から始めて**いた。
+    // 前方が通れるかを一度も見ていない。実測 (autoware(9)(10) = リリース 8464a140、
+    // 脱出イベント全12件): 前進で行ける距離は 7.40 / 8.10m（8.10 は掃引の上限＝
+    // 完全に空き）なのに **12/12 が REV から開始**し、REV→FWD→REV→REV→FWD と
+    // 毎回およそ10秒を捨てていた。利用者の目視
+    // 「クリアランスがめちゃあるのに何度もバックする」と一致する。
+    // 既定 0.0 ＝ 挙動不変（従来どおり必ず後退から）。正の値[m] を入れると、
+    // まっすぐ前がその距離ぶん空いていて、かつ前走車もそれより遠いときだけ前進から始める。
+    // ⚠️ escape_forward_clear_m は**静的地図だけ**の値（他車は入っていない）。
+    //    front_vehicle_gap と必ず min を取ること。片方だけだと前走車へ突っ込む。
+    // ⚠️ 後退そのものは殺していない。前進で進めなければ従来どおり
+    //    forward_sec / 進捗判定で後退相へ落ちる（[[reverse_abort_caused_the_wedge]]
+    //    の「後退を削ると楔になる」を再演しないため、経路は残す）。
+    {
+      const double need =
+        get_bb_double(config().blackboard, "param_escape_forward_first_clear_m", 0.0);
+      double fwd_clear = -1.0, front_gap = 1e9;
+      config().blackboard->get("escape_forward_clear_m", fwd_clear);
+      config().blackboard->get("front_vehicle_gap", front_gap);
+      if (front_gap <= 0.0) { front_gap = 1e9; }   // 未捕捉は「居ない」扱い
+      const double usable = std::min(fwd_clear, front_gap);
+      const bool forward_first = (need > 0.0) && (fwd_clear >= 0.0) && (usable >= need);
+      in_reverse_phase_ = (reverse_sec > 0.0) && !forward_first;
+      if (forward_first) {
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"),
+                    "🛣️ 前が %.2fm 空いている（壁まで%.2f / 前走車まで%.2f, 必要%.2f）ので"
+                    "後退せず前進から始める",
+                    usable, fwd_clear, front_gap, need);
+      }
+    }
     phase_elapsed_ = 0.0;
     // 新しい episode では脱出方向の保持を解く（同じ episode の中だけ固定する）。
     latched_side_ = 0.0;
@@ -2612,6 +2642,23 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
     double live_allowed = (side_sign_ >= 0.0)
       ? std::max(0.0, ub - margin_eff)
       : std::max(0.0, -lb - margin_eff);
+    // 【戻り切れる分だけ許す・2026-08-20】corridor_retreat_* は
+    // 「d先の狭い所に着くまでに横へ戻り切れる量」。-1 は無効（既定）。
+    // ⚠️ ここでしか使わない。corridor_ub/lb 側へ折り込むと**清走の横目標**が動く
+    //    （[[lateral_target_is_corridor_center]]、実測で eval が 243.9→246.0秒）。
+    //    追い越しのオフセットだけを縛るのが要点。
+    {
+      const double rt = (side_sign_ >= 0.0)
+        ? get_bb_double(config().blackboard, "corridor_retreat_ub", -1.0)
+        : get_bb_double(config().blackboard, "corridor_retreat_lb", -1.0);
+      if (rt >= 0.0 && rt < live_allowed) {
+        static rclcpp::Clock rt_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), rt_clock, 2000,
+                             "↩️ 戻り切れないので許容を %.2f→%.2fm へ下げる（%s側）",
+                             live_allowed, rt, (side_sign_ >= 0.0) ? "右" : "左");
+        live_allowed = rt;
+      }
+    }
 
     // 【自車位置から実測した空きでも頭打ちにする・2026-08-01】
     // corridor_ub/lb は参照線からの幅なので、車が参照線から外れているぶんが
