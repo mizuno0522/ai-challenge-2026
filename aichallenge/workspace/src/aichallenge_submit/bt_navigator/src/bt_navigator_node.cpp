@@ -534,6 +534,10 @@ void BtNavigatorNode::init_behavior_tree()
   // 単位 m。詳細は ExecuteEscapeAction の forward_first のコメント。
   const double escape_forward_first_clear_m =
     this->declare_parameter<double>("escape_forward_first_clear_m", 0.0);
+  // 【脱出の解除に要る前進量・2026-08-20】既定 3.0 ＝ 挙動不変。単位 m。
+  // 「最後退地点から」測る（基準点は変えない）。詳細は condition_nodes.cpp のコメント。
+  const double escape_release_progress_m =
+    this->declare_parameter<double>("escape_release_progress_m", 3.0);
   // 【戻り切れる分だけ許す・2026-08-20】0.0 で無効（挙動不変）。単位 m/s。
   // **車体が実際に横へ戻れる速さ**を入れる（指令の offset_rate ではない）。
   // 詳細は update_corridor_bounds の retreat_ub のコメント。
@@ -782,6 +786,7 @@ void BtNavigatorNode::init_behavior_tree()
                    overtake_both_stopped_closing_sec);
   blackboard_->set("param_corridor_retreat_rate_mps", corridor_retreat_rate_mps);
   blackboard_->set("param_escape_forward_first_clear_m", escape_forward_first_clear_m);
+  blackboard_->set("param_escape_release_progress_m", escape_release_progress_m);
   blackboard_->set("param_lateral_response_sec", lateral_response_sec);
   blackboard_->set("param_pass_room_score_cap", pass_room_score_cap);
   // 実測の空きを脱出方向の判定に使うか。既定 false ＝従来どおり（挙動不変）。
