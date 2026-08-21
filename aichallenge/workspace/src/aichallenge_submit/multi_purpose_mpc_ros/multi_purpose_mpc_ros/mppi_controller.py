@@ -84,7 +84,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # そのときは engage の条件も打ち切りも意味を持たない（渡す相手が居ない）。
         # フラグを増やさず、スタックの選択から自明に決める。
         # 戦術の判断元。true で bt_navigator（既定）、false で自前の RaceTactics。
-        self._use_bt_tactics = self.declare_parameter("use_bt_tactics", True).value
+        _bt = _os.environ.get("MPPI_USE_BT_TACTICS", "true").strip().lower()
+        self._use_bt_tactics = self.declare_parameter(
+            "use_bt_tactics", _bt not in ("false", "0", "no")).value
         self._sole_controller = (
             _os.environ.get("CONTROL_STACK", "mpc").strip().lower() == "mppi")
         self._always_engage = self._sole_controller

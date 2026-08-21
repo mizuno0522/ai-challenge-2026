@@ -35,6 +35,8 @@ x-autoware-base: &autoware-base
     # MPC も control_selector も起動しない。脱出の実行係は両方のノードが共有している
     # （core/escape_executor.py）ので、復帰の挙動はスタックに依らない。
     - CONTROL_STACK=${CONTROL_STACK:-mpc}
+    # MPPI の戦術判断: true=bt_navigator に一本化（既定） / false=自前 RaceTactics
+    - MPPI_USE_BT_TACTICS=${MPPI_USE_BT_TACTICS:-true}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
     # 検証ハーネス用のセッション長[s]。既定600＝本番と同じ。blockade_sweep は
