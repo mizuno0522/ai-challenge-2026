@@ -58,10 +58,28 @@
          ⚠️ 常時 blend=0.0 にする版は実測で失敗（壁ペナルティ 4→19件）。清走は
          6周完走・2〜11件で機能しているので触らず、追い越し中だけ切り替える。
          既定 false＝ship する構成は変えない。 -->
-    <param name="overtake_mode" value="$(env MPC_OVERTAKE_MODE false)"/>
+    <!-- 【既定を true へ・2026-08-21 実測で採用】真因は MPC.py の
+         `xr[e_y] = clip(e_y_center_blend*(lb+ub)/2 + bias, lb, ub)` で、
+         e_y_center_blend=1.0 だと**横の追従目標がコリドーの中点**になる。e_y は
+         bt_navigator がずらした参照経路からの偏差なので、中点を目標にすると
+         **指令したオフセットをちょうど打ち消す**。
+         2台ハーネス overtake-ab の A/B（同一ツリー・blend だけ変更）:
+             A blend=1.0  n=412  追従誤差 中央 +0.76m (p90 2.03) 指令の0.5m以内 28%
+             B blend=0.0  n=109  追従誤差 中央 **+0.27m** (p90 0.78) 0.5m以内 **63%**
+           実横（指令側向き）が **-0.26m -> +0.44m** と符号が反転する＝
+           「反対側に居る」から「指令側に居る」へ変わった。
+         壁は悪化せず: 隅クリアランス p10 0.78->0.71、**<0.15m 滞在 11.3s -> 1.5s**。
+         ⚠️ margin_scale と q_scale は 1.0 に固定して**blend だけ**を動かした結果。
+            既定の 0.7 / 2.0 は同時に検証していないので、ここでは 1.0 にして出す。
+            余裕を 0.7 倍する変更は壁に直接効くので、必要なら別途 A/B すること。
+         ⚠️ 「常時 blend=0.0」は 2026-08-02 に実測で失敗している（壁 4->19件）。
+            ここは **overtake_active の間だけ**で、清走では 1.0 のまま
+            （_on_overtake_active が overtake_mode=false なら何も触らないのと同様、
+             true でも追い越しに入るまでは _enter_overtake_mode が呼ばれない）。 -->
+    <param name="overtake_mode" value="$(env MPC_OVERTAKE_MODE true)"/>
     <param name="overtake_e_y_blend" value="$(env MPC_OT_BLEND 0.0)"/>
-    <param name="overtake_safety_margin_scale" value="$(env MPC_OT_MARGIN_SCALE 0.7)"/>
-    <param name="overtake_q_e_y_scale" value="$(env MPC_OT_Q_SCALE 2.0)"/>
+    <param name="overtake_safety_margin_scale" value="$(env MPC_OT_MARGIN_SCALE 1.0)"/>
+    <param name="overtake_q_e_y_scale" value="$(env MPC_OT_Q_SCALE 1.0)"/>
     <param name="overtake_v2x_radius_scale" value="$(env MPC_OT_V2X_SCALE 0.8)"/>
     <param name="overtake_v_max_scale" value="$(env MPC_OT_VMAX_SCALE 1.0)"/>
     <!-- 【スラック・2026-08-03】コリドー違反を「絶対禁止」から「高い代償」に変える。
