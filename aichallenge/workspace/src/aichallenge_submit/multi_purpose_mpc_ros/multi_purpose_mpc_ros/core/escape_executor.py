@@ -299,6 +299,17 @@ class EscapeExecutorMixin:
         cmd.longitudinal.speed = float(speed)
         cmd.longitudinal.acceleration = float(self.REVERSE_ACCEL)
         self._command_pub.publish(cmd)
+        # 【脱出が出力を握っていることを明示する・2026-08-21 / 復活 23:59】
+        # control_selector を挟む構成（従来の hybrid・USE_STUCK_RECOVERY）では、
+        # セレクタは**中継ギアが REVERSE のときだけ**この出力を素通しする。
+        # 脱出の**前進相はギアが DRIVE** なので、それだけだと追従器の出力に負ける。
+        # ⚠️ 切り出し（21bb49a）でこの publish が落ち、**購読側だけが残っていた**
+        #    ＝ 41a6513 の修正が無言で失効していた（ピアの静的検証で発覚）。
+        # セレクタを使わないスタック（CONTROL_STACK=mpc / mppi）では publisher を
+        # 持たない宿主もあるので、在るときだけ出す。
+        pub = getattr(self, "_escape_owns_pub", None)
+        if pub is not None:
+            pub.publish(Bool(data=True))
 
     def _update_reverse_escape(self, now, pose) -> bool:
         """Back the car up on bt_navigator's request.

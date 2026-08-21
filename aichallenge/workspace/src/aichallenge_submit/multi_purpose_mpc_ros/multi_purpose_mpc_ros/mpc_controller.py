@@ -906,6 +906,10 @@ class MPCController(EscapeExecutorMixin, Node):
             Empty, "/control/mpc/stop_request", self._stop_request_callback, 1)
         self._reverse_request_sub = self.create_subscription(
             Float32MultiArray, "/control/mpc/escape_command", self._escape_command_callback, 1)
+        # 脱出が出力を握っている間だけ真を流す。control_selector を挟む構成
+        # （hybrid / USE_STUCK_RECOVERY）でのみ意味を持つ。誰も購読していなければ無害。
+        self._escape_owns_pub = self.create_publisher(
+            Bool, "/control/escape/owns_output", 1)
         self._applied_offset_sub = self.create_subscription(
             Float32, "/bt_navigator/applied_offset", self._applied_offset_callback, 1)
 
