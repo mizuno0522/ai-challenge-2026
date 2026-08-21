@@ -215,9 +215,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 後退脱出中は MPPI を降ろす。後退は mpc_controller が bt_navigator の要求で
         # 代行しており、MPPI が横に出そうとすると復帰動作と喧嘩する（1位チームも
         # 「内蔵の前進ピボットが外部の後退と競合して楔を悪化させた」と記録している）。
-        self._reverse_until = None
-        self.create_subscription(
-            Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
+
 
         # 【出力先はスタックで決まる・2026-08-21】CONTROL_STACK=mppi では MPPI が
         # 唯一の追従器なので、セレクタを挟まず車のトピックへ直接出す。
@@ -251,15 +249,6 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
     # ------------------------------------------------------------------
     def _on_odom(self, msg):
         self._odom = msg
-
-    def _on_reverse(self, msg):
-        # 要求は後退中だけ流れてくる。少し余韻を持たせて、要求の隙間で MPPI が
-        # 一瞬だけ復帰して舵を持っていくのを防ぐ。
-        self._reverse_until = self.get_clock().now() + rclpy.duration.Duration(seconds=0.5)
-
-    def _reverse_active(self) -> bool:
-        return (self._reverse_until is not None
-                and self.get_clock().now() < self._reverse_until)
 
     def _on_v2x(self, msg):
         """V2X は位置しか持たないので、ID ごとに差分して速度を作る。
@@ -573,11 +562,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             ref, state, cte, head, rivals, dt, v_corner)
 
         self._update_engage(state, rivals, cte, head, self._tactics.state, offset)
-        # 後退脱出中は無条件で降りる。復帰は bt_navigator + mpc_controller の担当で、
-        # MPPI が横に出そうとすると切り返しと喧嘩して楔が深くなる。
-        if self._reverse_active():
-            self._engaged = False
-            self._release_since = None
+        # 【後退中に降りる機構は削除・2026-08-22】
+        # 以前は `/control/mpc/reverse_request` を購読して engage を落としていたが、
+        # ⚠️ **このトピックには publisher が存在しない**（control_selector.py:216 の注記）
+        # ＝ 一度も働いていない死んだ配線だった。しかも属性名 `_reverse_active` が
+        # 脱出 Mixin の**状態変数と衝突**し、`'bool' object is not callable` で
+        # MPPI ノードが落ちていた（第1関門1回目・0周の原因）。
+        # 現在は脱出が出力を握っている周期は `_tick` の先頭で return するので不要。
         self._engage_pub.publish(Bool(data=self._engaged))
         self._engaged_ticks += 1 if self._engaged else 0
         self._total_ticks += 1
