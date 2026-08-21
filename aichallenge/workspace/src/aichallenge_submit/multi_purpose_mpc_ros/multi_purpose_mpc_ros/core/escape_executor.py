@@ -515,4 +515,3 @@ class EscapeExecutorMixin:
         msg = Float32MultiArray()
         msg.data = [float(steps[i]) for i in first]
         self._free_space_pub.publish(msg)
-
