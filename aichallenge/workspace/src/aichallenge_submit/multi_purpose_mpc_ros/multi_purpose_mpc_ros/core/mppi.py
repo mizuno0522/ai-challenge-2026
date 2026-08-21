@@ -106,6 +106,21 @@ class MPPIConfig:
 
     # --- 速度目標 ---
     v_max: float = 35.0 / 3.6
+    # 【サンプリングの上限を目標から分離する・2026-08-22 実測で追加】
+    # `v_max` は長らく **2つの役目**を兼ねていた:
+    #   (a) 目標速度の上限（v_target_ref のクリップ）
+    #   (b) 速度サンプルの上限（_sample の clip）
+    # 目標が (a) で v_max に張り付く区間（この走行線では **71%**）では、
+    # (b) のせいで **サンプルが下にしか振れない**。重み付き平均は必ず目標を下回り、
+    # 達成速度は目標の **85%** に留まっていた（harness・1周）。
+    #     サンプル上限 9.72(現行) -> 達成中央 8.27 (目標比0.85)  cte p95 0.62m
+    #                  11.0      -> 8.77 (0.90)                 0.63m
+    #                  12.5      -> 9.08 (0.93)                 0.62m
+    #                  15.0      -> 9.13 (0.94)                 0.58m
+    #   ＝ 速度は上がるのに追従は悪化しない。**目標は据え置きのまま**上限だけ分離する。
+    # ⚠️ [[vehicle_width_is_not_read]] や safety_margin 0.906 と同じ「1つの数字に2つの役目」。
+    # 0 で従来どおり（v_max を使う）。
+    v_cmd_max: float = 0.0
     ay_max: float = 11.5        # コーナー目標 v = sqrt(ay_max / kappa)
     v_min_corner: float = 2.5
 
@@ -294,7 +309,8 @@ class MPPI:
         d_v = self._lowpass(d_v)
         u = np.empty((K, N, 2))
         u[:, :, 0] = np.clip(self.u_nom[None, :, 0] + d_steer, -cfg.delta_max, cfg.delta_max)
-        u[:, :, 1] = np.clip(self.u_nom[None, :, 1] + d_v, 0.0, cfg.v_max)
+        v_hi = cfg.v_cmd_max if cfg.v_cmd_max > 0.0 else cfg.v_max
+        u[:, :, 1] = np.clip(self.u_nom[None, :, 1] + d_v, 0.0, v_hi)
         return u
 
     def _rollout(self, state: np.ndarray, u: np.ndarray,

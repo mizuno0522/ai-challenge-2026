@@ -126,6 +126,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             steer_realize_gain=self.declare_parameter(
                 "steer_realize_gain", 0.515 * 1.639).value,
             steer_tau=self.declare_parameter("steer_tau", 0.25).value,
+            # 速度サンプルの上限。目標(v_max)と分けないと平均が目標を下回る（core の注記参照）。
+            v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
         )
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る
