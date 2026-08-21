@@ -1045,6 +1045,9 @@ class MPCController(Node):
             Empty, "/control/mpc/stop_request", self._stop_request_callback, 1)
         self._reverse_request_sub = self.create_subscription(
             Float32MultiArray, "/control/mpc/escape_command", self._escape_command_callback, 1)
+        # 脱出が出力を握っている間だけ真を流す（control_selector が最優先で通す）。
+        self._escape_owns_pub = self.create_publisher(
+            Bool, "/control/escape/owns_output", 1)
         self._applied_offset_sub = self.create_subscription(
             Float32, "/bt_navigator/applied_offset", self._applied_offset_callback, 1)
         # 車体基準の空き[m]。FREE_SPACE_ANGLES_DEG の順（0=前, 90=左, 180=後, 270=右）。
@@ -1605,6 +1608,16 @@ class MPCController(Node):
         cmd.longitudinal.speed = float(speed)
         cmd.longitudinal.acceleration = float(self.REVERSE_ACCEL)
         self._command_pub.publish(cmd)
+        # 【脱出が出力を握っていることを明示する・2026-08-21】
+        # 復帰の判断は bt_navigator（独立ノード）が持ち、ここは QP を飛ばして
+        # その指令を車の形に直すだけの実行係。ところが control_selector は
+        # **中継ギアが REVERSE のときだけ**この出力を通す設計なので、
+        # 脱出の**前進相（ギアは DRIVE）**は追従器側の出力に上書きされてしまう。
+        # MPPI を常時 engage にすると、その上書きが毎回起きる。
+        # 「誰が運転しているか」に関わらず脱出を通すために、握っている間だけ真を出す。
+        # ⚠️ 受け手は freshness で判定するので False は出さない（出さなくなる＝終わり）。
+        if self._escape_owns_pub is not None:
+            self._escape_owns_pub.publish(Bool(data=True))
 
     def _update_reverse_escape(self, now, pose) -> bool:
         """Back the car up on bt_navigator's request.

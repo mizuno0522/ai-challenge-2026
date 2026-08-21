@@ -72,6 +72,15 @@ class ControlSelector(Node):
             GearCommand, "/control/recovery/gear_cmd", self._on_recovery_gear, 1)
         self.create_subscription(
             Bool, "/control/recovery/active", self._on_recovery_active, 1)
+        # 【脱出が出力を握っている間はそれを通す・2026-08-21】
+        # 復帰の判断は bt_navigator（独立ノード）が持ち、mpc_controller は QP を
+        # 飛ばして実行するだけ。ところが下の判定は**中継ギアが REVERSE のときだけ**
+        # 素通ししていたので、脱出の**前進相（ギアは DRIVE）**は追従器の出力に
+        # 上書きされていた。MPPI を常時 engage にする構成では毎回それが起きる。
+        # 誰が運転していても復帰が同じように効くように、明示の信号で通す。
+        self._escape_owns_t = None
+        self.create_subscription(
+            Bool, "/control/escape/owns_output", self._on_escape_owns, 1)
         # 【mpc_controller のギアを中継する・2026-08-11 実測で追加】
         # 上流は suppress_gear で発行を止めているが、脱出の後退では REVERSE が要る。
         # 中継が無いと下の「通常時は DRIVE」が常に勝ち、**後退ギアが車に届かない**。
@@ -104,6 +113,15 @@ class ControlSelector(Node):
             self.get_logger().warn(
                 f"control mode -> {'MPPI (overtake)' if self._use_mppi else 'NMPC (clean)'} "
                 f"({self._crossfade_sec}s クロスフェード)")
+
+    def _on_escape_owns(self, msg):
+        if bool(msg.data):
+            self._escape_owns_t = self.get_clock().now()
+
+    def _escape_owns(self) -> bool:
+        # 出し手は真だけを流す（止まったら終わり）ので freshness で判定する。
+        return (self._escape_owns_t is not None
+                and (self.get_clock().now() - self._escape_owns_t).nanoseconds / 1e9 < 0.3)
 
     def _on_recovery_cmd(self, msg):
         self._recovery_cmd = msg
@@ -198,7 +216,7 @@ class ControlSelector(Node):
         # ⚠️ /control/mpc/reverse_request は **publisher が存在しない**（bt_navigator が
         #    出しているのは /control/mpc/escape_command）。名前の不一致でこの機構は
         #    一度も発火していなかった。中継されたギアが REVERSE であることで判定する。
-        if (self._reverse_active() or mpc_reverse) and fresh_a:
+        if (self._escape_owns() or self._reverse_active() or mpc_reverse) and fresh_a:
             self._blend = 0.0
             self._pub.publish(a)
             return
