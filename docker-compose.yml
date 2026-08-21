@@ -31,6 +31,9 @@ x-autoware-base: &autoware-base
     # ⚠️ compose は env を**明示列挙**して渡すので、ここに書かないとホストで設定しても
     #    コンテナへ届かない（実際 MPPI_EMERGENCY=false が無視され緊急20.7%の走行を1本無駄にした）。
     - MPPI_EMERGENCY=${MPPI_EMERGENCY:-true}
+    # 【MPPI を唯一の制御器にする・2026-08-21】true にすると MPPI が全周を運転し、
+    # MPC の出力は一度も車に届かない（セレクタでの切替をやめる構成）。既定 false。
+    - MPPI_ALWAYS=${MPPI_ALWAYS:-false}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
     # 検証ハーネス用のセッション長[s]。既定600＝本番と同じ。blockade_sweep は

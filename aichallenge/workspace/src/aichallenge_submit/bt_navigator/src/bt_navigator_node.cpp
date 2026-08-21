@@ -543,6 +543,10 @@ void BtNavigatorNode::init_behavior_tree()
   // 詳細は update_corridor_bounds の retreat_ub のコメント。
   const double corridor_retreat_rate_mps =
     this->declare_parameter<double>("corridor_retreat_rate_mps", 0.0);
+  // 【着手の側を到達地点の広さで選ぶ・2026-08-21】0.0 で無効（挙動不変）。単位 m。
+  // 到達地点(マニューバ長先)の左右の許容差がこの値を超えたときだけ、広い側を採る。
+  const double overtake_side_arrival_bias_m =
+    this->declare_parameter<double>("overtake_side_arrival_bias_m", 0.0);
   // 【ヘアピン追い越し禁止帯・2026-08-18】既定 -1 ＝ 無効。詳細は update_overtake_viability。
   overtake_forbid_s_min_ = this->declare_parameter<double>("overtake_forbid_s_min", -1.0);
   // 【禁止帯の「復活」にも持続を要求する・2026-08-20】既定 0.0 ＝ 従来（1tickで復活）。
@@ -785,6 +789,7 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_overtake_both_stopped_closing_sec",
                    overtake_both_stopped_closing_sec);
   blackboard_->set("param_corridor_retreat_rate_mps", corridor_retreat_rate_mps);
+  blackboard_->set("param_overtake_side_arrival_bias_m", overtake_side_arrival_bias_m);
   blackboard_->set("param_escape_forward_first_clear_m", escape_forward_first_clear_m);
   blackboard_->set("param_escape_release_progress_m", escape_release_progress_m);
   blackboard_->set("param_lateral_response_sec", lateral_response_sec);
@@ -1991,6 +1996,9 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     //   中央カットが 0.00m ＝ **通常の追い越しは縛らない**（差し戻し版との決定的な差）。
     double retreat_ub = std::numeric_limits<double>::max();
     double retreat_lb = std::numeric_limits<double>::max();
+    // 【到達地点の許容・2026-08-21】マニューバ長ぶん先の素の余裕。着手の**側**を
+    // 決めるのに使う（量は sustain が別に見ている）。詳細は ExecuteOvertakeAction。
+    double arrival_ub = -1.0, arrival_lb = -1.0;
     double corridor_retreat_rate = 0.0;
     blackboard_->get("param_corridor_retreat_rate_mps", corridor_retreat_rate);
     double ego_speed_for_retreat = 0.0;
@@ -2025,6 +2033,9 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       const size_t i = (best + k) % corridor_.size();
       const double room_ub = std::max(0.0, corridor_[i].ub - margin);
       const double room_lb = std::max(0.0, -corridor_[i].lb - margin);
+      if (arrival_ub < 0.0 && travelled >= maneuver_len) {
+        arrival_ub = room_ub; arrival_lb = room_lb;   // 最初に届いた点を採る
+      }
       if (travelled <= corridor_near_window_m_) {
         near_ub = std::min(near_ub, room_ub);
         near_lb = std::min(near_lb, room_lb);
@@ -2065,6 +2076,8 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     // 幾何の計算でも中心のずれが v=8.5m/s で p90 0.225m・最大0.814m 出た（246.0秒 vs 243.9秒）。
     // [[walls_are_corner_tracking_error]] の「ego_room 頭打ちは清走の56%を絞るので不可」と
     // 同じ轍。よって**別の値として publish し、追い越しのオフセットだけが min を取る**。
+    blackboard_->set("corridor_arrival_ub", arrival_ub);
+    blackboard_->set("corridor_arrival_lb", arrival_lb);
     blackboard_->set("corridor_retreat_ub",
                      (retreat_ub == std::numeric_limits<double>::max()) ? -1.0 : retreat_ub);
     blackboard_->set("corridor_retreat_lb",

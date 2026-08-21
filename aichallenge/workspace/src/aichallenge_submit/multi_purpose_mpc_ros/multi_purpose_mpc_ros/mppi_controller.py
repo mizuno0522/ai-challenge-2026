@@ -78,6 +78,9 @@ class MppiControllerNode(Node):
         # 環境変数を読むのが確実。⚠️ compose は env を**明示列挙**して渡すので
         # docker-compose.yml への登録も必要（登録漏れで走行を1本無駄にした）。
         import os as _os
+        _alw = _os.environ.get("MPPI_ALWAYS", "false").strip().lower()
+        self._always_engage = self.declare_parameter(
+            "always_engage", _alw in ("true", "1", "yes")).value
         _emg = _os.environ.get("MPPI_EMERGENCY", "true").strip().lower()
         self._use_emergency_engage = self.declare_parameter(
             "use_emergency_engage", _emg not in ("false", "0", "no")).value
@@ -441,11 +444,26 @@ class MppiControllerNode(Node):
         数秒だけなので稼働率は一桁%に落ち、弱点はほとんど露出しない。
         至近距離だけは例外で、NMPC は横回避の手段を持たないため無条件に渡す。
         """
+        now = self.get_clock().now()
+        # 【MPPI を唯一の制御器にするモード・2026-08-21】
+        # セレクタで MPC と切り替えるのをやめ、**MPPI が全周を運転する**構成。
+        # 渡す/返すが無いので engage の条件も打ち切りも要らない（89% がタイマー
+        # 打ち切りだったのはハンドオーバ前提の設計に由来する）。
+        # 復帰は触らない: control_selector は recovery_active を最優先で扱うので、
+        # 楔からの脱出はこれまでどおり復帰側が持つ。
+        # ⚠️ 既定 false。true にすると MPC の出力は一度も車に届かない。
+        if self._always_engage:
+            if not self._engaged:
+                self._engaged = True
+                self._engaged_since = now
+                self.get_logger().warn("[mppi] 常時 engage（MPPI が唯一の制御器）")
+            self._duty_commit += 1
+            return          # engage の publish は _tick 側でまとめて行う
+
         near = float("inf")
         if rivals:
             near = min(math.hypot(rx - state[0], ry - state[1])
                        for rx, ry, _, _ in rivals)
-        now = self.get_clock().now()
         committing = (tac_state == "OVERTAKE"
                       and abs(offset) >= self._engage_min_offset)
         emergency = self._use_emergency_engage and near <= self._emergency_dist

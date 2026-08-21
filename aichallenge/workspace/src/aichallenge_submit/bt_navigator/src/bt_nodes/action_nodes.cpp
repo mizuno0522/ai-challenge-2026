@@ -2424,10 +2424,52 @@ BT::NodeStatus ExecuteOvertakeAction::tick()
         side_sign_ = (planned_side >= 0.0) ? 1.0 : -1.0;
         allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
       } else if (left_ok && right_ok) {
-        const double cross_left = std::abs(allowed_left - ego_lat_now);
-        const double cross_right = std::abs(-allowed_right - ego_lat_now);
-        side_sign_ = (cross_left <= cross_right) ? 1.0 : -1.0;
-        allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+        // 【側は到達地点の広さで選ぶ・2026-08-21 実測で追加】既定 0.0 ＝ 挙動不変。
+        // 両側とも必要分離を満たすとき、従来は「横移動が小さい側」＝**今どちらが
+        // 広いか**だけで決めていた。許容の *量* は sustain が先読みしているのに、
+        // *側* の選択だけが現在地基準という非対称があった。
+        // 実測 (autoware(12)-(21)、9走行・**着手182件**):
+        //   到達地点で反対側のほうが 1.0m 以上広い側を選んだ着手 **66件 (36%)**
+        //   うち **65件 (98%) は反対側でも必要分離1.20mを作れた**（相手が邪魔で
+        //   選べなかったのは1件だけ）。s=40-80 の実例:
+        //     s=69.0 右を選択 → 到達時 0.60m（反対側 4.08m・相手は横 -0.03m）
+        //     s=72.0 左を選択 → 到達時 0.62m（反対側 4.22m）
+        //   ＝ **0.6m しかない側を選んで 4.0m 空いている側を捨てている。**
+        // この帯 (s=60-79) は同じ9走行で **壁の42%(15/36)・追突の24%(8/33)** が集中する
+        // 最大の失点帯で、原因はコリドーの左右反転（[[wide_side_swaps_at_s70]]）:
+        //     s=57.8 左許容0.66/右4.06 → s=75.6 左3.92/**右0.62**
+        //   着手時に広かった側が 17m 先では 0.62m。横の戻り速度は実測 0.12-0.20m/s
+        //   なので 2.4秒では 0.3-0.5m しか戻れず、**3.4m の不足は原理的に埋まらない**。
+        // ⚠️ 差が閾値を超えたときだけ側を変える。小さい差で振ると、従来の
+        //   「自車が既に居る側を優先」（横切りで TRUE_rival_clearance が 0.02m まで
+        //   詰まった 2026-07-29 の実測）に戻ってしまう。
+        // ⚠️ 変えるのは**最初の選択だけ**。maneuver 中の選び直しは入れない
+        //   （[[t8_overtake_pushes_into_rival]]: 側が latch され相手が動いても
+        //   再評価されないのは *仕様* で、途中で振ると横切りが起きる）。
+        const double arr_bias =
+          get_bb_double(config().blackboard, "param_overtake_side_arrival_bias_m", 0.0);
+        const double arr_l = get_bb_double(config().blackboard, "corridor_arrival_ub", -1.0);
+        const double arr_r = get_bb_double(config().blackboard, "corridor_arrival_lb", -1.0);
+        bool decided_by_arrival = false;
+        if (arr_bias > 0.0 && arr_l >= 0.0 && arr_r >= 0.0 &&
+            std::abs(arr_l - arr_r) > arr_bias)
+        {
+          side_sign_ = (arr_l > arr_r) ? 1.0 : -1.0;
+          allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+          decided_by_arrival = true;
+          static rclcpp::Clock arr_clock(RCL_STEADY_TIME);
+          RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), arr_clock, 1000,
+                               "🧭 側を到達地点で選ぶ: %s（到達時の許容 左%.2f/右%.2f, "
+                               "現在地 左%.2f/右%.2f）",
+                               (side_sign_ >= 0.0) ? "左" : "右",
+                               arr_l, arr_r, allowed_left, allowed_right);
+        }
+        if (!decided_by_arrival) {
+          const double cross_left = std::abs(allowed_left - ego_lat_now);
+          const double cross_right = std::abs(-allowed_right - ego_lat_now);
+          side_sign_ = (cross_left <= cross_right) ? 1.0 : -1.0;
+          allowed_for_side = (side_sign_ >= 0.0) ? allowed_left : allowed_right;
+        }
       } else if (sep_left > sep_right) {
         side_sign_ = 1.0;   // 左が広い
         allowed_for_side = allowed_left;
