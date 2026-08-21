@@ -29,9 +29,11 @@ from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
 from nav_msgs.msg import Odometry
 from std_msgs.msg import Bool, Float32MultiArray
 from autoware_auto_control_msgs.msg import AckermannControlCommand
+from autoware_auto_vehicle_msgs.msg import GearCommand
 from autoware_auto_planning_msgs.msg import Trajectory
 from v2x_msgs.msg import V2XVehiclePositionArray
 
+from multi_purpose_mpc_ros.core.escape_executor import EscapeExecutorMixin
 from multi_purpose_mpc_ros.core.mppi import (
     MPPI, MPPIConfig, ReferenceArrays, _NearestWaypointGrid)
 from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig
@@ -42,7 +44,7 @@ def _yaw_from_quat(q) -> float:
                       1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
-class MppiControllerNode(Node):
+class MppiControllerNode(EscapeExecutorMixin, Node):
     def __init__(self):
         super().__init__("mppi_controller")
 
@@ -78,9 +80,12 @@ class MppiControllerNode(Node):
         # 環境変数を読むのが確実。⚠️ compose は env を**明示列挙**して渡すので
         # docker-compose.yml への登録も必要（登録漏れで走行を1本無駄にした）。
         import os as _os
-        _alw = _os.environ.get("MPPI_ALWAYS", "false").strip().lower()
-        self._always_engage = self.declare_parameter(
-            "always_engage", _alw in ("true", "1", "yes")).value
+        # 【CONTROL_STACK=mppi なら MPPI が唯一の追従器・2026-08-21】
+        # そのときは engage の条件も打ち切りも意味を持たない（渡す相手が居ない）。
+        # フラグを増やさず、スタックの選択から自明に決める。
+        self._sole_controller = (
+            _os.environ.get("CONTROL_STACK", "mpc").strip().lower() == "mppi")
+        self._always_engage = self._sole_controller
         _emg = _os.environ.get("MPPI_EMERGENCY", "true").strip().lower()
         self._use_emergency_engage = self.declare_parameter(
             "use_emergency_engage", _emg not in ("false", "0", "no")).value
@@ -214,8 +219,20 @@ class MppiControllerNode(Node):
         self.create_subscription(
             Float32MultiArray, "/control/mpc/reverse_request", self._on_reverse, 1)
 
-        self._cmd_pub = self.create_publisher(
-            AckermannControlCommand, "/control/command/control_cmd_mppi", 1)
+        # 【出力先はスタックで決まる・2026-08-21】CONTROL_STACK=mppi では MPPI が
+        # 唯一の追従器なので、セレクタを挟まず車のトピックへ直接出す。
+        # 従来の hybrid 構成（USE_MPPI + control_selector）では専用トピックへ出す。
+        _topic = ("/control/command/control_cmd" if self._sole_controller
+                  else "/control/command/control_cmd_mppi")
+        self._cmd_pub = self.create_publisher(AckermannControlCommand, _topic, 1)
+        # 脱出の実行係が使う口（core/escape_executor.py の契約）。
+        self._command_pub = self._cmd_pub
+        self._gear_pub = self.create_publisher(GearCommand, "/control/command/gear_cmd", 1)
+        self._suppress_gear = False
+        self._init_escape()
+        self.create_subscription(
+            Float32MultiArray, "/control/mpc/escape_command",
+            self._escape_command_callback, 1)
         # 【専用トピックへ分離・2026-08-11 実測で修正】
         # 以前は "/control/overtake_active" に出していたが、そこは
         # bt_navigator_node.cpp:368 も publish している（MPC の overtake_mode 用）。
@@ -424,6 +441,9 @@ class MppiControllerNode(Node):
                 f"| NMPC運転中 {stat(self._pred_err_off)}")
         self._last_state, self._last_t = (float(state[0]), float(state[1])), now
 
+    def _escape_delta_max(self) -> float:
+        return float(self._cfg.delta_max)
+
     def _ego_state(self):
         p = self._odom.pose.pose
         v = float(self._odom.twist.twist.linear.x)
@@ -516,6 +536,11 @@ class MppiControllerNode(Node):
     def _tick(self):
         if self._odom is None or self._mppi is None:
             return
+        # 【脱出が最優先・2026-08-21】判断は bt_navigator が持ち、ここは実行係。
+        # 握っている周期は MPPI を回さない（MPC 側と同じ順序・同じ扱い）。
+        if self._update_reverse_escape(self.get_clock().now(), self._escape_pose()):
+            return
+        self._republish_gear_relay()
         state = self._ego_state()
         rivals = self._rivals
 

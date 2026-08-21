@@ -1,0 +1,507 @@
+"""bt_navigator が決めた脱出を実行する係。追従器から独立させたもの。
+
+なぜ分けるのか
+--------------
+脱出の**判断**は bt_navigator（独立ノード）が持ち、`/control/mpc/escape_command` で
+「この舵角でこの向きへ」だけを伝えてくる。受け手は QP も MPPI も通さず、固定の舵角と
+固定の速度を出すだけの実行係で、追従器とは何の関係も無い。
+
+ところが実装は長らく `mpc_controller` の中にあった。そのため
+「MPC を MPPI に置き換える」と復帰の実行係まで一緒に消えるので、
+セレクタで両方を起動して混ぜる、という構成が要った（フラグ3つ・ノード3つ・
+ミキサ1つ）。ここへ切り出したことで **1スタック＝1プロセス**になり、
+`control_selector` も `/control/mppi_engaged` も `/control/escape/owns_output` も要らない。
+
+⚠️ **中身は mpc_controller から1行も書き換えずに運んでいる**（2026-08-21）。
+   宿主に依存していた3点だけをフックにした:
+     ・`_escape_on_takeover(steer)` … 脱出が出力を奪った瞬間に追従器の記憶を揃える
+     ・`_escape_delta_max()`        … 舵角の上限（モデル側の定数）
+   宿主が用意しておくもの: `_command_pub` / `_gear_pub` / `_odom` / `_suppress_gear`
+
+使い方:
+    class MyController(EscapeExecutorMixin, Node):
+        def __init__(self):
+            ...
+            self._init_escape()
+        def _escape_delta_max(self): return self._delta_max
+        def _escape_on_takeover(self, steer): ...   # 任意
+        def _tick(self):
+            if self._update_reverse_escape(now, pose):
+                return          # 脱出が出力を握っている周期は追従器を回さない
+"""
+
+import math
+from typing import Optional, Tuple
+
+import numpy as np
+import rclpy
+from std_msgs.msg import Bool, Float32MultiArray
+from autoware_auto_control_msgs.msg import AckermannControlCommand
+from autoware_auto_vehicle_msgs.msg import GearCommand
+from geometry_msgs.msg import Pose2D
+
+
+class EscapeExecutorMixin:
+    """脱出の実行係。ノードクラスに mix-in して使う。"""
+
+    KP = 100.0
+
+    # Reverse escape limits. Deliberately conservative: this drives the car blind
+    # (no MPC, no path following, nothing watching what is behind), so it is bounded
+    # by all three of speed, distance and time, plus a cooldown so a car that is truly
+    # wedged cannot sit there shuffling back and forth for the whole race.
+    # 【2026-07-28 実測で見直し】後退がほとんど効いていなかった。ログ上の実績は
+    # travelled=0.50〜1.12m（多くは0.6〜0.8m）で、REVERSE_MAX_DISTANCE(2.0m)には一度も
+    # 到達せず、終了理由は全て "request released"。つまり距離ではなく時間で打ち切られていた。
+    # 原因は (a) bt_navigator の escape_reverse_sec が 1.0秒と短く、(b) a_max=1.0m/s^2 が
+    # 弱いため停止状態から1秒では 0.5m しか下がれない、の組み合わせ。直後の前進フェーズは
+    # 実測 0.00〜0.03m しか進まず元の位置へ嵌まり直していた。
+    # 速度と時間上限を上げ、壁から確実に離れる距離（=距離上限側）で終わるようにする。
+    REVERSE_SPEED = 1.5        # m/s, magnitude (the REVERSE gear gives the direction)
+    REVERSE_ACCEL = 1.37       # m/s^2, magnitude (vehicle.yaml の maxAcceleration と同値)
+    # 【2026-07-29 実測でさらに見直し】上限2.0mでは壁から抜けきれず、同じ場所で
+    # 後退→前進→また壁、を繰り返していた。この日のログでは後退フェーズの終了理由が
+    # すべて "distance limit (2.0m)"（elapsed=2.3s）で、時間ではなく距離で頭打ちに
+    # なっていたので、距離側を倍にする。2.3s で 2.0m 下がれていたので 4.0m には
+    # 約4.5s かかる。時間上限と bt_navigator の escape_reverse_sec も一緒に伸ばさないと
+    # 途中で "request released" / "time limit" に切られて意味が無い（3つはセット）。
+    # 【2026-07-30 実測で短縮】後退にかかる時間を詰めた。まず速度側は打ち手が無い:
+    # reverse_speed を 1.5 / 3.0 / 5.0、reverse_accel を 1.37 / 3.0 / 10.0 と振っても
+    # 実測ピークは全ケースで 1.38〜1.39m/s に張り付いた（= 5km/h ちょうど）。AWSIM 側の
+    # 後退速度上限で、vehicle.yaml にも露出していない。よって所要時間は距離でしか
+    # 縮まらない（立ち上がり約2.3sで1.6m、以後 0.72s/m）。
+    # 壁に嵌めての実測（debug_force_offset=3.0 で壁へ寄せ、スタック検知から計測）:
+    #   4.0m: 後退3.9s / スタック検知1回で脱出
+    #   3.0m: 後退2.9s / スタック検知1回で脱出   ← 採用
+    #   2.5m: 後退2.9s だがスタック検知2回。抜けきれず嵌まり直す（2.0mが駄目だった件と同じ）
+    # 3.0m が「1回で抜ける」下限。ここを削るなら必ず壁ハーネスで再測すること。
+    REVERSE_MAX_DISTANCE = 3.0  # m
+    # 距離側で終わらせるための上限。上の実測で3.0mに2.9sなので余裕を0.6sだけ持たせる。
+    # ここを詰めすぎると距離ではなく時間で打ち切られ、後退が足りずに嵌まり直す。
+    REVERSE_MAX_DURATION = 3.5  # s（racing.yaml の escape_reverse_sec=3.0 を途中で切らない長さ）
+    # Forward half of the escape: the productive direction, so a longer leash.
+    ESCAPE_FWD_SPEED = 2.0        # m/s magnitude (~7km/h)
+    ESCAPE_FWD_MAX_DISTANCE = 8.0 # m
+    ESCAPE_FWD_MAX_DURATION = 4.0 # s
+    # 【前後を切り替える前に、最低これだけ動く・2026-08-04】
+    # bt_navigator は前進/後退を同じトピックで交互に出すので、こちらは指示どおりに
+    # 何度でも反転していた。負けたレース(25)の最後の125秒を測ると:
+    #   ・前後の入れ替え 26回、1フェーズの継続は **中央 0.60秒 / 0.21m**
+    #     （62%が1秒未満、77%が0.5m未満で反転）
+    #   ・走行距離 88.8m に対し **正味の移動は 4.2m**
+    #   ・前進フェーズ開始時の最寄り他車は中央36.2m、壁まで0.6m未満は7%
+    #     ＝他車にも壁にも塞がれておらず、空いている場所でその場で揺れていた
+    # AWSIM の後退はギア切替を伴うので、0.6秒ごとの反転はギアを切り替え続けるだけで
+    # 速度が乗らない。どちらかに「動ききる」まで反転を保留する。
+    # ⚠️ 両方を満たさない限り保留する（時間 **かつ** 距離）。距離だけにすると、
+    # 本当に閊えていて1cmも動けない場面で永久に反転できなくなる。
+    ESCAPE_MIN_PHASE_SEC = 1.5    # s
+    ESCAPE_MIN_PHASE_M = 1.0      # m
+    # 【前進相は「実際に前へ出てから」数える・2026-08-11 race88(敗北)の実測で追加】
+    # 後退から前進へ切り替えた瞬間、車はまだ -1.38m/s（AWSIM の後退上限）で下がって
+    # いる。a_max=1.37m/s^2 では速度が 0 になるまでに約1.0秒かかるので、
+    # bt_navigator の前進相 2.5秒のうち実際に前へ進めるのは1.4秒しかない。
+    # 実測(autoware(88).log t=218.33→220.84):
+    #     Escape phase switched FWD->REV (elapsed=2.5s, travelled=**0.08m**, peak=1.38m/s)
+    #     前進相の実車速が負だったサンプル 53/123 (43% ≒ 1.08秒)
+    #     peak=1.38 は abs() で測った**後退の**速度。前進なら 1.39 を超えられる
+    # 一方で後退相は 3.9秒で 4.26m ちゃんと下がれている。**動けないのは前進側だけ**で、
+    # その結果「14秒かけて正味4.80m」＝後退ぶんしか稼げず 🏳️諦める に落ちていた
+    # （race88 は9回検知して6回諦め）。[[stuck_escape_rocks_in_place]] の再発。
+    # ⚠️ 上の ESCAPE_MIN_PHASE_* のガードは held = (時間 and 距離) の **AND** なので、
+    #    「時間だけ使い切って何も進んでいない相」は保持されない。前進相はまさにこれ。
+    # 前へ出るまでは相が始まっていないものとして起点を送る。0 で無効（従来動作）。
+    #
+    # 【❌ 実測で退行。既定オフに戻した・2026-08-11】
+    # 狙った機構そのものは効いた（前進相の正味 0.08〜0.58m -> 1.00〜1.16m）。
+    # ところが**前進相ごとに最大1.5秒の待ちが増える**ので、脱出の12秒予算に入る
+    # 切り返しの回数が減り、脱出全体はかえって悪化する。
+    #   ローカル2台A/B: 12秒で稼げた正味 中央 2.9m -> 1.8m
+    #   クラウド        race88(OFF) 6.37周/v<0.5 18.1%/検知11・諦め 9
+    #                   race89(ON)  3.27周/v<0.5 35.2%/検知23・諦め18
+    # 「1相あたりの前進」を最大化しても「単位時間あたりの脱出」は改善しない、という
+    # 教訓ごと残す。再挑戦するなら待ち時間を短く(<=0.7s)して同じ2指標で測ること。
+    ESCAPE_FWD_LAUNCH_MAX_SEC = 0.0   # s。0 で無効。1.5 は退行したので既定に戻さないこと
+    ESCAPE_FWD_LAUNCH_MPS = 0.05      # m/s。これを超えたら「前へ出た」
+    # 【失敗を重ねたら遠くまで下がる・2026-08-05】
+    # bt_navigator 側は失敗回数で後退時間を最大2.5倍に伸ばしているが、こちらの上限が
+    # 固定(3.0m/3.5s)なので **エスカレーションが1回目から潰されていた**。実測でも
+    # 後退距離が3.0mを超えた記録は race25 で1回、race26 で0回しかない。
+    # 舵で向きを変えるのは逆走やスタック地獄の原因になるので（racing.yaml の
+    # reverse_steer_max を 0.45→0.15 に絞った）、向きではなく距離で稼ぐ。
+    # 連続して脱出に入るたびに上限を伸ばし、間が空いたらリセットする。
+    # ⚠️ REVERSE_DIST_ESCALATE = 0 なら従来と完全に同一（既定は有効）。
+    REVERSE_DIST_ESCALATE = 0.6       # 1回失敗するごとに上限を +60%
+    # 【9.0 から 5.0 へ・2026-08-05】遠くまで下がるほど回頭が戻ってくる。
+    # Δψ = s·tan(δ)/L なので、絞ったあとの舵 0.15rad でも
+    #   3.0m→24度 / 4.8m→38度 / 6.6m→53度 / 9.0m→72度
+    # と増える。回頭の上限(kMaxReverseYaw=40度)が実測で効いていない
+    # （race24:45 / race25:70 / race26:170 / race27:58 度）状況では、
+    # 距離を伸ばすほど逆走に近づく。5.0m なら 0.15rad で約40度に収まる。
+    REVERSE_DIST_CAP = 5.0            # m。これ以上は下がらない
+    REVERSE_STREAK_RESET_SEC = 20.0   # 前回の脱出からこれ以上空いたら数え直す
+
+    # 【車体基準の空きを配る・2026-08-04】
+    # bt_navigator が脱出方向を決めるのに使っている「左の空き/右の空き」は
+    #   room_left = (corridor_ub - margin) - ego_lat
+    # で、参照線基準・先読み窓の最小値・固定マージン引き、かつ **自車の向きを見ていない**。
+    # レース25の脱出中87件を占有格子の実測と比べたところ:
+    #   信じた値 左 -0.19m / 右 1.56m   実測 左 8.00m(上限) / 右 5.60m
+    #   物理的に広い側を当てられたのは **47%(41/87)** ＝コイン投げと同じ
+    # 占有格子は他車も add_obstacles で焼き込まれているので、車体から放射状にレイを
+    # 飛ばせば「壁と車を含む、いまここの空き」がそのまま出る。測るのはこちら、
+    # 使うかどうかは bt_navigator が決める（判断を二重に持たないため）。
+    FREE_SPACE_ANGLES_DEG = (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0)
+    FREE_SPACE_MAX_M = 8.0
+    FREE_SPACE_STEP_M = 0.05
+    FREE_SPACE_EVERY_N = 4        # 制御周期を削らないよう間引く（40Hz なら 10Hz）
+    # bt_navigator alternates reverse / forward to rock the car free, so the cooldown
+    # only needs to stop gear thrash -- it must stay well below its forward_sec (2.5s)
+    # or it would refuse every second half of the cycle and the car stays wedged.
+    # 【2026-07-30 実測で短縮】1.0s は丸ごと停車したままの死に時間だった（実測: 後退終了
+    # 221.29 → 前進開始 222.32 のあいだ車は動いていない）。用途はギアのバタつき防止だけ
+    # なので、40Hz の制御周期でギア指令が確実に1回通る 0.3s で足りる。
+    REVERSE_COOLDOWN = 0.3      # s before another reverse may start
+    REVERSE_REQUEST_TIMEOUT = 0.5  # s without a fresh request -> stop reversing
+
+    # ------------------------------------------------------------------
+    # 宿主が実装するフック
+    def _escape_delta_max(self) -> float:
+        """舵角の上限[rad]。宿主のモデルが持つ値を返す。"""
+        raise NotImplementedError
+
+    def _escape_on_takeover(self, steer: float) -> None:
+        """脱出が出力を奪った瞬間に呼ばれる。追従器の記憶を揃えるための穴。
+
+        ここで何もしなくても脱出は成立する（既定は何もしない）。
+        """
+        return
+
+    def _escape_pose(self):
+        """odom から Pose2D を作る（脱出が要るのは x,y,theta だけ）。
+
+        宿主が自前で pose を持っているならそれを `_update_reverse_escape` へ渡してよい。
+        MPC はもともと自前の `odom_to_pose_2d` を使っているので、そのまま渡している。
+        """
+        p = Pose2D()
+        q = self._odom.pose.pose.orientation
+        p.x = self._odom.pose.pose.position.x
+        p.y = self._odom.pose.pose.position.y
+        p.theta = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                             1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return p
+
+    def _init_escape(self) -> None:
+        """脱出の状態を初期化する。宿主の __init__ から呼ぶ。"""
+        # 車体基準の空き[m]。**bt_navigator の脱出が後退相の打ち切りに使う**ので、
+        # 復帰を現状のまま動かすには追従器が誰であれこれを出し続ける必要がある。
+        self._free_space_pub = self.create_publisher(
+            Float32MultiArray, "/localization/free_space", 1)
+        self._free_space_loop = 0
+        self._reverse_request_time: Optional[rclpy.time.Time] = None
+        self._reverse_active = False
+        self._reverse_started_at: Optional[rclpy.time.Time] = None
+        self._reverse_start_xy: Optional[Tuple[float, float]] = None
+        self._reverse_cooldown_until: Optional[rclpy.time.Time] = None
+        self._reverse_peak_speed = 0.0
+        # 前進相で「実際に前へ出る」のを待つ猶予の期限（ESCAPE_FWD_LAUNCH_* 参照）。
+        self._fwd_launch_until: Optional[rclpy.time.Time] = None
+        # 実行中の動作がどちらの向きだったか。_escape_direction が途中で反転したことを
+        # 検出して距離・時間の計測を測り直すために持つ。
+        self._escape_active_direction = 0.0
+        self._gear_restore_until: Optional[rclpy.time.Time] = None
+        # Steering angle to hold while escaping, sent by bt_navigator (rad).
+        self._reverse_steer = 0.0
+        # +1 drive forward, -1 reverse. bt_navigator drives both halves of the
+        # rocking maneuver directly: leaving the forward half to the MPC meant its
+        # steer_rate_max (0.35 rad/s, ~1.3s to reach the escape angle) ate the whole
+        # forward window, and a wedged pose is exactly where its QP struggles most.
+        self._escape_direction = -1.0
+        # 連続で脱出に入った回数（後退距離のエスカレーションに使う）
+        self._escape_streak = 0
+        self._escape_last_end = None
+
+    def _escape_command_callback(self, msg: Float32MultiArray) -> None:
+        # Receiving a message at all is the request (bt_navigator only publishes while it
+        # wants to reverse); the payload is the steering angle to hold, chosen by
+        # bt_navigator so the nose swings back towards the course centre line. Not
+        # refreshing the timestamp is what ends the maneuver, so a crashed bt_navigator
+        # cannot leave the car reversing indefinitely.
+        if len(msg.data) < 2:
+            return
+        self._reverse_request_time = self.get_clock().now()
+        self._escape_direction = 1.0 if float(msg.data[0]) >= 0.0 else -1.0
+        self._reverse_steer = float(msg.data[1])
+
+    def _publish_gear(self, command: int) -> None:
+        # セレクタを挟む構成では発行者をセレクタ1つに絞る。3つが出していると
+        # DRIVE が REVERSE を上書きして後退できない（2026-08-02 実測）。
+        # 【捨てずにセレクタへ渡す・2026-08-11 実測で修正】
+        # 抑止したまま「何も出さない」ので、セレクタ構成では**脱出の後退ギアが
+        # 車に一度も届いていなかった**（セレクタは DRIVE を無条件に出し続ける）。
+        # 実測(run 20260811-194255, USE_MPPI=true): 平均 0.02m/s・v<0.5 97.9%・0周。
+        # MPPI の稼働率は 0.0% だったので、壊していたのはセレクタ経路のこの穴。
+        # 出口は1つのままにしつつ、こちらの意図はセレクタへ転送する。
+        # 【中継は状態なので毎tick出し直す・2026-08-11 実測で追加】
+        # この関数は遷移でしか呼ばれない（呼び出しは4箇所、いずれも脱出の開始/終了）。
+        # ところが受け手の control_selector は `_mpc_gear_fresh()` = **0.3秒以内**を
+        # 要求する level 判定なので、後退ギアは publish から 0.3秒で失効し、残りの
+        # 約3.5秒の後退相はセレクタ既定の DRIVE に戻る。DRIVE + 正の速度指令は
+        # AWSIM では **前進** なので（[[awsim_control_interface_facts]]）、脱出の
+        # 後退相はそのまま障害物へ突っ込む動作になる。
+        # 実測(run 20260811-205422, USE_MPPI=true, 発散修正後): スタック検知21回・
+        # v<0.5 47.2%・最高 2.63m/s・0周。edge で出して level で読む非対称が原因。
+        # 意図は状態なので毎tick流す（_control から _republish_gear_relay で呼ぶ）。
+        self._gear_command = command
+        if getattr(self, "_suppress_gear", False):
+            self._republish_gear_relay()
+            return
+        gear = GearCommand()
+        gear.stamp = self.get_clock().now().to_msg()
+        gear.command = command
+        self._gear_pub.publish(gear)
+
+    def _republish_gear_relay(self) -> None:
+        """セレクタ構成で、いま要求しているギアを毎tick中継へ流し直す。
+
+        セレクタ側は鮮度(0.3s)で「まだその要求が生きているか」を判定するので、
+        黙ると DRIVE に戻る。この関数が黙るのは mpc_controller が止まったときだけで、
+        そのときは DRIVE へ戻るのがフェイルセーフとして正しい。
+        """
+        if not getattr(self, "_suppress_gear", False):
+            return
+        pub = getattr(self, "_gear_relay_pub", None)
+        if pub is None:
+            return
+        relay = GearCommand()
+        relay.stamp = self.get_clock().now().to_msg()
+        relay.command = getattr(self, "_gear_command", GearCommand.DRIVE)
+        pub.publish(relay)
+
+    def _publish_reverse_command(self) -> None:
+        cmd = AckermannControlCommand()
+        stamp = self.get_clock().now().to_msg()
+        cmd.stamp = stamp
+        cmd.lateral.stamp = stamp
+        # Steer while backing up, towards the course centre line (bt_navigator picks the
+        # sign; in reverse a left-hand steer swings the nose right). Backing up straight
+        # leaves the heading unchanged, so resuming forward motion just drives into the
+        # same wall or kart again -- observed as a repeating loop on the 3-car run.
+        delta_max = self._escape_delta_max()
+        cmd.lateral.steering_tire_angle = float(
+            np.clip(self._reverse_steer, -delta_max, delta_max))
+        cmd.lateral.steering_tire_rotation_rate = 0.0
+        cmd.longitudinal.stamp = stamp
+        # Positive magnitudes: the REVERSE gear supplies the direction.
+        # Magnitudes only: the gear supplies the direction (measured against AWSIM,
+        # a negative speed command simply does nothing in either gear).
+        speed = self.ESCAPE_FWD_SPEED if self._escape_direction > 0 else self.REVERSE_SPEED
+        cmd.longitudinal.speed = float(speed)
+        cmd.longitudinal.acceleration = float(self.REVERSE_ACCEL)
+        self._command_pub.publish(cmd)
+
+    def _update_reverse_escape(self, now, pose) -> bool:
+        """Back the car up on bt_navigator's request.
+
+        Returns True when the reverse maneuver owns the control output for this cycle,
+        in which case the caller must not publish the MPC's own command.
+        """
+        request_fresh = (
+            self._reverse_request_time is not None and
+            (now - self._reverse_request_time).nanoseconds / 1e9 < self.REVERSE_REQUEST_TIMEOUT)
+
+        if self._reverse_active:
+            # bt_navigator は後退フェーズと前進フェーズを同じトピックで交互に出すので、
+            # 実行中に _escape_direction が反転しうる。開始時刻・開始座標を引き継いだままだと
+            # 「後退の途中経過」を前進側の上限(8.0m/4.0s)で判定することになり、後退の距離上限が
+            # 一切効かなくなる。実測: REVERSE_MAX_DISTANCE=3.0m のはずが 3.83m まで下がり、
+            # 前進側の time limit(4.0s) で切れていた。向きが変わったら別の動作として測り直す。
+            if self._escape_direction != self._escape_active_direction:
+                # 区間ごとの実績を残す。後退にかかった時間を後から測るにはここしかない
+                # （反転後は同じ動作のまま前進へ続くので、終了ログは前進側しか表さない）。
+                seg_t = (now - self._reverse_started_at).nanoseconds / 1e9
+                seg_d = float(np.hypot(pose.x - self._reverse_start_xy[0],
+                                       pose.y - self._reverse_start_xy[1]))
+                held = (seg_t < self.ESCAPE_MIN_PHASE_SEC and
+                        seg_d < self.ESCAPE_MIN_PHASE_M)
+            else:
+                held = False
+
+            if held:
+                # まだ動ききっていないので反転を保留し、今のフェーズを続ける。
+                # _escape_direction を戻すのが要点で、ギア・速度・上限の選択・終了ログの
+                # すべてがこの1変数を見ているため、ここを直せば下流は自動的に揃う。
+                self._escape_direction = self._escape_active_direction
+                self.get_logger().warn(
+                    f"Escape phase hold: まだ {seg_t:.1f}s / {seg_d:.2f}m しか動いていない"
+                    f"（最低 {self.ESCAPE_MIN_PHASE_SEC}s または {self.ESCAPE_MIN_PHASE_M}m）",
+                    throttle_duration_sec=1.0)
+            elif self._escape_direction != self._escape_active_direction:
+                self.get_logger().warn(
+                    f"Escape phase switched "
+                    f"{'REV' if self._escape_active_direction < 0 else 'FWD'}"
+                    f"->{'FWD' if self._escape_direction > 0 else 'REV'} "
+                    f"(segment elapsed={seg_t:.1f}s, travelled={seg_d:.2f}m, "
+                    f"peak={self._reverse_peak_speed:.2f}m/s)")
+                self._escape_active_direction = self._escape_direction
+                self._reverse_started_at = now
+                self._reverse_start_xy = (pose.x, pose.y)
+                self._reverse_peak_speed = 0.0
+                # 前進へ移ったら、実際に前へ出るまで待つ猶予の期限を置く（絶対時刻なので
+                # 起点を送り続けても待ち時間は伸びない）。
+                self._fwd_launch_until = (
+                    now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)
+                    if (self._escape_direction > 0
+                        and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0) else None)
+
+            # 【前進相の計測は前へ出てから】後退の勢いを殺している間は相が始まっていない
+            # ものとして起点を送る。これをしないと相の 2.5秒のうち約1.0秒が減速に食われ、
+            # 正味 0.08m で「進んでいない」と判定されて後退へ戻される（定数のコメント参照）。
+            if (self._fwd_launch_until is not None
+                    and self._escape_active_direction > 0
+                    and self._odom is not None
+                    and now < self._fwd_launch_until
+                    and float(self._odom.twist.twist.linear.x) <= self.ESCAPE_FWD_LAUNCH_MPS):
+                self._reverse_started_at = now
+                self._reverse_start_xy = (pose.x, pose.y)
+                self.get_logger().warn(
+                    "Escape forward launch: まだ前へ出ていないので前進相の計測を待つ "
+                    f"(v={float(self._odom.twist.twist.linear.x):+.2f}m/s)",
+                    throttle_duration_sec=1.0)
+
+            elapsed = (now - self._reverse_started_at).nanoseconds / 1e9
+            travelled = float(np.hypot(pose.x - self._reverse_start_xy[0],
+                                       pose.y - self._reverse_start_xy[1]))
+            # 掃引用。指令速度に対して実際に何m/s出たかを終了ログに残す。指令1.5に対して
+            # 実測が頭打ちなら、それは指令追従ではなく AWSIM 側の後退速度上限を意味する。
+            if self._odom is not None:
+                self._reverse_peak_speed = max(
+                    self._reverse_peak_speed,
+                    abs(float(self._odom.twist.twist.linear.x)))
+            reason = None
+            if not request_fresh:
+                reason = "request released"
+            else:
+                fwd = self._escape_direction > 0
+                # 後退側だけ、連続失敗回数に応じて上限を伸ばす。前進側は従来どおり。
+                grow = 1.0 + self.REVERSE_DIST_ESCALATE * float(self._escape_streak)
+                rev_d = min(self.REVERSE_MAX_DISTANCE * grow, self.REVERSE_DIST_CAP)
+                # 距離で終わらせたいので、時間側もその距離を走り切れる長さにする
+                # （AWSIM の後退は 1.39m/s 頭打ち。余裕を 0.6s 持たせる）。
+                rev_t = max(self.REVERSE_MAX_DURATION, rev_d / 1.39 + 0.6)
+                max_t = self.ESCAPE_FWD_MAX_DURATION if fwd else rev_t
+                max_d = self.ESCAPE_FWD_MAX_DISTANCE if fwd else rev_d
+                if elapsed > max_t:
+                    reason = f"time limit ({max_t}s)"
+                elif travelled > max_d:
+                    reason = f"distance limit ({max_d}m)"
+
+            if reason is not None:
+                self._reverse_active = False
+                self._escape_last_end = now
+                self._reverse_cooldown_until = now + rclpy.time.Duration(
+                    seconds=self.REVERSE_COOLDOWN)
+                # Hold DRIVE for a moment so the gear is definitely back before the MPC
+                # starts commanding forward motion again.
+                self._gear_restore_until = now + rclpy.time.Duration(seconds=0.5)
+                self._publish_gear(GearCommand.DRIVE)
+                self.get_logger().warn(
+                    f"Reverse escape finished: {reason} "
+                    f"(elapsed={elapsed:.1f}s, travelled={travelled:.2f}m, "
+                    f"peak={self._reverse_peak_speed:.2f}m/s, "
+                    f"cmd={self.ESCAPE_FWD_SPEED if self._escape_direction > 0 else self.REVERSE_SPEED:.2f}m/s)")
+                # Start the resumed forward control from a standstill rather than from
+                # whatever the MPC last commanded before the maneuver.
+                self._escape_on_takeover(self._reverse_steer)
+                # The MPC was bypassed for the whole maneuver, so its steer-rate limiter
+                # still thinks the wheels are where they were before we started reversing.
+                # They are actually at the angle bt_navigator just held, so hand that over
+                # or the first forward command is clipped around a baseline that does not
+                # exist and the steering has to slew back from the wrong side.
+
+                return False
+
+            self._publish_gear(
+                GearCommand.DRIVE if self._escape_direction > 0 else GearCommand.REVERSE)
+            self._publish_reverse_command()
+            return True
+
+        # Not reversing: make sure we hand the gear back after a maneuver.
+        if self._gear_restore_until is not None:
+            if now < self._gear_restore_until:
+                self._publish_gear(GearCommand.DRIVE)
+            else:
+                self._gear_restore_until = None
+
+        if not request_fresh:
+            return False
+
+        in_cooldown = (self._reverse_cooldown_until is not None and
+                       now < self._reverse_cooldown_until)
+        if in_cooldown:
+            self.get_logger().warn(
+                "Reverse requested but still in cooldown; ignoring.",
+                throttle_duration_sec=2.0)
+            return False
+
+        # 連続失敗の計数。前回の脱出から間が空いていれば数え直す。
+        if (self._escape_last_end is not None and
+                (now - self._escape_last_end).nanoseconds / 1e9 < self.REVERSE_STREAK_RESET_SEC):
+            self._escape_streak += 1
+        else:
+            self._escape_streak = 0
+        self._reverse_active = True
+        self._escape_active_direction = self._escape_direction
+        self._reverse_started_at = now
+        self._reverse_start_xy = (pose.x, pose.y)
+        self._reverse_peak_speed = 0.0
+        # 前進から始まる脱出も同じ扱いにする（相の切替と入口を揃える）。
+        self._fwd_launch_until = (
+            now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)
+            if (self._escape_direction > 0 and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0)
+            else None)
+        self.get_logger().warn(
+            f"Escape started (dir={'FWD' if self._escape_direction > 0 else 'REV'})")
+        self._publish_gear(
+            GearCommand.DRIVE if self._escape_direction > 0 else GearCommand.REVERSE)
+        self._publish_reverse_command()
+        return True
+
+
+    def _publish_free_space(self, pose) -> None:
+        """車体を中心に放射状のレイを飛ばし、塞がれるまでの距離[m]を配る。
+
+        占有格子は 1=空き / 0=占有。ループで回すと 8本×160点の w2m 呼び出しが
+        毎tick入って制御周期を削るため、全点を一括で添字に落として最初の occupied を
+        探す（制御周期は壁ペナルティを作る隠れ変数なので、ここは削れない）。
+
+        ⚠️ **他車が含まれるのは free_space_includes_rivals が true のときだけ**。
+        既定では壁しか当たらない。理由と、受け手 bt_navigator 側の対になる設定に
+        ついては _update_obstacles() の docstring を読むこと。
+        """
+        # 【宿主の _loop ではなく自前のカウンタで間引く・2026-08-21 の切り出しに伴う変更】
+        # 呼ばれる周期は宿主の制御周期そのままなので、間引きの意味は変わらない。
+        self._free_space_loop += 1
+        if self._map is None or self._free_space_loop % self.FREE_SPACE_EVERY_N != 0:
+            return
+        data = self._map.data
+        h, w = data.shape
+        res = self._map.resolution
+        ox, oy = self._map.origin[0], self._map.origin[1]
+        steps = np.arange(self.FREE_SPACE_STEP_M,
+                          self.FREE_SPACE_MAX_M + self.FREE_SPACE_STEP_M,
+                          self.FREE_SPACE_STEP_M)
+        ang = pose.theta + np.radians(np.array(self.FREE_SPACE_ANGLES_DEG))
+        px = pose.x + np.cos(ang)[:, None] * steps[None, :]
+        py = pose.y + np.sin(ang)[:, None] * steps[None, :]
+        col = ((px - ox) / res + 0.5).astype(int)
+        row = ((h - 1) - (py - oy) / res + 0.5).astype(int)
+        inside = (col >= 0) & (col < w) & (row >= 0) & (row < h)
+        blocked = ~inside
+        blocked[inside] |= (data[row[inside], col[inside]] == 0)
+        # 各レイで最初に塞がれた添字。塞がれなければ最大距離。
+        first = np.where(blocked.any(axis=1), blocked.argmax(axis=1), len(steps) - 1)
+        msg = Float32MultiArray()
+        msg.data = [float(steps[i]) for i in first]
+        self._free_space_pub.publish(msg)
+

@@ -33,7 +33,14 @@
   <arg name="nmpc_command_topic"
        default="$(eval &quot;'/control/command/control_cmd_nmpc' if ('$(var use_mppi)' == 'true' or '$(env HYBRID_PP false)' == 'true' or '$(env USE_STUCK_RECOVERY false)' == 'true') else '/control/command/control_cmd'&quot;)"/>
 
+  <!-- 【追従器はスタックで決める・2026-08-21】CONTROL_STACK=mpc（既定）は従来どおり。
+       mppi にすると **MPPI だけが起動**し、車のトピックへ直接出す。
+       脱出の実行係は core/escape_executor.py としてどちらのノードにも入っているので、
+       control_selector も MPC も要らない（フラグ1つ・プロセス1つ）。 -->
+  <let name="mppi_stack" value="$(eval &quot;'true' if '$(env CONTROL_STACK mpc)' == 'mppi' else 'false'&quot;)"/>
+
   <node pkg="multi_purpose_mpc_ros" exec="run_mpc_controller.bash"
+        unless="$(var mppi_stack)"
         name="mpc_controller" output="screen"
         args="--config_path $(find-pkg-share multi_purpose_mpc_ros)/config/$(var config_file)
               --ref_vel_path $(find-pkg-share multi_purpose_mpc_ros)/config/$(var ref_vel_file)">
@@ -78,6 +85,17 @@
     <param name="free_space_includes_rivals" value="$(env MPC_FREE_SPACE_RIVALS false)"/>
   </node>
 
+  <!-- CONTROL_STACK=mppi: MPPI 単独。セレクタも MPC も起動しない。 -->
+  <group if="$(var mppi_stack)">
+    <node pkg="multi_purpose_mpc_ros" exec="run_mppi_controller.bash"
+          name="mppi_controller" output="screen">
+      <param name="use_sim_time" value="$(var use_sim_time)"/>
+      <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
+    </node>
+  </group>
+
+  <!-- 【従来の hybrid 構成・据え置き】USE_MPPI=true でセレクタを挟む形。
+       CONTROL_STACK が既定(mpc)のときだけ意味を持つ。 -->
   <group if="$(var use_mppi)">
     <node pkg="multi_purpose_mpc_ros" exec="run_mppi_controller.bash"
           name="mppi_controller" output="screen">
