@@ -128,6 +128,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             steer_tau=self.declare_parameter("steer_tau", 0.25).value,
             # 速度サンプルの上限。目標(v_max)と分けないと平均が目標を下回る（core の注記参照）。
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
+            # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
+            # だった。モデルの a_max=1.5 は AWSIM 実測 0.36-0.58m/s² の約3倍で、
+            # 「減速してもすぐ取り返せる」世界で計画するのでコーナーで落としすぎる。
+            # harness（プラントを実測0.5に制限）で 平均8.33→8.72m/s・80秒で667→697m、
+            # cte p95 は 0.61m のまま。⚠️ 出力のクリップには a_max を使い続ける。
+            rollout_a_max=self.declare_parameter("rollout_a_max", 0.50).value,
         )
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る
