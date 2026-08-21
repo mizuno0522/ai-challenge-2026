@@ -96,8 +96,16 @@ def analyse(run):
     dt = float(np.median(np.diff(T)))
     print(f"\n{run.split('/')[-1]}  コーナー標本 {corner.sum()} / 全 {len(T)}")
     print(f"  {'出所':<22} {'n':>6} {'隅p50':>7} {'隅p10':>7} {'<0.15m':>8} {'速度中央':>9}")
-    for name in ["全体"] + sorted({s for s in src[corner] if s != "?"}):
-        m = corner if name == "全体" else corner & (src == name)
+    # 【復帰済は主指標から外す・2026-08-22】
+    # ⚠️ 既存ログで検証したところ、`<0.15m` 滞在の **21.8% が ↩️Lane(復帰済) に集中**し、
+    #    他の出所はすべて 0.0% だった（隅p10 0.00m・速度中央1.54m/s＝**壁に触れたまま
+    #    這っている**状態）。これは「壁に寄る性能」ではなく「**壁に当たった後の状態**」で、
+    #    脱出が多い側が自動的に悪く見える。母集団が違えば同じ指標が別の現象を映す。
+    #    主指標（全体）からは外し、別枠で報告する。
+    RECOVERED = "↩️Lane(復帰済)"
+    live = corner & (src != RECOVERED)
+    for name in ["全体(復帰済を除く)"] + sorted({s for s in src[corner] if s != "?"}):
+        m = live if name.startswith("全体") else corner & (src == name)
         if m.sum() < 30:
             continue
         c = clr[m]
