@@ -4134,3 +4134,19 @@ S2 のリファクタ（`21bb49a`）は **mpc_controller に触っている**の
     同じ eval を1本回す。⚠️ 作業ツリーは汚さない（ピアが同じツリーを使っているため）。
       落ちる   → AWSIM 側の既知の不安定さ（[[headless_causes_mono_sigsegv]]）。リファクタは無罪
       完走する → **こちらのリファクタが原因**。第1関門より先に直す
+
+### ★リファクタの回帰: 新規ファイルが install にリンクされず MPC が起動しなかった（2026-08-21 23:30）
+
+2台走行（`make overtake-ab` ＝**作業ツリーをマウントする経路**）で自車が一度も動かなかった。
+
+    ModuleNotFoundError: No module named 'multi_purpose_mpc_ros.core.escape_executor'
+    → run_mpc_controller が exit 1 で死亡 → 指令が出ず 0.00m/s のまま 0周
+
+原因: `install/` は**ファイル単位のシンボリックリンク**で構成されている。既存ファイルの
+編集は即反映されるが、**新規に足したファイルはリンクが無いので見えない**。
+処置: `install/.../core/escape_executor.py` へシンボリックリンクを作成。
+
+⚠️ **eval 経路（焼き込みイメージ）はこの問題を持たない**（tar から colcon で入れ直すため）。
+   実際 eval は5周まで走れていた。**dev/qualify 経路だけが壊れる**ので、
+   eval が通ったことは dev の健全性を意味しない。逆も同じ。
+⚠️ 今後 `core/` に新規ファイルを足したら、**必ず install のリンクも作る**こと。
