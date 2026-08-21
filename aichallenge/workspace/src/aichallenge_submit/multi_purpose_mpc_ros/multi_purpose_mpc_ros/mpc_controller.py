@@ -1048,6 +1048,20 @@ class MPCController(Node):
         # 脱出が出力を握っている間だけ真を流す（control_selector が最優先で通す）。
         self._escape_owns_pub = self.create_publisher(
             Bool, "/control/escape/owns_output", 1)
+        # 【MPPI が運転している間は QP を解かない・2026-08-21】
+        # MPC を MPPI で置き換える構成では、MPC の解は**車に一度も届かない**のに
+        # 毎tick QP を組んで解いている（実測 平均15-28ms・最悪93ms）。2台構成では
+        # 制御周期が 29.78Hz まで落ちて妥当性の足切り(30Hz)を割るので、
+        # **挑戦者のほうが重い**という交絡が入る。脱出の実行係としては生かしたまま、
+        # 追従の計算だけ止める。⚠️ 既定 false ＝ 従来どおり常に解く。
+        self._mppi_engaged = False
+        self._mppi_engaged_t = None
+        self.create_subscription(
+            Bool, "/control/mppi_engaged", self._on_mppi_engaged, 1)
+        import os as _os2
+        _idle = _os2.environ.get("MPC_IDLE_WHEN_MPPI", "false").strip().lower()
+        self._idle_when_mppi = self.declare_parameter(
+            "idle_when_mppi", _idle in ("true", "1", "yes")).value
         self._applied_offset_sub = self.create_subscription(
             Float32, "/bt_navigator/applied_offset", self._applied_offset_callback, 1)
         # 車体基準の空き[m]。FREE_SPACE_ANGLES_DEG の順（0=前, 90=左, 180=後, 270=右）。
@@ -1529,6 +1543,19 @@ class MPCController(Node):
             self._last_colliding_time = self.get_clock().now()
             self.get_logger().warning(f"Collision detected!")
         self._last_condition = msg.data
+
+    def _on_mppi_engaged(self, msg: Bool) -> None:
+        self._mppi_engaged = bool(msg.data)
+        self._mppi_engaged_t = self.get_clock().now()
+
+    def _mppi_owns_output(self) -> bool:
+        """MPPI が運転していて、こちらの解が車に届かない状態か。"""
+        if not self._idle_when_mppi or not self._mppi_engaged:
+            return False
+        if self._mppi_engaged_t is None:
+            return False
+        # 信号が途切れたら（MPPI が落ちた等）すぐ自分で解きに戻る。
+        return (self.get_clock().now() - self._mppi_engaged_t).nanoseconds / 1e9 < 0.5
 
     def _escape_command_callback(self, msg: Float32MultiArray) -> None:
         # Receiving a message at all is the request (bt_navigator only publishes while it
@@ -2203,6 +2230,10 @@ class MPCController(Node):
         # control output, so skip the MPC entirely — publishing both would put two
         # conflicting commands per cycle on /control/command/control_cmd.
         if self._update_reverse_escape(now, pose):
+            return
+
+        # MPPI が運転している間は解かない（上の脱出はここより前なので必ず実行される）。
+        if self._mppi_owns_output():
             return
 
         with self._stats.time_block("control"):

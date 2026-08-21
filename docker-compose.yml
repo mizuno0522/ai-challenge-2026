@@ -34,6 +34,9 @@ x-autoware-base: &autoware-base
     # 【MPPI を唯一の制御器にする・2026-08-21】true にすると MPPI が全周を運転し、
     # MPC の出力は一度も車に届かない（セレクタでの切替をやめる構成）。既定 false。
     - MPPI_ALWAYS=${MPPI_ALWAYS:-false}
+    # MPPI が運転している間は MPC に QP を解かせない（脱出の実行係としては生かす）。
+    # 2台構成では制御周期が 29.8Hz まで落ちるので、挑戦者だけ重いという交絡を消す。
+    - MPC_IDLE_WHEN_MPPI=${MPC_IDLE_WHEN_MPPI:-false}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
     - LAPS=${LAPS:-6}
     # 検証ハーネス用のセッション長[s]。既定600＝本番と同じ。blockade_sweep は
