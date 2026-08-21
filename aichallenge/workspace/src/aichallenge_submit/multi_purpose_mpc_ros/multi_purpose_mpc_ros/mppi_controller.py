@@ -27,7 +27,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
 from nav_msgs.msg import Odometry
-from std_msgs.msg import Bool, Float32MultiArray
+from std_msgs.msg import Bool, Float32, Float32MultiArray
 from autoware_auto_control_msgs.msg import AckermannControlCommand
 from autoware_auto_vehicle_msgs.msg import GearCommand
 from autoware_auto_planning_msgs.msg import Trajectory
@@ -83,6 +83,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 【CONTROL_STACK=mppi なら MPPI が唯一の追従器・2026-08-21】
         # そのときは engage の条件も打ち切りも意味を持たない（渡す相手が居ない）。
         # フラグを増やさず、スタックの選択から自明に決める。
+        # 戦術の判断元。true で bt_navigator（既定）、false で自前の RaceTactics。
+        self._use_bt_tactics = self.declare_parameter("use_bt_tactics", True).value
         self._sole_controller = (
             _os.environ.get("CONTROL_STACK", "mpc").strip().lower() == "mppi")
         self._always_engage = self._sole_controller
@@ -217,6 +219,29 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         traj_topic = self.declare_parameter(
             "trajectory_topic", "/planning/scenario_planning/raw_trajectory").value
         self.create_subscription(Trajectory, traj_topic, self._on_traj, traj_qos)
+        # 【戦術の判断は bt_navigator に一本化する・2026-08-22】
+        # これまで MPPI は自前の RaceTactics で「追い越すか・どれだけ横へ出すか・
+        # 速度をどこまで落とすか」を**独自に**決めていた。bt_navigator も同じことを
+        # 決めているので、**同じ判断を2箇所が持つ**状態だった（このリポジトリが
+        # ギア発行・コリドー余裕・車幅で繰り返し踏んだ形）。しかも MPPI 側の戦術は
+        # 禁止帯・コリドー・s座標といった**地図の知識を持っていない**。
+        # ⚠️ さらに一騎打ちの前提として重要: MPC は bt_navigator の最終軌道
+        #    （オフセット焼き込み済み）を追い、MPPI は素の軌道＋自前判断を追っていた。
+        #    ＝**別々の計画を比べていた**。ここを揃えないと制御器の比較にならない。
+        # ⚠️ 二重適用に注意: bt_navigator の最終軌道は**既に横にずれている**ので、
+        #    そちらを追いながら applied_offset をコストに足すと 2倍ずれる。
+        #    MPPI の設計思想（経路は素のまま・目標位置をコストで動かす）を活かし、
+        #    **幾何は素の軌道のまま／横目標と速度上限だけ bt_navigator から取る**。
+        self._bt_offset = 0.0
+        self._bt_overtake = False
+        self._bt_speed_cap = float("inf")
+        self.create_subscription(
+            Float32, "/bt_navigator/applied_offset", self._on_bt_offset, 1)
+        self.create_subscription(
+            Bool, "/control/overtake_active", self._on_bt_overtake, 1)
+        self.create_subscription(
+            Trajectory, "/planning/scenario_planning/trajectory",
+            self._on_bt_traj_speed, traj_qos)
         self.get_logger().info(f"参照軌道の購読先: {traj_topic}")
         self.create_subscription(
             V2XVehiclePositionArray, "/v2x/vehicle_positions", self._on_v2x, 1)
@@ -438,6 +463,31 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 f"| NMPC運転中 {stat(self._pred_err_off)}")
         self._last_state, self._last_t = (float(state[0]), float(state[1])), now
 
+    def _on_bt_offset(self, msg):
+        self._bt_offset = float(msg.data)
+
+    def _on_bt_overtake(self, msg):
+        self._bt_overtake = bool(msg.data)
+
+    def _on_bt_traj_speed(self, msg):
+        """bt_navigator の最終軌道からは**速度だけ**もらう（幾何は素の軌道を使う）。
+
+        車間追従(ACC)・禁止帯・停止判断はすべて bt_navigator が速度に織り込んでいる。
+        MPC は同じものを追っているので、ここを揃えると「同じ計画・別の追従器」になる。
+        """
+        if not msg.points or self._odom is None:
+            return
+        px = self._odom.pose.pose.position.x
+        py = self._odom.pose.pose.position.y
+        best, bd = None, 1e18
+        for p in msg.points:
+            q = p.pose.position
+            d = (q.x - px) ** 2 + (q.y - py) ** 2
+            if d < bd:
+                bd, best = d, p
+        if best is not None:
+            self._bt_speed_cap = float(best.longitudinal_velocity_mps)
+
     def _escape_delta_max(self) -> float:
         return float(self._cfg.delta_max)
 
@@ -533,9 +583,21 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
     def _tick(self):
         if self._odom is None or self._mppi is None:
             return
+        # 【bt_navigator へ空き情報を配る・2026-08-22 追加】
+        # ⚠️ **これが抜けていた**。`/localization/free_space` は bt_navigator が
+        #    脱出の相（前進できるか）と後退の打ち切りに使う信号で、MPC 構成では
+        #    mpc_controller が配っている。MPPI 構成では誰も配らないので、
+        #    bt_navigator は「前方の空き 0.00m」＝**完全に塞がっている**と誤認し、
+        #    前進相が成立せず後退を繰り返した（清走で脱出158回・1周164秒）。
+        # ⚠️ 移設の検証を **MPC 構成でしか行わなかった**のが原因。
+        #    「片方の構成で通っても、もう片方の健全性は保証しない」は今夜2度目。
+        # 脱出の判定より前に配る（MPC 側と同じ順序）。
+        pose = self._escape_pose()
+        self._publish_free_space(pose)
+
         # 【脱出が最優先・2026-08-21】判断は bt_navigator が持ち、ここは実行係。
         # 握っている周期は MPPI を回さない（MPC 側と同じ順序・同じ扱い）。
-        if self._update_reverse_escape(self.get_clock().now(), self._escape_pose()):
+        if self._update_reverse_escape(self.get_clock().now(), pose):
             return
         self._republish_gear_relay()
         state = self._ego_state()
@@ -566,10 +628,18 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._last_tick_t = now_s
         # 「抜いて稼げる速度差」を測るための、その地点のコーナー限界速度
         v_corner = float(self._mppi.v_target_ref[wp])
-        cap, offset, self._tac_diag = self._tactics.update(
-            ref, state, cte, head, rivals, dt, v_corner)
+        if self._use_bt_tactics:
+            offset = self._bt_offset
+            cap = self._bt_speed_cap
+            tac_state = "OVERTAKE" if self._bt_overtake else "CRUISE"
+            self._tac_diag = (f"BT offset={offset:+.2f} cap={cap:.2f} "
+                              f"{'追越' if self._bt_overtake else '巡航'}")
+        else:
+            cap, offset, self._tac_diag = self._tactics.update(
+                ref, state, cte, head, rivals, dt, v_corner)
+            tac_state = self._tactics.state
 
-        self._update_engage(state, rivals, cte, head, self._tactics.state, offset)
+        self._update_engage(state, rivals, cte, head, tac_state, offset)
         # 【後退中に降りる機構は削除・2026-08-22】
         # 以前は `/control/mpc/reverse_request` を購読して engage を落としていたが、
         # ⚠️ **このトピックには publisher が存在しない**（control_selector.py:216 の注記）
