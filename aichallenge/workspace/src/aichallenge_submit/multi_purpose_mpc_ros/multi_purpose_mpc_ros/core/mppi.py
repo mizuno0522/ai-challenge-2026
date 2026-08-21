@@ -121,6 +121,8 @@ class MPPIConfig:
     # ⚠️ [[vehicle_width_is_not_read]] や safety_margin 0.906 と同じ「1つの数字に2つの役目」。
     # 0 で従来どおり（v_max を使う）。
     v_cmd_max: float = 0.0
+    # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
+    offset_curvature_comp: bool = False
     ay_max: float = 11.5        # コーナー目標 v = sqrt(ay_max / kappa)
     v_min_corner: float = 2.5
 
@@ -377,7 +379,30 @@ class MPPI:
 
         # 車間追従(ACC)の速度上限。前走車に合わせて落とすのはここだけで行い、
         # 単独走行では speed_cap=inf なのでソロ挙動と完全に一致する。
-        v_tgt = np.minimum(self.v_target_ref[wp].reshape(K, N), speed_cap)
+        # 【横シフト時は曲率が変わる・2026-08-22】
+        # `v_target_ref` は起動時に**参照線の曲率**から焼いた値で、横にずれても同じ。
+        # しかし平行曲線の曲率は κ' = κ / (1 - d·κ) で、**内側へずれると曲率が上がる**。
+        # 幾何計算（t48・ay_max=11.5）:
+        #     s=120.5 κ=0.194  線上 7.71m/s → 内1.5m 6.49m/s（**-16%**）
+        #     s= 74.7 κ=0.181  線上 7.97    → 内1.5m 6.80  （-15%）
+        #     コーナー102点の中央: 内1.0mで -8% / 内1.5mで -12%
+        # ＝ 追い越しで内側へ出た自車に、**線上の速度上限をそのまま許していた**。
+        # 実戦の壁接触は 100%カーブ中・半分が追い越し中（[[corner_overtake_raises_wall_contacts]]）
+        # なので、機構としてここに当たる。
+        # ⚠️ 外側へずれる場合は曲率が緩むので上限は上がるが、**上げない**（片側のみ）。
+        #    速度を上げる方向の変更は別の危険を持ち込むうえ、検証していない。
+        # 0 で無効（従来と1bit同じ）。
+        v_ref_wp = self.v_target_ref[wp].reshape(K, N)
+        if cfg.offset_curvature_comp and abs(lateral_offset) > 1e-3:
+            kap = ref.kappa[wp].reshape(K, N)
+            # 曲率中心側へのシフト量。参照線の左が正、κ>0 は左旋回なので
+            # 「内側へずれた」＝ sign(κ) と offset の符号が一致するとき。
+            d_in = lateral_offset * np.sign(kap)
+            denom = 1.0 - d_in * np.abs(kap)
+            kap_eff = np.where(denom > 0.2, np.abs(kap) / np.maximum(denom, 0.2), np.abs(kap))
+            v_shift = np.sqrt(cfg.ay_max / np.maximum(kap_eff, 1e-4))
+            v_ref_wp = np.minimum(v_ref_wp, v_shift)   # 下げる方向にだけ効かせる
+        v_tgt = np.minimum(v_ref_wp, speed_cap)
         cost += cfg.w_speed * np.sum((V - v_tgt) ** 2, axis=1)
 
         # 進捗報酬。終端の弧長を減算する。周回の折り返しをまたぐと巨大な負値になるので、
