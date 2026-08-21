@@ -472,23 +472,27 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._bt_overtake = bool(msg.data)
 
     def _on_bt_traj_speed(self, msg):
-        """bt_navigator の最終軌道からは**速度だけ**もらう（幾何は素の軌道を使う）。
+        """bt_navigator の最終軌道から速度の天井をもらう（幾何は素の軌道を使う）。
 
-        車間追従(ACC)・禁止帯・停止判断はすべて bt_navigator が速度に織り込んでいる。
-        MPC は同じものを追っているので、ここを揃えると「同じ計画・別の追従器」になる。
+        ⚠️【最近傍点 -> 全点の最大値・2026-08-22 修正】当初は「自車に最も近い点の
+        `longitudinal_velocity_mps`」を上限にしていたが、**MPC はそう使っていない**。
+        `mpc_controller._trajectory_callback` は
+
+            self._trajectory_speed_cap = max(全点の longitudinal_velocity_mps)
+
+        と**全点の最大値**を取り、速度そのものは `ref_vel.yaml` から決めている。
+        コメントに理由が明記されている:
+          「bt_navigator は減速・停止の判断を**全点を一律にクランプ**する形で表す。
+            点ごとのプロファイルを見ると、素のレースラインは 18.4m/s でどの ref_vel 帯
+            よりも速いため、この機構は**不活性になる**。一律クランプだけが通る」
+
+        点ごとに追うと素の速度プロファイルまで拾い、最近傍点が飛ぶと一時的に低い値が入る。
+        実測: 最近傍点方式 264.9秒（6周目48.0秒）／自前戦術 259.1秒（異常なし）。
+        ＝ **「同じ計画を追う2つの制御器」にするには、MPC と同じ読み方にしなければならない。**
         """
-        if not msg.points or self._odom is None:
+        if not msg.points:
             return
-        px = self._odom.pose.pose.position.x
-        py = self._odom.pose.pose.position.y
-        best, bd = None, 1e18
-        for p in msg.points:
-            q = p.pose.position
-            d = (q.x - px) ** 2 + (q.y - py) ** 2
-            if d < bd:
-                bd, best = d, p
-        if best is not None:
-            self._bt_speed_cap = float(best.longitudinal_velocity_mps)
+        self._bt_speed_cap = max(float(p.longitudinal_velocity_mps) for p in msg.points)
 
     def _escape_delta_max(self) -> float:
         return float(self._cfg.delta_max)
