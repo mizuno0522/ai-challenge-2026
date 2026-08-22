@@ -1162,7 +1162,20 @@ BT::NodeStatus EscapeManeuverAction::tick()
       // 分かれ目は角度ではなく実効距離（memory/escape_reverse_must_not_fix_heading:
       // 初回の後退が2m動けば16秒で回復、0.5m以下なら99-218秒）。
       const double rev_moved = std::hypot(ego_x - reverse_start_x_, ego_y - reverse_start_y_);
-      reverse_was_blocked_ = (rev_moved < kReverseProgressM);
+      // 【打ち切られた後退を「塞がっていた」と数えない・2026-08-23】既定 0 ＝従来動作。
+      // ⚠️ 自己強化ループ: `heading_abort` が後退を短く終わらせる → その短い距離で
+      //    `reverse_was_blocked_=true` になる → 次回の抑止（suppress_allowed）が
+      //    自分で無効化される → また打ち切る。実測（クラウド run32）の後退到達距離は
+      //    **0.35 / 0.47 / 1.01 / 1.02m** で、kReverseProgressM=1.0 の前後に張り付いていた。
+      //    打ち切られた距離は「後退の能力」の測定になっていない。
+      // memory: escape_heading_abort_truncates_the_reverse（MPC 構成で記録した機構が
+      //         MPPI 構成でも生きていることを run32 で確認）
+      const bool skip_on_abort =
+        get_bb_double(config().blackboard,
+                      "param_escape_reverse_blocked_skip_on_abort", 0.0) > 0.5;
+      if (!(heading_abort && skip_on_abort)) {
+        reverse_was_blocked_ = (rev_moved < kReverseProgressM);
+      }
       in_reverse_phase_ = false;
       has_reverse_start_yaw_ = false;
       phase_elapsed_ = 0.0;
@@ -1629,7 +1642,31 @@ BT::NodeStatus EscapeManeuverAction::tick()
   }
 
   // 再衝突を避けるため低速に制限する。後退はMPC側がv_min=0固定のため非対応。
-  const float speed_cap_mps = static_cast<float>(escape_speed_kmh / 3.6);
+  // 【前方が塞がっているなら前進の速度を出さない・2026-08-23】既定 0 ＝無効。
+  // ⚠️ 実測（クラウド run32・219秒の復帰）: `🛣️ 前方の空き 0.60m` を**自分で測って
+  //    publish している**のに、前進相は指令 +2.000m/s・舵 -0.450rad を出し続けていた
+  //    （実速は 0.000〜0.003）。壁へ全開で押し付けるだけの時間になっていた。
+  //    後方には 2.56m 空いていた。
+  // `escape_forward_clear_m` は bt_navigator_node.cpp:3564 で**既に publish 済み**。
+  // 新しい測定は要らず、既にある値を条件に足すだけ。
+  // ⚠️ 相を飛ばすのではなく**速度だけ止める**。相の状態機械を触らないので
+  //    「両方塞がって出られない」を作らない（相はタイムアウトで後退へ戻る）。
+  float speed_cap_mps = static_cast<float>(escape_speed_kmh / 3.6);
+  if (!in_reverse_phase_) {
+    const double fwd_gate =
+      get_bb_double(config().blackboard, "param_escape_forward_clear_gate_m", 0.0);
+    if (fwd_gate > 0.0) {
+      const double fwd_clear =
+        get_bb_double(config().blackboard, "escape_forward_clear_m", 99.0);
+      if (fwd_clear < fwd_gate) {
+        speed_cap_mps = 0.0f;
+        static rclcpp::Clock fg_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), fg_clock, 1000,
+                             "🚧 前方 %.2fm (<%.2fm) なので前進の速度を出さない",
+                             fwd_clear, fwd_gate);
+      }
+    }
+  }
   for (auto & p : out.points) {
     if (p.longitudinal_velocity_mps > speed_cap_mps) {
       p.longitudinal_velocity_mps = speed_cap_mps;
