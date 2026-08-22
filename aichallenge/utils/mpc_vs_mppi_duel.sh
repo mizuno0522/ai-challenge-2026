@@ -56,14 +56,18 @@ race_one() { # $1 = slot1 の制御器, $2 = slot2 の制御器
     RUN=$(find output -maxdepth 1 -mindepth 1 -type d \
         -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
         -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2)
+    # ⚠️ **ログの `Lap N completed` は使えない**（2026-08-22 実測）。
+    # あれを出すのは `mpc_controller.py:1433` **だけ**で、MPPI スタックは
+    # mpc_controller を積まないので **構造的に一度も出さない**。
+    # これで待つと MPPI 側は永久に成立せず毎戦 DEADLINE を焼き、laps=0 と記録される
+    # ＝ **MPPI が自動的に全敗するハーネス**になる。実際に第1戦がそうなった
+    # （公式JSONでは MPPI が 281.0秒・罰0 で **1位**だった）。
+    # 正しい終了判定は AWSIM が書く `result-summary.json`（スタック非依存の公式記録）。
     start=$(date +%s)
     while true; do
-        local done1=0 done2=0
-        grep -q 'Lap 6 completed' "output/$RUN/d1/autoware.log" 2>/dev/null && done1=1
-        grep -q 'Lap 6 completed' "output/$RUN/d2/autoware.log" 2>/dev/null && done2=1
-        [ $done1 -eq 1 ] && [ $done2 -eq 1 ] && break
+        [ -s "output/$RUN/result-summary.json" ] && break
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
-        sleep 15
+        sleep 10
     done
     sleep "$SETTLE"
     make down >/dev/null 2>&1
@@ -78,9 +82,18 @@ race_one() { # $1 = slot1 の制御器, $2 = slot2 の制御器
         if [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then actual=mppi
         elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then actual=mpc
         else actual="AMBIG($a/$b)"; fi
-        laps=$(grep -c 'Lap [0-9] completed' "$lg" 2>/dev/null); laps=${laps:-0}
+        # 周回・総秒・罰・順位は**公式JSON**から（vehicle_number N が slot N）
+        laps=$(python3 -c "
+import json
+try:
+    d=json.load(open('output/$RUN/result-summary.json'))
+    v=[x for x in d['vehicles'] if x['vehicle_number']==$p][0]
+    q=json.load(open('output/$RUN/d$p-result-details.json'))
+    print('%d周/%.1f秒/罰%d/%d位'%(v['lap_count'],v['total_lap_time'],
+                                   q.get('penalty_count',-1),v['final_position']))
+except Exception: print('NA')" 2>/dev/null)
         local ok=OK; [ "$actual" != "$want" ] && ok='**MISMATCH**'
-        line="$line\td$p:want=$want,got=$actual,$ok,laps=$laps"
+        line="$line\td$p:$want/$actual/$ok $laps"
     done
     printf '%b\n' "$line" | tee -a "$MANIFEST"
 }
