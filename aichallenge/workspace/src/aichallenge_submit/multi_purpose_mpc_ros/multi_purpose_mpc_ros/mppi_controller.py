@@ -100,8 +100,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         _bt = _os.environ.get("MPPI_USE_BT_TACTICS", "false").strip().lower()
         self._use_bt_tactics = self.declare_parameter(
             "use_bt_tactics", _bt not in ("false", "0", "no")).value
+        # ⚠️【既定を mppi へ・2026-08-22 クラウドで車が1mmも動かず判明】
+        # launch 側は `$(env CONTROL_STACK mppi)` で既定 mppi にしてあるので、
+        # **env が無い環境（クラウド）でも MPPI ノードは起動する**。ところがここの
+        # 既定が "mpc" のままだと `_sole_controller=False` になり、指令の出力先が
+        # `/control/command/control_cmd_mppi` になる。CONTROL_STACK=mppi の構成では
+        # control_selector を起動しないので **誰も購読しておらず、車は1mmも動かない**。
+        # ローカルの eval は docker-compose が CONTROL_STACK=mppi を明示するので通り、
+        # **クラウドだけ落ちる**（＝ローカルの検証をすり抜ける）。
+        # ⚠️ launch とノードの既定は**必ず同じ値**にすること。片方だけ変えない。
         self._sole_controller = (
-            _os.environ.get("CONTROL_STACK", "mpc").strip().lower() == "mppi")
+            _os.environ.get("CONTROL_STACK", "mppi").strip().lower() == "mppi")
         self._always_engage = self._sole_controller
         _emg = _os.environ.get("MPPI_EMERGENCY", "true").strip().lower()
         self._use_emergency_engage = self.declare_parameter(

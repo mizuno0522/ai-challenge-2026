@@ -4911,3 +4911,51 @@ bash はスクリプトを逐次読むので、**実行中のファイルを整�
 
 **手順として固定する: `git push` の前に必ず `pre-commit run --files <触ったファイル>` を通す。**
 （CI と同じ hook がローカルにある。落ちてから気付くのは無駄）
+
+---
+
+## 2026-08-22 深夜 ★リリース事故: クラウドで車が1mmも動かず敗退
+
+### 原因（**ローカル検証を構造的にすり抜ける**種類のバグ）
+
+    launch  `$(env CONTROL_STACK mppi)`               → 既定 **mppi**
+    ノード  `environ.get("CONTROL_STACK", "mpc")`     → 既定 **mpc**    ← 不一致
+
+env の無い環境（クラウド）では**ノード側の既定が効く** → `_sole_controller=False`
+→ 指令が `/control/command/control_cmd_mppi` へ出る → CONTROL_STACK=mppi の構成では
+control_selector を起動しないので**誰も購読していない** → **車は1mmも動かない**。
+
+⚠️ **`make eval` では絶対に再現しない。** docker-compose の `autoware-base` が
+`CONTROL_STACK=${CONTROL_STACK:-mppi}` を注入するので eval は常に env 付きで走る。
+クラウドは compose を使わない（提出 tar に compose は入らない）。
+＝ **検証環境と本番環境が違っていた。** 実際 eval は 6周263.1秒・罰0 で通っていた。
+
+**自分が launch の既定だけを mpc→mppi に変え、ノード側の既定を放置したのが直接原因。**
+今夜ずっと「config の echo は実効値でない」と警戒していたのに、自分のリリースで同型をやった。
+
+### 再発防止（**仕組みで止める**。注意書きでは再発する）
+
+**① `aichallenge/utils/submit_preflight.py`（静的チェック・戻り値で止まる）**
+提出物の全ファイルから `$(env NAME default)` と `environ.get("NAME", default)` を集め、
+**同じ名前の既定値が一致するか**を突き合わせる。不一致があれば exit 1。
+compose の `${NAME:-default}` との差も**警告**として出す（compose は提出物に入らないので
+本番では効かない＝ローカルだけ挙動が変わる、という同型の罠）。
+
+**② `aichallenge/utils/eval_cloudlike.sh`（動的チェック）**
+compose を経由せず `docker run` で eval イメージを直接起動し、**`--env` を1つも渡さない**。
+クラウドと同じ「env 無し」を再現する。**`make eval` が通っても、これが落ちれば本番で動かない。**
+
+**③ 提出前の手順として固定する**
+
+    1. `./make_submit_tar.sh`
+    2. `python3 aichallenge/utils/submit_preflight.py --tar submit/aichallenge_submit.tar.gz`  ← **必須**
+    3. `./docker_build.sh eval`
+    4. `bash aichallenge/utils/eval_cloudlike.sh`   ← **必須。make eval では代替にならない**
+    5. `pre-commit run --files <触ったファイル>`（CI が落ちる）
+    6. commit / push / 提出
+
+### 一般則
+
+**「ローカルで通った」は「本番で動く」を意味しない。両者の環境差を列挙して潰すまでは。**
+今回の差は **docker-compose が注入する環境変数**だった。他にも
+「compose にしか無いマウント」「compose にしか無いネットワーク設定」が同型の候補になる。
