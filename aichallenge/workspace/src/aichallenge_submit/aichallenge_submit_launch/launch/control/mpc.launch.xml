@@ -122,6 +122,25 @@
          MPC_SEARCH_BAND: 横方向の探索を ±この値[m] に絞る（0.0=無効）。清走にも効く。
          MPC_RIVAL_MARGIN_SCALE: 他車由来の縁だけ safety_margin を絞る（1.0=無効）。
            ⚠️ use_obstacle_avoidance=false の間は読まれない。 -->
+    <!-- 【低速で近い壁から離す・2026-08-22 実測で再設計】既定 0.0 ＝ 挙動不変。
+         search_band=1.0 は e_y を中心にした対称な帯なので、帯がコリドーに収まって
+         いる間は **追従目標 = いまの e_y**（実測: 走行の 75.8%）。横方向の復元力が
+         そこには一切なく、壁から 1m 以内に入って初めて **超過の半分だけ** 戻す。
+         クラウド11走行 47,435 tick / 隅4点で数えた接触 30 件の実測:
+           壁に至る tick は 余裕 0.45m・速度 1.38m/s（至らない tick は 0.89m・6.68m/s）
+           走行距離 3m でそろえた目標の達成率は 低速 1.39 / 高速 0.27
+             ＝ **低速に追従の権限不足は無い**（時間でそろえると 0.04 に見えるのは
+                進む距離が短いだけの交絡。この交絡で 40fa777 の Q[e_psi] ゲートは
+                反証された）。効かないのは目標が超過の半分しか要求しないから。
+         MPC_LOW_SPEED_WIDEN: 低速時に近い境界から離す量[m]（0.0=無効）
+         MPC_WIDEN_ROOM: 壁側の余裕がこの値[m]未満のときだけ効かせる（0.0=ゲート無し）
+           余裕<0.8 かつ v<5.0 → 曝露 8.5% / 壁の 93%(28/30) / 清走への発火 0.0%
+         MPC_WIDEN_KAPPA: 曲率のしきい値。0.0 で直線でも効く。 -->
+    <param name="low_speed_widen" value="$(env MPC_LOW_SPEED_WIDEN 0.0)" type="float"/>
+    <param name="widen_v_lo" value="$(env MPC_WIDEN_V_LO 0.0)" type="float"/>
+    <param name="widen_v_hi" value="$(env MPC_WIDEN_V_HI 5.0)" type="float"/>
+    <param name="widen_kappa_th" value="$(env MPC_WIDEN_KAPPA 0.0)" type="float"/>
+    <param name="widen_room_m" value="$(env MPC_WIDEN_ROOM 0.8)" type="float"/>
     <param name="search_band" value="$(env MPC_SEARCH_BAND 1.0)" type="float"/>
     <param name="search_band_min_width" value="$(env MPC_SEARCH_BAND_MIN 0.2)" type="float"/>
     <param name="rival_margin_scale" value="$(env MPC_RIVAL_MARGIN_SCALE 1.0)" type="float"/>

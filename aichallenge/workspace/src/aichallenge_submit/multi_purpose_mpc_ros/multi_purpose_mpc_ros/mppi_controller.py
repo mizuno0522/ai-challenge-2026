@@ -250,13 +250,23 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._bt_offset = 0.0
         self._bt_overtake = False
         self._bt_speed_cap = float("inf")
-        self.create_subscription(
-            Float32, "/bt_navigator/applied_offset", self._on_bt_offset, 1)
-        self.create_subscription(
-            Bool, "/control/overtake_active", self._on_bt_overtake, 1)
-        self.create_subscription(
-            Trajectory, "/planning/scenario_planning/trajectory",
-            self._on_bt_traj_speed, traj_qos)
+        # ⚠️【購読はフラグが立っているときだけ作る・2026-08-22 実走で修正】
+        # 以前は購読を**無条件に**作り、フラグは「値を使うか」だけを切り替えていた。
+        # そのため BT戦術を既定OFFに戻しても購読は残り、実走で
+        #     RuntimeError: Unable to convert call argument to Python object
+        #     （rclpy の take_message ＝ 購読した型と流れてくる型が合わない）
+        # で **MPPI ノードが走行中に死んだ**（関門B・0周）。
+        # 使わない機能の購読を残してはいけない。
+        if self._use_bt_tactics:
+            self.create_subscription(
+                Float32, "/bt_navigator/applied_offset", self._on_bt_offset, 1)
+            self.create_subscription(
+                Bool, "/control/overtake_active", self._on_bt_overtake, 1)
+            # ⚠️ MPC は**相対名**（先頭スラッシュ無し）で購読している。
+            #    絶対名にすると名前空間の解決が変わり、別のトピックに繋がりうる。
+            self.create_subscription(
+                Trajectory, "planning/scenario_planning/trajectory",
+                self._on_bt_traj_speed, traj_qos)
         self.get_logger().info(f"参照軌道の購読先: {traj_topic}")
         self.create_subscription(
             V2XVehiclePositionArray, "/v2x/vehicle_positions", self._on_v2x, 1)

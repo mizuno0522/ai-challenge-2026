@@ -65,6 +65,11 @@ class MPC:
         self.widen_v_lo = 2.0
         self.widen_v_hi = 5.0
         self.widen_kappa_th = 0.06
+        # 壁側の境界までの余裕がこの値[m]未満のときだけ寄せる。0.0 で「余裕で
+        # ゲートしない」＝旧挙動。実測（クラウド11走行 47,435 tick）:
+        #   余裕<0.8m かつ v<5.0 → 曝露 8.5% / 壁接触の 93%(28/30) を含む /
+        #   隅の余裕>1.2m の清走への発火 0.0%
+        self.widen_room_m = 0.0
         # スラック（コリドー違反を許す代わりに代償を払う）。0 で無効＝従来と同一。
         #
         # 【単位は Q[e_y] の倍率・2026-08-03 実測で修正】当初これは**絶対値**の
@@ -209,7 +214,8 @@ class MPC:
         self.e_y_center_blend = float(np.clip(e_y_center_blend, 0.0, 1.0))
 
     def update_low_speed_widen(self, widen: float = None, v_lo: float = None,
-                               v_hi: float = None, kappa_th: float = None):
+                               v_hi: float = None, kappa_th: float = None,
+                               room_m: float = None):
         if widen is not None:
             self.low_speed_widen = max(0.0, float(widen))
         if v_lo is not None:
@@ -218,6 +224,8 @@ class MPC:
             self.widen_v_hi = max(self.widen_v_lo + 1e-3, float(v_hi))
         if kappa_th is not None:
             self.widen_kappa_th = max(0.0, float(kappa_th))
+        if room_m is not None:
+            self.widen_room_m = max(0.0, float(room_m))
 
     def update_search_band(self, band: float = None, min_width: float = None):
         if band is not None:
@@ -506,6 +514,13 @@ class MPC:
         #    作られる。目標だけ帯の外に残ると「行けない場所を狙う」QP になる。
         # ⚠️ 帯は毎tick いまの e_y に貼り直される。1ホライズン(N*resolution=12m)内での
         #    横移動量を縛るだけで、複数tickをまたげば車はどこへでも行ける。
+        # 素の（帯を掛ける前の）境界を残す。低速寄せの向きと余裕ゲートは
+        # 「実際の壁までの余裕」で決めなければならず、帯を掛けた後の lb/ub は
+        # いまの e_y を中心に貼り直された値なので使えない（帯が無傷な区間では
+        # 中点が e_y そのものになり、余裕が常に search_band に見えてしまう）。
+        ub_raw = np.asarray(ub, dtype=float).copy()
+        lb_raw = np.asarray(lb, dtype=float).copy()
+
         if self.search_band > 0.0:
             e_y_now = float(self.model.spatial_state.e_y)
             band_lb = np.maximum(lb, e_y_now - self.search_band)
@@ -564,7 +579,32 @@ class MPC:
             ramp = (self.widen_v_hi - v_now) / (self.widen_v_hi - self.widen_v_lo)
             scale = self.low_speed_widen * float(np.clip(ramp, 0.0, 1.0))
             in_corner = np.abs(kappa_ref_arr) > self.widen_kappa_th
-            bias = -np.sign(kappa_ref_arr) * scale * in_corner
+
+            # 【向きは曲率でなく実際に近い境界から決める・2026-08-22 実測で修正】
+            # 元の実装は bias = -sign(kappa) * scale で「車はコーナーの内側に居る」
+            # ことを前提にしていた。クラウド11走行で実測すると、ゲート
+            # (|kappa|>0.06 かつ v<5.0) が発火している 9,358 tick のうち
+            # **車が内側に居るのは 42% だけ**で、残り 58% では この bias は
+            # **近い壁のほうへ押していた**。コリドーへのクリップは硬い境界の外へ
+            # 出るのを止めるだけで、安全な中央から外側の境界へ寄るのは止めない。
+            #
+            # そこで向きを sign(素の中点 - e_y) にする。定義上つねに
+            # 「いま近いほうの境界から離れる」向きになる。
+            e_y_ref = float(self.model.spatial_state.e_y)
+            mid_raw = (lb_raw + ub_raw) / 2.0
+            direction = np.sign(mid_raw - e_y_ref)
+
+            # 余裕でゲートする。実測（同 11走行 47,435 tick、隅4点の実クリアランス
+            # で接触を数えた 30 件）:
+            #   余裕<0.8m かつ v<5.0 → 曝露 8.5% / 壁の 93%(28/30) を含む /
+            #   隅の余裕 >1.2m の清走への発火 **0.0%**
+            # 希釈率 1/0.93^2 = 1.16 でほぼ希釈なし。widen_room_m = 0.0 なら
+            # ゲートせず全域（＝旧挙動の曝露）に戻る。
+            if self.widen_room_m > 0.0:
+                room = np.minimum(ub_raw - e_y_ref, e_y_ref - lb_raw)
+                in_corner = in_corner & (room < self.widen_room_m)
+
+            bias = direction * scale * in_corner
         else:
             bias = 0.0
         xr[self.nx::self.nx] = np.clip(
