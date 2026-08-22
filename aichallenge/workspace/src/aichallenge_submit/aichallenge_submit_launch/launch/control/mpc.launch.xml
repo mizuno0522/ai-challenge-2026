@@ -33,11 +33,26 @@
   <arg name="nmpc_command_topic"
        default="$(eval &quot;'/control/command/control_cmd_nmpc' if ('$(var use_mppi)' == 'true' or '$(env HYBRID_PP false)' == 'true' or '$(env USE_STUCK_RECOVERY false)' == 'true') else '/control/command/control_cmd'&quot;)"/>
 
-  <!-- 【追従器はスタックで決める・2026-08-21】CONTROL_STACK=mpc（既定）は従来どおり。
+  <!-- 【追従器はスタックで決める・2026-08-21】CONTROL_STACK で切り替える。
        mppi にすると **MPPI だけが起動**し、車のトピックへ直接出す。
        脱出の実行係は core/escape_executor.py としてどちらのノードにも入っているので、
-       control_selector も MPC も要らない（フラグ1つ・プロセス1つ）。 -->
-  <let name="mppi_stack" value="$(eval &quot;'true' if '$(env CONTROL_STACK mpc)' == 'mppi' else 'false'&quot;)"/>
+       control_selector も MPC も要らない（フラグ1つ・プロセス1つ）。
+
+       【★既定を mppi へ・2026-08-22 リリース】2台9戦の一騎打ち（同一レースに両者を
+       入れ、スロットを交互に入れ替え）で、**事前登録した基準**（主=罰の合計／
+       副=総秒のσ／同点時=総秒の平均・docs 7deec11 で結果を見る前に確定）により MPPI を採用:
+             総秒 平均   σ      最悪     罰計  最悪
+         MPC   308.1   58.8   432.4     43    15
+         MPPI  291.0   23.6   351.8      8     5
+       交絡は先に潰してある: MPC の制御周期は **9戦すべて 36.3-38.6Hz**（30Hz未満0件）
+       ＝ CPU飢餓ではない。前半5戦だけでも罰 9対0 ＝ 後半のドリフトでもない。
+       ⚠️ **速さでは MPC が勝っている**（最速ラップ 42.1 対 46.0秒）。
+          結論は「MPPI が速い」ではなく「**MPC が崩れる**」。
+       ⚠️ **提出 tar には docker-compose.yml が入らない**（make_submit_tar.sh は
+          aichallenge/workspace/src/aichallenge_submit のみ）。クラウドは CONTROL_STACK を
+          与えないので、**この既定値がそのまま本番の制御器を決める**。
+          既定が mpc のままだと、負けたほうを提出することになる。 -->
+  <let name="mppi_stack" value="$(eval &quot;'true' if '$(env CONTROL_STACK mppi)' == 'mppi' else 'false'&quot;)"/>
 
   <node pkg="multi_purpose_mpc_ros" exec="run_mpc_controller.bash"
         unless="$(var mppi_stack)"
