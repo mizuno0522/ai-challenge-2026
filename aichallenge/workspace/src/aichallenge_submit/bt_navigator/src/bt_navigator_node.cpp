@@ -542,11 +542,11 @@ void BtNavigatorNode::init_behavior_tree()
   // ① 前方が塞がっているとき前進の速度を出さない[m]。0 で無効（既定）。
   //    run32 は `🛣️ 前方の空き 0.60m` を自分で publish しながら +2.000m/s を出し続けた。
   const double escape_forward_clear_gate_m =
-    this->declare_parameter<double>("escape_forward_clear_gate_m", 0.0);
+    this->declare_parameter<double>("escape_forward_clear_gate_m", 2.0);
   // ② heading_abort で打ち切られた後退を「塞がっていた」と数えない。0 で無効（既定）。
   //    打ち切りが自分で次回の抑止を無効化する自己強化ループを切る。
   const double escape_reverse_blocked_skip_on_abort =
-    this->declare_parameter<double>("escape_reverse_blocked_skip_on_abort", 0.0);
+    this->declare_parameter<double>("escape_reverse_blocked_skip_on_abort", 1.0);
   // 【戻り切れる分だけ許す・2026-08-20】0.0 で無効（挙動不変）。単位 m/s。
   // **車体が実際に横へ戻れる速さ**を入れる（指令の offset_rate ではない）。
   // 詳細は update_corridor_bounds の retreat_ub のコメント。

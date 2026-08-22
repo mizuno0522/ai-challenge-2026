@@ -261,9 +261,9 @@
                 出し続けていた（実速 0.000-0.003）。後方には 2.56m 空いていた。
              ② heading_abort で打ち切られた後退を「塞がっていた」と数えない。
                 打ち切りが次回の抑止を自分で無効化する自己強化ループを切る。 -->
-        <param name="escape_forward_clear_gate_m" value="$(env ESCAPE_FWD_GATE 0.0)" type="float"/>
+        <param name="escape_forward_clear_gate_m" value="$(env ESCAPE_FWD_GATE 2.0)" type="float"/>
         <param name="escape_reverse_blocked_skip_on_abort"
-               value="$(env ESCAPE_REV_SKIP 0.0)" type="float"/>
+               value="$(env ESCAPE_REV_SKIP 1.0)" type="float"/>
         <!-- 層を減らす A/B のスイッチ。yaml の後に置いて上書きする。 -->
         <param name="enable_overtake" value="$(var enable_overtake)"/>
         <param name="enable_stuck_recovery" value="$(var enable_stuck_recovery_bt)"/>

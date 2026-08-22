@@ -38,6 +38,12 @@ import tarfile
 SUBMIT = "aichallenge/workspace/src/aichallenge_submit"
 RE_LAUNCH = re.compile(r"\$\(env\s+([A-Z][A-Z0-9_]*)\s+([^)\s]*)\s*\)")
 RE_NODE = re.compile(r"environ\.get\(\s*[\"']([A-Z][A-Z0-9_]*)[\"']\s*,\s*[\"']([^\"']*)[\"']")
+# ⚠️ C++ の `declare_parameter<T>("name", default)` と launch の
+#    `<param name="name" value="$(env X default)">` も**同じ型の不一致**を作る。
+#    2026-08-23 に escape の2件でこれを手で照合した（自動化されていなかった穴）。
+RE_CPP = re.compile(r'declare_parameter<[a-z]+>\(\s*"([a-z][a-z0-9_]*)"\s*,\s*([^)]+)\)')
+RE_XMLPARAM = re.compile(
+    r'<param\s+name="([a-z][a-z0-9_]*)"\s*\n?\s*value="\$\(env\s+[A-Z][A-Z0-9_]*\s+([^)]*)\)"')
 RE_COMPOSE = re.compile(r"\$\{([A-Z][A-Z0-9_]*):-([^}]*)\}")
 
 
@@ -88,6 +94,23 @@ def main():
                 return 1
 
     launch, node = scan_tree(root)
+    # C++ の declare_parameter と launch の <param value="$(env ...)"> を突き合わせる
+    cpp, xmlp = {}, {}
+    for dp, _dn, fn in os.walk(root):
+        if "/build/" in dp or "BehaviorTree.CPP" in dp:
+            continue
+        for f in fn:
+            fp = os.path.join(dp, f)
+            try:
+                body = open(fp, errors="ignore").read()
+            except Exception:
+                continue
+            if f.endswith((".cpp", ".hpp")):
+                for n, d in RE_CPP.findall(body):
+                    cpp.setdefault(n, set()).add(d.strip())
+            if f.endswith(".xml"):
+                for n, d in RE_XMLPARAM.findall(body):
+                    xmlp.setdefault(n, set()).add(d.strip())
     # ⚠️ **`environment:` ブロックだけを見る**（ピアの指摘・2026-08-22）。
     # `command:` / `volumes:` / `entrypoint:` の `${VAR:-}` は**ホスト側のシェル置換**で、
     # コンテナの環境変数とは別機構。混ぜると偽陽性が出る（実際 VEHICLE_ID が出ていた。
@@ -113,6 +136,20 @@ def main():
                         compose.setdefault(n, set()).add(d)
 
     bad, warn = [], []
+    # ⚠️ **C++ の declare_parameter との差は「警告」であって「エラー」ではない。**
+    # 区別（2026-08-23 に lookahead_gain で偽陽性を出して学んだ）:
+    #   **エラー**  ノードが `os.environ` を**直接**読む × launch の `$(env NAME def)` と既定が違う
+    #               → env の無い環境ではノード側が効き、launch は**上書きできない**。
+    #                 これが CONTROL_STACK の事故（クラウドで車が動かなかった）。
+    #   **警告**    C++ `declare_parameter` の既定 × launch `<param value="$(env ...)">` の既定
+    #               → launch が**無条件に渡していれば launch が必ず勝つ**ので実害は無い。
+    #                 効くのは param が条件付きのとき、または別の launch から起動されたとき。
+    # ⚠️ 偽陽性を混ぜると「毎回出るもの」として読み飛ばされ**本物を見逃す**（ピアの指摘）。
+    for name in sorted(set(cpp) & set(xmlp)):
+        cv = {norm(x) for x in cpp[name]}
+        xv = {norm(x) for x in xmlp[name]}
+        if cv != xv:
+            warn.append((name + " (C++既定/launch既定)", sorted(xmlp[name]), sorted(cpp[name])))
     for name in sorted(set(launch) & set(node)):
         lv = {norm(x) for x in launch[name]}
         nv = {norm(x) for x in node[name]}
@@ -134,8 +171,9 @@ def main():
         print(f"     ⚠️ env の無い環境（クラウド）では**ノード側**が効く。"
               f"ローカル eval は compose が env を注入するので**再現しない**。")
     for name, cv, rv in warn:
-        print(f"\n⚠️ compose の既定がコードと違う: {name}  compose={cv} / コード={rv}")
-        print(f"     compose は提出物に入らないので本番では効かない。ローカルだけ挙動が変わる。")
+        print(f"\n⚠️ 既定の差: {name}  launch/compose={cv} / コード={rv}")
+        print(f"     ⚠️ launch が無条件に渡すなら launch が勝つので実害なし。"
+              f"条件付きの param か、別 launch からの起動があるときだけ効く。")
     if not bad:
         print("\n✅ launch とノードの env 既定は全て一致")
     return 1 if bad else 0
