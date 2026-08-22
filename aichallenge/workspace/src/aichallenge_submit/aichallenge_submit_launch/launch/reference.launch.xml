@@ -252,6 +252,18 @@
              なり、追い越しが原理的に成立しない（2026-07-28 実測、詳細は racing.yaml 冒頭）。
              Safety Gate を回すときは bt_navigator_params を dry_aggressive.yaml に戻すこと。 -->
         <param from="$(var bt_navigator_params)"/>
+        <!-- 【復帰の2件・2026-08-23】クラウド run32（1回の壁接触から219秒・停止176秒・
+             36サイクル）の分析から。**どちらも既定 0 ＝ 挙動不変**。yaml の後に置いて上書き。
+             ⚠️ この種の事象は**ローカルで再現が難しい**ので効果の A/B は行わない。
+                判断は「機構が明確であること」＋「通常走行を壊さないこと」の2点で行う。
+             ① 前方の空きがこの値[m]未満なら前進相の速度を 0 にする。
+                run32 は `🛣️ 前方の空き 0.60m` を自分で publish しながら +2.000m/s を
+                出し続けていた（実速 0.000-0.003）。後方には 2.56m 空いていた。
+             ② heading_abort で打ち切られた後退を「塞がっていた」と数えない。
+                打ち切りが次回の抑止を自分で無効化する自己強化ループを切る。 -->
+        <param name="escape_forward_clear_gate_m" value="$(env ESCAPE_FWD_GATE 0.0)" type="float"/>
+        <param name="escape_reverse_blocked_skip_on_abort"
+               value="$(env ESCAPE_REV_SKIP 0.0)" type="float"/>
         <!-- 層を減らす A/B のスイッチ。yaml の後に置いて上書きする。 -->
         <param name="enable_overtake" value="$(var enable_overtake)"/>
         <param name="enable_stuck_recovery" value="$(var enable_stuck_recovery_bt)"/>
