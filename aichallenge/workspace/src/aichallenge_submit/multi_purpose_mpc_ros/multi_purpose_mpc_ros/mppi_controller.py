@@ -181,6 +181,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         #    3つ揃えて振れるように明示した。
         #    大小関係 lookahead > stalk_dist > trigger_dist を壊さないこと（下でチェック）。
         _tcfg = TacticsConfig(
+            ramped_min_gap_m=self.declare_parameter(
+                "ramped_min_gap_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,

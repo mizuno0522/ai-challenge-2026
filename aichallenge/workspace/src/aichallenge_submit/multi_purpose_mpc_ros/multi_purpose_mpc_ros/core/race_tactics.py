@@ -110,6 +110,9 @@ class TacticsConfig:
     # True にすれば動くが、複雑さに見合う効果は無い。
     overtake_acc_until_clear: bool = False
     finish_margin: float = 3.0     # [m] 相手がこれだけ後方に下がったら完了
+    # 横に寄り切ったが `pass_clearance` に届いていないときに守る縦の車間[m]。
+    # 0.0 で無効（既定・従来どおり cap=inf）。詳細は update() の該当箇所。
+    ramped_min_gap_m: float = 0.0
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
     side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
     # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
@@ -281,6 +284,23 @@ class RaceTactics:
                 if sep < cfg.pass_clearance and not ramped:
                     target_gap = cfg.min_gap + cfg.time_gap * v
                     cap = max(0.0, lspd + cfg.gap_kp * (g - target_gap))
+                elif sep < cfg.pass_clearance and cfg.ramped_min_gap_m > 0.0:
+                    # 【寄り切ったが横がまだ足りないときの縦の保護・2026-08-23】
+                    # 既定 0.0 ＝ 従来どおり（cap は inf のまま）。
+                    # ⚠️ 上の `ramped` の逃げ道は**前方衝突の保護まで外している**。
+                    #    実測（クラウド run31 t=83）: off=-0.80/-0.80 ＝ ramped=True だが
+                    #    横の間隔 0.80m は **車幅 1.30m 未満で重なったまま**。それでも
+                    #    cap=inf になり、**8.20m → 1.53m まで加速しながら詰めて衝突**した
+                    #    （+0.7 → +0.8 → +0.4 → -0.3、直前までブレーキ無し）。
+                    #    以後 1.39m/s の罰速度に10秒張り付き、run31 の罰速帯25秒のうち
+                    #    18.7秒がこの型だった。
+                    # ⚠️ MPPI は bt_navigator の 🛑EmergencyStop を**購読していない**ので、
+                    #    ここを抜けると前方衝突の保護が**ひとつも残らない**。
+                    # ⚠️ 完全に塞ぐと [[pass_needs_more_separation_than_we_can_make]] の
+                    #    「作れない分離を待ち続けて永久に開放されない」に戻る。そこで
+                    #    **横の待ちは解放したまま、縦の車間だけ**を守る：目標車間を
+                    #    ramped_min_gap_m まで詰めてよいが、そこから先は相手の速度に合わせる。
+                    cap = max(0.0, lspd + cfg.gap_kp * (g - cfg.ramped_min_gap_m))
             return cap, self.offset, self._diag(lead, cap)
 
         # ---- 前に誰も居ない ----
