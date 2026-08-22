@@ -36,6 +36,8 @@ x-autoware-base: &autoware-base
     # （core/escape_executor.py）ので、復帰の挙動はスタックに依らない。
     - CONTROL_STACK=${CONTROL_STACK:-mppi}
     - MPPI_AY_MAX=${MPPI_AY_MAX:-11.5}
+    - MPPI_STEER_GAIN=${MPPI_STEER_GAIN:-0.844085}
+    - MPPI_STEER_TAU=${MPPI_STEER_TAU:-0.25}
     # MPPI の戦術判断: true=bt_navigator に一本化（既定） / false=自前 RaceTactics
     - MPPI_USE_BT_TACTICS=${MPPI_USE_BT_TACTICS:-false}
     # スクリーニング用の周回数。既定6。3にすると1本が約半分の時間で終わる
