@@ -4546,7 +4546,8 @@ MPPI は壁に押し付けられて停止した。
 ### ピアの指摘(2)「search_band があるので MPC の指令は状態の関数でない」→ 正しい
 
     config.yaml:133          search_band: 1.0          ← 既定で有効
-    mpc.launch.xml:149       $(env MPC_SEARCH_BAND 1.0)  compose に指定なし＝実効 1.0
+    mpc.launch.xml:149       $(env MPC_SEARCH_BAND 1.0)
+    docker-compose.yml:64    MPC_SEARCH_BAND=${MPC_SEARCH_BAND:-1.0}  ← compose に登録あり・実効 1.0
     MPC.py:532               帯を毎tick e_y_now を中心に貼り直す
 
 ＝ MPC の目標は履歴依存。**「同じ状態なら同じ指令」として扱えない。**
