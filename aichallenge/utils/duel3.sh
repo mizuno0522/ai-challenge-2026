@@ -42,25 +42,27 @@ GHOST_LINE=${GHOST_LINE:-ghost_race130_d3.csv}
 # 18km/h = 5.0m/s は最大を上回るので束縛しない。安全弁としてだけ残す。
 GHOST_KMH=${GHOST_KMH:-18.0}
 MIN_HZ=${MIN_HZ:-30.0}
-DEADLINE=${DEADLINE:-1200}      # ゴーストが遅いぶんレースが長い
+DEADLINE=${DEADLINE:-1200} # ゴーストが遅いぶんレースが長い
 SETTLE=${SETTLE:-20}
 MANIFEST="output/duel3_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MANIFEST"
 echo "manifest: $MANIFEST  (RACES=$RACES ゴースト${GHOST_KMH}km/h 線=$GHOST_LINE MIN_HZ=$MIN_HZ)"
 
 # 6通りの配置。各制御器が各スロットにちょうど2回ずつ入る。
-ARR=("mpc mppi ghost" "mppi mpc ghost" "mpc ghost mppi" \
-     "mppi ghost mpc" "ghost mpc mppi" "ghost mppi mpc")
+ARR=("mpc mppi ghost" "mppi mpc ghost" "mpc ghost mppi"
+    "mppi ghost mpc" "ghost mpc mppi" "ghost mppi mpc")
 
 race_one() { # $1 $2 $3 = 各スロットの中身
     local S=("$1" "$2" "$3")
-    make down >/dev/null 2>&1; sleep 3
-    local LD="/output/$(date +%Y%m%d-%H%M%S)"
+    make down >/dev/null 2>&1
+    sleep 3
+    local LD
+    LD="/output/$(date +%Y%m%d-%H%M%S)"
     LOG_DIR="$LD" SIM_MODE="qualify 3" ROS_DOMAIN_ID=0 \
         docker compose up -d simulator >/dev/null 2>&1
     sleep 5
     for p in 1 2 3; do
-        local st="${S[$((p-1))]}"
+        local st="${S[$((p - 1))]}"
         if [ "$st" = "ghost" ]; then
             LOG_DIR="$LD" ROS_DOMAIN_ID=$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
                 CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=planned HYBRID_PP=false \
@@ -87,19 +89,25 @@ race_one() { # $1 $2 $3 = 各スロットの中身
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
         sleep 10
     done
-    sleep "$SETTLE"; make down >/dev/null 2>&1
+    sleep "$SETTLE"
+    make down >/dev/null 2>&1
 
     local line="$RUN"
     for p in 1 2 3; do
-        local want="${S[$((p-1))]}" lg="output/$RUN/d$p/autoware.log" a b actual hz res ok
-        a=$(grep -c 'mppi_controller' "$lg" 2>/dev/null); a=${a:-0}
-        b=$(grep -cE '\[mpc_controller' "$lg" 2>/dev/null); b=${b:-0}
-        if [ "$want" = "ghost" ]; then actual=ghost
-        elif [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then actual=mppi
-        elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then actual=mpc
+        local want="${S[$((p - 1))]}" lg="output/$RUN/d$p/autoware.log" a b actual hz res ok
+        a=$(grep -c 'mppi_controller' "$lg" 2>/dev/null)
+        a=${a:-0}
+        b=$(grep -cE '\[mpc_controller' "$lg" 2>/dev/null)
+        b=${b:-0}
+        if [ "$want" = "ghost" ]; then
+            actual=ghost
+        elif [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then
+            actual=mppi
+        elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then
+            actual=mpc
         else actual="AMBIG($a/$b)"; fi
         hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$lg" 2>/dev/null | grep -oE '[0-9.]+' |
-             sort -n | awk '{x[NR]=$1} END{if(NR)printf "%.1f",x[int((NR+1)/2)];else print "NA"}')
+            sort -n | awk '{x[NR]=$1} END{if(NR)printf "%.1f",x[int((NR+1)/2)];else print "NA"}')
         res=$(python3 -c "
 import json
 try:
@@ -109,7 +117,8 @@ try:
     print('%d周/%.1f秒/罰%d/%d位'%(v['lap_count'],v['total_lap_time'],
           q.get('penalty_count',-1),v['final_position']))
 except Exception: print('NA')" 2>/dev/null)
-        ok=OK; [ "$actual" != "$want" ] && ok='**MISMATCH**'
+        ok=OK
+        [ "$actual" != "$want" ] && ok='**MISMATCH**'
         # 妥当性ゲート ⚠️ いまは MPC 側にしか掛からない（MPPI は達成周期を出していない）
         if [ "$hz" != "NA" ] && awk "BEGIN{exit !($hz < $MIN_HZ)}"; then ok="$ok/**低周期${hz}Hz**"; fi
         line="$line\td$p:$want/$actual/$ok ${hz}Hz $res"
@@ -118,9 +127,10 @@ except Exception: print('NA')" 2>/dev/null)
 }
 
 for i in $(seq 1 "$RACES"); do
-    cfg="${ARR[$(((i-1) % 6))]}"
+    cfg="${ARR[$(((i - 1) % 6))]}"
     echo "--- race $i/$RACES : $cfg ---"
     # shellcheck disable=SC2086
     race_one $cfg
 done
-echo "=== 完了 ==="; cat "$MANIFEST"
+echo "=== 完了 ==="
+cat "$MANIFEST"

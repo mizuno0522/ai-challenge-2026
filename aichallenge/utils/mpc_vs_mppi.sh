@@ -48,13 +48,18 @@ run_one() { # $1 = mpc|mppi
 
     # ---- 操作チェック: 意図した制御器が本当に走ったか ----
     local saw_mppi saw_mpc actual laps secs
-    saw_mppi=$(grep -c 'mppi_controller' "$LOG" 2>/dev/null); saw_mppi=${saw_mppi:-0}
-    saw_mpc=$(grep -cE '\[mpc_controller' "$LOG" 2>/dev/null); saw_mpc=${saw_mpc:-0}
-    if [ "$saw_mppi" -gt 0 ] && [ "$saw_mpc" -eq 0 ]; then actual=mppi
-    elif [ "$saw_mpc" -gt 0 ] && [ "$saw_mppi" -eq 0 ]; then actual=mpc
+    saw_mppi=$(grep -c 'mppi_controller' "$LOG" 2>/dev/null)
+    saw_mppi=${saw_mppi:-0}
+    saw_mpc=$(grep -cE '\[mpc_controller' "$LOG" 2>/dev/null)
+    saw_mpc=${saw_mpc:-0}
+    if [ "$saw_mppi" -gt 0 ] && [ "$saw_mpc" -eq 0 ]; then
+        actual=mppi
+    elif [ "$saw_mpc" -gt 0 ] && [ "$saw_mppi" -eq 0 ]; then
+        actual=mpc
     else actual="AMBIGUOUS(mppi=$saw_mppi,mpc=$saw_mpc)"; fi
 
-    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null); laps=${laps:-0}
+    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null)
+    laps=${laps:-0}
     secs=$(python3 -c "
 import json,sys
 try:
@@ -70,8 +75,13 @@ except Exception: print('NA')" 2>/dev/null)
 
 for i in $(seq 1 "$PAIRS"); do
     echo "--- pair $i/$PAIRS ---"
-    if [ $((i % 2)) -eq 1 ]; then run_one mpc;  run_one mppi
-    else                          run_one mppi; run_one mpc; fi
+    if [ $((i % 2)) -eq 1 ]; then
+        run_one mpc
+        run_one mppi
+    else
+        run_one mppi
+        run_one mpc
+    fi
 done
 echo "=== 完了。MISMATCH の走行は解析から除外すること ==="
 cat "$MANIFEST"

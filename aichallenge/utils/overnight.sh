@@ -12,29 +12,35 @@
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 STAMP=$(date +%Y%m%d-%H%M%S)
-MAN="output/overnight_${STAMP}.manifest"; : >"$MAN"
+MAN="output/overnight_${STAMP}.manifest"
+: >"$MAN"
 echo "manifest: $MAN"
 
-solo() { # $1=ラベル $2..=env
-    local label=$1; shift
-    make down >/dev/null 2>&1; sleep 3
-    local LD="/output/$(date +%Y%m%d-%H%M%S)"
+solo() { # $1=ラベル $2..=env（"KEY=VAL" の並び）
+    local label=$1
+    shift
+    local envs=("$@")
+    make down >/dev/null 2>&1
+    sleep 3
+    local LD
+    LD="/output/$(date +%Y%m%d-%H%M%S)"
     LOG_DIR="$LD" SIM_MODE="qualify 1" ROS_DOMAIN_ID=0 docker compose up -d simulator >/dev/null 2>&1
     sleep 5
-    # shellcheck disable=SC2086
-    env $@ LOG_DIR="$LD" ROS_DOMAIN_ID=1 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
+    env "${envs[@]}" LOG_DIR="$LD" ROS_DOMAIN_ID=1 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
         CONTROL_STACK=mppi docker compose -p 1 up -d autoware >/dev/null 2>&1
-    sleep 5; make awsim-request-start >/dev/null 2>&1
+    sleep 5
+    make awsim-request-start >/dev/null 2>&1
     local RUN start
-    RUN=$(find output -maxdepth 1 -mindepth 1 -type d -name '[0-9]*-[0-9]*' -printf '%T@ %f\n' \
-          | sort -rn | head -1 | cut -d' ' -f2)
+    RUN=$(find output -maxdepth 1 -mindepth 1 -type d -name '[0-9]*-[0-9]*' -printf '%T@ %f\n' |
+        sort -rn | head -1 | cut -d' ' -f2)
     start=$(date +%s)
     while true; do
         [ -s "output/$RUN/result-summary.json" ] && break
-        [ $(($(date +%s)-start)) -gt 700 ] && break
+        [ $(($(date +%s) - start)) -gt 700 ] && break
         sleep 10
     done
-    sleep 15; make down >/dev/null 2>&1
+    sleep 15
+    make down >/dev/null 2>&1
     # 操作チェック: 実効値がログに出ているか（config echo は実効値でない）
     local eff
     eff=$(grep -hoE "ay_max[= ]+[0-9.]+" "output/$RUN/d1/autoware.log" 2>/dev/null | tail -1)
@@ -45,7 +51,7 @@ try:
     d=json.load(open('output/$RUN/result-summary.json')); v=d['vehicles'][0]
     print('%d周/%.1f秒/最速%.1f'%(v['lap_count'],v['total_lap_time'],v['min_lap_time']))
 except Exception: print('NA')" 2>/dev/null)
-    printf '%s\t%s\t%s\t%s\t%s\n' "$RUN" "$label" "$*" "$res" "$eff" | tee -a "$MAN"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$RUN" "$label" "${envs[*]}" "$res" "$eff" | tee -a "$MAN"
 }
 
 echo "=== 段1: ay_max スイープ（各2本） ==="
@@ -56,4 +62,5 @@ done
 echo "=== 段2: ablation（アクチュエータ無しモデル・各2本） ==="
 solo "ablation" "MPPI_AY_MAX=11.5" "MPPI_STEER_GAIN=1.0" "MPPI_STEER_TAU=0.0"
 solo "ablation" "MPPI_AY_MAX=11.5" "MPPI_STEER_GAIN=1.0" "MPPI_STEER_TAU=0.0"
-echo "=== 完了 ==="; cat "$MAN"
+echo "=== 完了 ==="
+cat "$MAN"

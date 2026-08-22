@@ -24,7 +24,6 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 RACES=${RACES:-8}
-TS_FMT=%Y%m%d-%H%M%S
 DEADLINE=${DEADLINE:-900}
 SETTLE=${SETTLE:-20}
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -37,14 +36,16 @@ race_one() { # $1 = slot1 の制御器, $2 = slot2 の制御器
     make down >/dev/null 2>&1
     sleep 3
 
-    local LD="/output/$(date +%Y%m%d-%H%M%S)"
+    local LD
+    LD="/output/$(date +%Y%m%d-%H%M%S)"
     LOG_DIR="$LD" SIM_MODE="qualify 2" ROS_DOMAIN_ID=0 \
         docker compose up -d simulator >/dev/null 2>&1
     sleep 5
     # スロットごとに **別の CONTROL_STACK** を渡す。compose は host env を読むので
     # 起動を分ければスロット別に指定できる。
     for p in 1 2; do
-        local st=$s1; [ "$p" = "2" ] && st=$s2
+        local st=$s1
+        [ "$p" = "2" ] && st=$s2
         LOG_DIR="$LD" ROS_DOMAIN_ID=$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
             CONTROL_STACK="$st" env -u GHOST_RACELINE \
             docker compose -p $p up -d autoware >/dev/null 2>&1
@@ -75,12 +76,17 @@ race_one() { # $1 = slot1 の制御器, $2 = slot2 の制御器
     # ---- 走行ごとの操作チェック + 結果 ----
     local line="$RUN"
     for p in 1 2; do
-        local want=$s1; [ "$p" = "2" ] && want=$s2
+        local want=$s1
+        [ "$p" = "2" ] && want=$s2
         local lg="output/$RUN/d$p/autoware.log" a b actual laps
-        a=$(grep -c 'mppi_controller' "$lg" 2>/dev/null); a=${a:-0}
-        b=$(grep -cE '\[mpc_controller' "$lg" 2>/dev/null); b=${b:-0}
-        if [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then actual=mppi
-        elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then actual=mpc
+        a=$(grep -c 'mppi_controller' "$lg" 2>/dev/null)
+        a=${a:-0}
+        b=$(grep -cE '\[mpc_controller' "$lg" 2>/dev/null)
+        b=${b:-0}
+        if [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then
+            actual=mppi
+        elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then
+            actual=mpc
         else actual="AMBIG($a/$b)"; fi
         # 周回・総秒・罰・順位は**公式JSON**から（vehicle_number N が slot N）
         laps=$(python3 -c "
@@ -92,7 +98,8 @@ try:
     print('%d周/%.1f秒/罰%d/%d位'%(v['lap_count'],v['total_lap_time'],
                                    q.get('penalty_count',-1),v['final_position']))
 except Exception: print('NA')" 2>/dev/null)
-        local ok=OK; [ "$actual" != "$want" ] && ok='**MISMATCH**'
+        local ok=OK
+        [ "$actual" != "$want" ] && ok='**MISMATCH**'
         line="$line\td$p:$want/$actual/$ok $laps"
     done
     printf '%b\n' "$line" | tee -a "$MANIFEST"
