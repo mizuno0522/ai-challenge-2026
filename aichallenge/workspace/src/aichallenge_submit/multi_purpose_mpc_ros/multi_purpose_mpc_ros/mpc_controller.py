@@ -618,6 +618,17 @@ class MPCController(EscapeExecutorMixin, Node):
         self._mpc.update_low_speed_widen(
             **{arg: float(self.get_parameter(name).value)
                for name, arg in WIDEN_PARAMS.items()})
+        # 【操作チェック・2026-08-22】**実効値**を1行だけ出す。既定OFFの機能は
+        # 「有効にしたつもりで無効のまま」が起こる。実際 docker-compose.yml の
+        # environment に MPC_WIDEN_* を列挙し忘れ、両アームとも 0.0 のまま
+        # **12走行(約1.5時間)の A/B を丸ごと無駄にした**。config.yaml の中身が
+        # ログに出るのは**設定ファイルの echo であって実効値ではない**ので、
+        # それを操作チェックに使ってはいけない。
+        self.get_logger().warn(
+            "🎛️ 低速の寄せ(実効値): widen=%.3f room=%.3f v=[%.2f,%.2f] kappa=%.3f guard=%.2f" % (
+                self._mpc.low_speed_widen, self._mpc.widen_room_m,
+                self._mpc.widen_v_lo, self._mpc.widen_v_hi,
+                self._mpc.widen_kappa_th, self._mpc.widen_rival_guard_m))
         self._mpc.update_search_band(
             **{arg: float(self.get_parameter(name).value)
                for name, arg in SEARCH_BAND_PARAMS.items()})

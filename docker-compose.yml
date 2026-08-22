@@ -62,6 +62,16 @@ x-autoware-base: &autoware-base
     - MPC_USE_OBSTACLE_AVOIDANCE=${MPC_USE_OBSTACLE_AVOIDANCE:-false}
     # 横方向の箱制約を、いまの e_y を中心に ±band[m] へ絞る。0.0 で無効
     - MPC_SEARCH_BAND=${MPC_SEARCH_BAND:-1.0}
+    # 【低速で近い壁から離す・2026-08-22】⚠️ compose は env を明示列挙して渡すので、
+    #    ここに書かないとホストで export してもコンテナへ届かない。実際この6本を
+    #    書き忘れて **12走行(約1.5時間)の A/B を丸ごと無駄にした**（両アームとも
+    #    low_speed_widen=0.0 で走っていた）。MPPI_EMERGENCY と同じ事故で2回目。
+    - MPC_LOW_SPEED_WIDEN=${MPC_LOW_SPEED_WIDEN:-0.0}
+    - MPC_WIDEN_ROOM=${MPC_WIDEN_ROOM:-0.8}
+    - MPC_WIDEN_V_LO=${MPC_WIDEN_V_LO:-0.0}
+    - MPC_WIDEN_V_HI=${MPC_WIDEN_V_HI:-5.0}
+    - MPC_WIDEN_KAPPA=${MPC_WIDEN_KAPPA:-0.0}
+    - MPC_WIDEN_RIVAL_GUARD=${MPC_WIDEN_RIVAL_GUARD:-2.0}
     # 他車の縁にだけ掛ける safety_margin の倍率。1.0 で壁と同じ
     - MPC_RIVAL_MARGIN_SCALE=${MPC_RIVAL_MARGIN_SCALE:-1.0}
     # Pure Pursuit の注視距離（速度依存の傾きと下限）
