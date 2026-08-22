@@ -118,15 +118,22 @@ def analyse(run):
     print(f"  |ワイヤ指令| との相関         r={np.corrcoef(aw, short)[0,1]:+.3f}"
           f"   ← 高いなら定常ゲイン不足")
     print(f"  遅れモデル残差との相関        r={np.corrcoef(aw, np.abs(steady))[0,1]:+.3f}")
-    # 舵の大きさで層化（定常ゲイン不足なら不足量が |δ| に比例して増える）
-    print(f"  {'|wire|帯':>12} {'n':>6} {'δ不足中央':>12} {'不足/|wire|':>12}")
-    for lo, hi in [(0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.40), (0.40, 9.0)]:
-        b = (aw >= lo) & (aw < hi)
-        if b.sum() < 30:
-            continue
-        print(f"  {lo:5.2f}-{hi:<6.2f} {b.sum():6d} {np.median(short[b]):+12.4f}"
-              f" {np.median(short[b])/max(1e-6,np.median(aw[b])):+12.3f}")
-    return short, aw
+    # 舵の大きさで層化（定常ゲイン不足なら不足量が |δ| に比例＝比が一定）。
+    # ⚠️ ピアの指摘（2026-08-22）: **|wire| が大きい場面はカーブ中で速度も低い**ので、
+    #    帯と速度が交絡する。**速度で層化してから** |wire| の帯を切る。
+    #    （ピアは同日、時間でそろえた交絡で符号を誤り、距離でそろえて反転させている）
+    vv = v[m]
+    print(f"  {'v帯':>10} {'|wire|帯':>13} {'n':>6} {'δ不足中央':>11} {'不足/|wire|':>12}")
+    for vlo, vhi in [(2.0, 4.0), (4.0, 6.0), (6.0, 20.0)]:
+        vb = (vv >= vlo) & (vv < vhi)
+        for lo, hi in [(0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.40), (0.40, 9.0)]:
+            b = vb & (aw >= lo) & (aw < hi)
+            if b.sum() < 30:
+                continue
+            print(f"  {vlo:4.1f}-{vhi:<5.1f} {lo:5.2f}-{hi:<7.2f} {b.sum():6d}"
+                  f" {np.median(short[b]):+11.4f}"
+                  f" {np.median(short[b])/max(1e-6,np.median(aw[b])):+12.3f}")
+    return short, aw, vv
 
 
 def main():
@@ -138,9 +145,10 @@ def main():
             analyse(r)
         except Exception as e:
             print(f"{r}: {type(e).__name__}: {e}")
-    print("\n⚠️ 判定: 「不足/|wire|」が帯によらずほぼ一定なら **定常ゲイン不足**"
-          "（処方=gain_var 1.639->1.94）。")
-    print("   帯とともに増える／|wire| と無相関なら遅れ側。処方はモデルに τ を入れること。")
+    print("\n⚠️ 判定は **同じ v帯の中で** |wire| 帯を見比べること（帯と速度は交絡する）。")
+    print("   同じv帯で「不足/|wire|」が帯によらず一定 → **定常ゲイン不足**"
+          "（処方 gain_var 1.639->1.94）")
+    print("   同じv帯で帯とともに増える／無相関         → **遅れ側**（処方 モデルに τ）")
 
 
 if __name__ == "__main__":
