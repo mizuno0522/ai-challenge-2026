@@ -209,6 +209,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._engaged = False
         self._release_since = None
         self._solve_ms = []
+        # 【達成制御周期・2026-08-22】solve 時間ではなく**tick の実間隔**。
+        # 妥当性ゲートを MPC 側と同じ形式で掛けるために出す。
+        self._tick_dt = []
         # 稼働率（MPPI が実際に運転している時間の割合）。絞り込みの効きを直接見る。
         self._engaged_ticks = 0
         self._total_ticks = 0
@@ -679,6 +682,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._engage_pub.publish(Bool(data=self._engaged))
         self._engaged_ticks += 1 if self._engaged else 0
         self._total_ticks += 1
+        _now = time.perf_counter()
+        if getattr(self, '_rate_prev_t', None) is not None:
+            self._tick_dt.append(_now - self._rate_prev_t)
+        self._rate_prev_t = _now
 
         # 遅れの初期値は「いま実現しているタイヤ角」。ヨーレートから逆算する
         # （舵角の実測トピックが無いため）。低速では v が分母で暴れるので使わない。
@@ -704,6 +711,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 f"{np.median(a[:, 0]):+.2f}m p10 {np.percentile(a[:, 0], 10):+.2f}m "
                 f"| 余裕0.5m未満を含むtick {100 * np.mean(a[:, 1] > 0):.0f}% "
                 f"| 許容を割り込む計画 {100 * np.mean(a[:, 2] > 0):.0f}%")
+        if len(self._tick_dt) >= 200:
+            _d = np.array(self._tick_dt); self._tick_dt = []
+            # ⚠️ MPC と**同一の文言**にすること。ゲートの解析器が
+            #    `grep -oE 'Ave: [0-9.]+ Hz'` で両側を拾えるようにするため。
+            self.get_logger().info(
+                f'[mppi] Ave: {1.0/max(np.mean(_d),1e-6):.2f} Hz '
+                f'(中央 {1.0/max(np.median(_d),1e-6):.2f} / 最悪 {1.0/max(np.max(_d),1e-6):.2f} Hz)')
         if len(self._solve_ms) >= 200:
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(
