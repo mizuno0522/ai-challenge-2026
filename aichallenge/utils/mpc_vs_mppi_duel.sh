@@ -22,6 +22,8 @@
 # ログで照合する。config の echo は実効値ではない（今日 gain_var で実証）。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
+# ⚠️ 走行前チェック。居残りコンテナ・高負荷・既定値の不整合で止める（3回事故った）
+bash aichallenge/utils/run_preflight.sh || exit 1
 
 RACES=${RACES:-8}
 DEADLINE=${DEADLINE:-900}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# 走行を始める前の前提チェック。**満たされなければ即座に止める**。
+#
+# 【なぜ・2026-08-23】同型の事故が3回起きた:
+#   ① 居残りコンテナ（colcon ビルドの `docker compose run` の残骸）が23分居座り、
+#      **AWSIM が起動しなかった**。d1 は `wait until clock received...` で停止し、
+#      awsim.log は31行のまま。**23分ぶんの走行を丸ごと失った**。
+#   ② 走行中にスクリプトを編集して破損（2回）。bash は逐次読むため。
+# どれも「走り始めてから気付く」形だった。**始める前に落とす**のが正しい。
+#
+# 使い方: 各ランナーの先頭で `bash aichallenge/utils/run_preflight.sh || exit 1`
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+fail=0
+
+# 1) 居残りコンテナ。**停止済みも含めて**見る（ネットワーク/ドメインを掴んだままのことがある）
+n=$(docker ps -aq | wc -l)
+if [ "$n" -gt 0 ]; then
+    echo "❌ コンテナが $n 個残っている。AWSIM が起動しない原因になる（実測: 23分の走行を失った）" >&2
+    docker ps -a --format '   {{.Names}}\t{{.Status}}' >&2
+    echo "   → docker ps -aq | xargs -r docker rm -f && make down" >&2
+    fail=1
+fi
+
+# 2) 負荷。走行中に重い解析が動いていると制御周期が落ちる
+la=$(cut -d' ' -f1 /proc/loadavg)
+# ⚠️ 直前の走行の後始末で一時的に高いことがあるので**警告に留める**。
+# 本当に危険なのは①の居残りコンテナのほうで、そちらはエラーにしてある。
+if awk "BEGIN{exit !($la > 6.0)}"; then
+    echo "⚠️ load average が $la と高い。重い解析が動いていないか確認すること" >&2
+fi
+
+# 3) 作業ツリーが汚れていないか（走行中の編集で壊した前科が2回）
+if ! git diff --quiet 2>/dev/null; then
+    echo "⚠️ 未コミットの変更がある。**走行中は編集しないこと**（bash は実行中のファイルを逐次読む）" >&2
+    git diff --name-only | sed 's/^/   /' >&2
+fi
+
+# 4) 提出物の既定値の整合（クラウドで車が動かなかった事故の再発防止）
+if ! python3 aichallenge/utils/submit_preflight.py >/dev/null 2>&1; then
+    echo "❌ submit_preflight が失敗。launch とノードの env 既定が食い違っている" >&2
+    fail=1
+fi
+
+[ "$fail" -eq 0 ] && echo "✅ 走行前チェック 通過（コンテナ0・load $la）"
+exit "$fail"

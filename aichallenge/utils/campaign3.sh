@@ -19,6 +19,8 @@
 # ⚠️ スロットは6通りを巡回（2台構成で P2 が 8/8 勝つほど位置の効果が強かったため）。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
+# ⚠️ 走行前チェック。居残りコンテナ・高負荷・既定値の不整合で止める（3回事故った）
+bash aichallenge/utils/run_preflight.sh || exit 1
 
 RACES=${RACES:-12}
 GHOST_LINE=${GHOST_LINE:-ghost_race130_d3.csv}
