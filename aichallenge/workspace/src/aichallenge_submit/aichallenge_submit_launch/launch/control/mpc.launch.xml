@@ -177,6 +177,19 @@
           name="mppi_controller" output="screen">
       <param name="use_sim_time" value="$(var use_sim_time)"/>
       <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
+      <!-- 【コーナー目標速度の上限・2026-08-22】v = sqrt(ay_max/kappa)。
+           既定 11.5 は MPPI 側の値で、**MPC は 18.0**（config.yaml:317）。
+           参照線自体が ay 最大18.0・p90 16.0 を前提に生成されている。
+           実測（単独走行4本ずつ・分散ほぼゼロ）:
+               MPC  256-257秒 平均8.241m/s  指令中央 9.60 実現率 0.875
+               MPPI 269-275秒 平均7.838m/s  指令中央 **8.14** 実現率 **0.983**
+           ＝ MPPI は追従に失敗していない。**低い速度を指令している**。
+           kappa の p90=0.174 で sqrt(11.5/0.174) = **8.13** ＝ 指令中央と一致。
+           ⚠️ 11.5 は物理限界ではない。実走の横G は MPPI 自身が
+              **p99 15.61 / 最大 20.32**（MPC は p99 15.03 / 最大 17.47）を出している。
+           ⚠️ 上げると行き過ぎも増えうる。**隅p10 と <0.15m 滞在率を必ず併せて見る**
+              （3台6戦の MPPI 実測 p10 0.81-1.21 / <0.15m 0.6-2.4% が基準）。 -->
+      <param name="ay_max" value="$(env MPPI_AY_MAX 11.5)" type="float"/>
     </node>
   </group>
 
