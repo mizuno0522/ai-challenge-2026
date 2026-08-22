@@ -132,6 +132,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             rollout_dt=self.declare_parameter("rollout_dt", 0.08).value,
             temperature=self.declare_parameter("temperature", 55.0).value,
             ay_max=self.declare_parameter("ay_max", 11.5).value,
+            # 壁バリアが立ち上がる境界までの距離。既定 0.85 ＝ 現行のまま。
+            # 幾何的には 半幅0.650 + ヨー張り出しp90 0.349 = 0.999 が要る（実測の接触点 0.98m）。
+            track_bound_clearance=self.declare_parameter(
+                "track_bound_clearance", 0.85).value,
             a_max=self.declare_parameter("a_max", 1.5).value,
             # コスト重みは走行中に振れるようにする。MPPI の調整はここが主戦場で、
             # 再ビルドを挟むと1本8分かかるため ros2 param で回せることが効く。
