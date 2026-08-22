@@ -117,19 +117,26 @@ def main():
         st = np.array([X[i], Y[i], P[i], V[i]])
         d0 = math.atan(0.0)
         steer, acc, pred = mppi.solve(st, rivals, steer0=d0)
-        # MPPI が出す軌道の 1秒先の隅余裕
-        k = min(len(pred) - 1, int(round(1.0 / cfg.rollout_dt)) - 1)
-        px, py = pred[k]
-        dx, dy = px - X[i], py - Y[i]
-        psi_p = P[i] + math.atan2(dy, dx) - P[i]
-        rows.append((clr[i], V[i], corner_clearance(px, py, math.atan2(dy, dx) if (dx or dy) else P[i]),
-                     steer))
+        # MPPI が指令する軌道の隅余裕。⚠️ 姿勢は「現在地からの弦」ではなく
+        # **軌道上の連続2点**から取る（弦だと旋回中に姿勢を最大で半角ぶん誤る）。
+        prof = []
+        for k in range(1, len(pred)):
+            px, py = pred[k]
+            qx, qy = pred[k - 1]
+            psi_k = math.atan2(py - qy, px - qx) if (px - qx or py - qy) else P[i]
+            prof.append(corner_clearance(px, py, psi_k))
+        if not prof:
+            continue
+        k1 = min(len(prof) - 1, int(round(1.0 / cfg.rollout_dt)) - 1)
+        rows.append((clr[i], V[i], prof[k1], min(prof), steer))
     r = np.array(rows)
     print(f"  抽出 {len(r)}件（v 中央 {np.median(r[:,1]):.2f}m/s）")
     print(f"  実測の隅余裕（その瞬間）      中央 {np.median(r[:,0]):.2f}m")
     print(f"  MPPI が指令した1秒先の隅余裕  中央 {np.median(r[:,2]):.2f}m  "
           f"改善 {100*np.mean(r[:,2] > r[:,0]):.0f}%")
-    print(f"  MPPI の舵指令 |δ| 中央 {np.median(np.abs(r[:,3])):.3f} rad")
+    print(f"  MPPI 軌道の**最小**隅余裕     中央 {np.median(r[:,3]):.2f}m  "
+          f"改善 {100*np.mean(r[:,3] > r[:,0]):.0f}%   ← こちらが本命")
+    print(f"  MPPI の舵指令 |δ| 中央 {np.median(np.abs(r[:,4])):.3f} rad")
     print("  ⚠️ 反実仮想。MPPI ならそもそもこの状態に至らないので、"
           "「別の解を出すか」までしか言えない")
 
