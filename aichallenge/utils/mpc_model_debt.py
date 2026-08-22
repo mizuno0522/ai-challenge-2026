@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""MPC が「自分の予測」と「実車」でどれだけ違う道を通るか、走行ゼロで測る。
+
+なぜこの形か（2026-08-22）
+--------------------------
+交通ありの結果指標は決着しない（σ_diff=0.444・69ペア・順序効果+0.334m）。
+そこで機構へ戻る。コードを読んで確定した非対称は3つ:
+
+  ① MPC のモデルは舵アクチュエータを持たない
+     spatial_bicycle_models.py:244  psi_dot = v/L * tan(delta)   ← delta は即時に実現する前提
+     実プラントは **実現タイヤ角 = 0.515 x ワイヤ指令, τ=0.25s**（A1・R²=0.99）
+     ワイヤ = 内部δ x 1.639 なので、MPC の内部δに対する実現比は **0.844**。
+     ＝ MPC は自分が出した舵の **18% 多め**が、しかも **遅れなしで**効くと思っている。
+
+  ② R = [v, delta] = [1e5, **0.0**]（config.yaml:152）＝ 舵にコストが無い。
+     さらに MPC.py に舵の変化率制約が無い。上限は delta_max_deg=32 だけ。
+
+  ③ MPPI のロールアウトは①を較正済み（steer_realize_gain=0.515*1.639, steer_tau=0.25）
+
+これが効く理由: MPC はコリドーを **予測軌道への硬い制約**として掛ける。
+予測が外れていれば、制約は**実車が通らない軌道**の上で満たされている。
+A1 の実測では、ゲインを直しても τ を無視すると 1秒先で 中央0.38m / p90 1.17m ずれる。
+コリドーの余裕は片側 0.906m しかない。
+
+⚠️ これは「MPPI が優れている」の証明ではない。**アクチュエータを model に入れる**という
+   改善であって、MPC にも同じことができる。言えるのは「最適化器の選択より
+   アクチュエータのモデル化のほうが効いている可能性が高い」まで。
+
+★ 本体の検定（doc L3640 の未実施項目）
+   「指令より内側」の量が **オフセットのランプ速度** と相関するか、
+   **|舵指令|（=曲率）** と相関するか。後者なら**定常ゲイン不足**が主因で、
+   τ（遅れ）ではない。両者は処方が違う:
+       定常ゲイン不足 → gain_var を 1.639→1.94 へ（閉ループゲイン+18%・要検証）
+       遅れ           → モデルに τ を入れる（予測の話で、ゲインでは直らない）
+
+使い方: python3 mpc_model_debt.py <run_dir> [run_dir ...]
+"""
+import argparse
+import math
+import struct
+import sys
+
+import numpy as np
+from mcap.reader import make_reader
+from mcap_ros2.decoder import DecoderFactory
+
+L = 1.087
+GAIN_VAR = 1.639      # config: 内部δ -> ワイヤ
+PLANT_GAIN = 0.515    # A1 実測: 実現タイヤ角 / ワイヤ
+TAU = 0.25            # A1 実測
+
+
+def read_run(run):
+    """(t, x, y, psi, v, wz) と (t, wire_steer) を返す。
+
+    ⚠️ /control/command/control_cmd は schema encoding が ros2idl で mcap_ros2 が
+    デコードできない（A1 で判明）。固定長なので CDR を直接読む（offset 20）。
+    """
+    bag = f"{run}/d1/rosbag2_autoware/rosbag2_autoware_0.mcap"
+    S, C = [], []
+    with open(bag, "rb") as f:
+        rd = make_reader(f, decoder_factories=[DecoderFactory()])
+        dec = None
+        for sch, ch, m in rd.iter_messages(
+                topics=["/localization/kinematic_state", "/control/command/control_cmd"]):
+            t = m.log_time * 1e-9
+            if ch.topic.endswith("control_cmd"):
+                if len(m.data) >= 24:
+                    C.append((t, struct.unpack_from("<f", m.data, 20)[0]))
+                continue
+            if dec is None:
+                dec = DecoderFactory().decoder_for("cdr", sch)
+            d = dec(m.data)
+            p, q = d.pose.pose.position, d.pose.pose.orientation
+            S.append((t, p.x, p.y,
+                      math.atan2(2 * (q.w * q.z + q.x * q.y),
+                                 1 - 2 * (q.y * q.y + q.z * q.z)),
+                      d.twist.twist.linear.x, d.twist.twist.angular.z))
+    return np.array(S), np.array(C)
+
+
+def analyse(run):
+    S, C = read_run(run.rstrip("/"))
+    if not len(S) or not len(C):
+        print(f"{run}: データ不足 (state={len(S)} cmd={len(C)})")
+        return None
+    t, v, wz = S[:, 0], S[:, 4], S[:, 5]
+    # 実現タイヤ角。v が小さいと atan(wz*L/v) が暴れるので v>2.0 に限る
+    ok = v > 2.0
+    realized = np.full(len(t), np.nan)
+    realized[ok] = np.arctan(wz[ok] * L / v[ok])
+    wire = np.interp(t, C[:, 0], C[:, 1])
+
+    # 遅れを入れた「ワイヤから期待される実現角」（一次遅れ・実測 dt）
+    exp_lag = np.zeros(len(t))
+    d = 0.0
+    for i in range(1, len(t)):
+        dt = min(0.2, max(1e-3, t[i] - t[i - 1]))
+        d += (PLANT_GAIN * wire[i] - d) * min(1.0, dt / TAU)
+        exp_lag[i] = d
+
+    m = ok & np.isfinite(realized)
+    print(f"\n=== {run.split('/')[-1]}  ({m.sum()} tick, v>2.0) ===")
+    print(f"  実現 / ワイヤ の傾き          {np.polyfit(wire[m], realized[m], 1)[0]:.3f}"
+          f"   (A1 実測 0.515)")
+    print(f"  遅れモデルの残差 中央/p90     "
+          f"{np.median(np.abs(realized[m]-exp_lag[m])):.4f} / "
+          f"{np.percentile(np.abs(realized[m]-exp_lag[m]),90):.4f} rad")
+
+    # ★ 本体: 「指令より内側」の不足量 = MPC 内部δ - 実現角
+    #    内部δ = wire / GAIN_VAR
+    inner = wire / GAIN_VAR
+    short = inner[m] - realized[m]          # 正 = 実現が足りない
+    # 遅れ由来を除いた「定常ぶん」: 遅れモデルが説明する量を引く
+    steady = exp_lag[m] - realized[m]       # 遅れモデルでも説明できない残り
+    aw = np.abs(wire[m])
+    print(f"  δ不足 (内部δ-実現) 中央      {np.median(short):+.4f} rad")
+    print(f"  |ワイヤ指令| との相関         r={np.corrcoef(aw, short)[0,1]:+.3f}"
+          f"   ← 高いなら定常ゲイン不足")
+    print(f"  遅れモデル残差との相関        r={np.corrcoef(aw, np.abs(steady))[0,1]:+.3f}")
+    # 舵の大きさで層化（定常ゲイン不足なら不足量が |δ| に比例して増える）
+    print(f"  {'|wire|帯':>12} {'n':>6} {'δ不足中央':>12} {'不足/|wire|':>12}")
+    for lo, hi in [(0.0, 0.05), (0.05, 0.10), (0.10, 0.20), (0.20, 0.40), (0.40, 9.0)]:
+        b = (aw >= lo) & (aw < hi)
+        if b.sum() < 30:
+            continue
+        print(f"  {lo:5.2f}-{hi:<6.2f} {b.sum():6d} {np.median(short[b]):+12.4f}"
+              f" {np.median(short[b])/max(1e-6,np.median(aw[b])):+12.3f}")
+    return short, aw
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("runs", nargs="+")
+    a = ap.parse_args()
+    for r in a.runs:
+        try:
+            analyse(r)
+        except Exception as e:
+            print(f"{r}: {type(e).__name__}: {e}")
+    print("\n⚠️ 判定: 「不足/|wire|」が帯によらずほぼ一定なら **定常ゲイン不足**"
+          "（処方=gain_var 1.639->1.94）。")
+    print("   帯とともに増える／|wire| と無相関なら遅れ側。処方はモデルに τ を入れること。")
+
+
+if __name__ == "__main__":
+    main()
