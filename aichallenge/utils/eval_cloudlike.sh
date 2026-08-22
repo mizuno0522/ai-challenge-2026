@@ -27,9 +27,18 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
 fi
 mkdir -p "$OUT"
 # ⚠️ --env を1つも渡さない。ここが肝。compose の environment 相当は**与えない**。
+# ⚠️ **グラフィック関連は compose の eval サービスと同じものを渡すこと。**
+# これを省くと AWSIM が起動できず awsim_state_manager / autostart_orchestrator が
+# exit -6 で死ぬ（2026-08-22 実測）。それは**提出物の欠陥ではなくこのスクリプトの不備**で、
+# 「動かない」の原因を取り違える。⚠️ ただし **--env は依然として1つも渡さない**
+# （env 注入の有無がこのスクリプトの目的そのもの）。DISPLAY だけは描画に要るので渡す。
 docker run --rm --privileged --network host \
     -u "$(id -u):$(id -g)" \
+    -e DISPLAY="${DISPLAY:-:0}" \
     -v "$OUT":/output \
     -v "$PWD/vehicle/cyclonedds.xml":/opt/autoware/cyclonedds.xml \
+    -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
+    -v /dev/dri:/dev/dri \
+    -v "${XAUTHORITY:-/dev/null}":"${XAUTHORITY:-/dev/null}":rw \
     -v /etc/passwd:/etc/passwd:ro -v /etc/group:/etc/group:ro \
     "$IMAGE" bash -lc "exec /aichallenge/run_evaluation.bash"

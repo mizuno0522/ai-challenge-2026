@@ -54,6 +54,16 @@ except Exception: print('NA')" 2>/dev/null)
     printf '%s\t%s\t%s\t%s\t%s\n' "$RUN" "$label" "${envs[*]}" "$res" "$eff" | tee -a "$MAN"
 }
 
+echo "=== 段0: 舵レート制限（利用者の「ふらつき」観察の処置）==="
+# 実測: MPPI の舵変化率 p90 **2.33rad/s** が AWSIM の物理上限 **1.40rad/s** を超えている。
+# ゲイン(0.844)と遅れ(τ0.25)はロールアウトに入れたのに**レートだけ入れていなかった**。
+# ⚠️ 判定は「滑らかになったか」ではなく **隅p10・追従誤差・総秒が悪化していないか**。
+#    滑らかにするだけなら sigma_steer を下げれば済むが、それは探索を殺す。
+for rl in 0.0 1.0 1.4; do
+    solo "rate${rl}" "MPPI_STEER_RATE_MAX=$rl"
+    solo "rate${rl}" "MPPI_STEER_RATE_MAX=$rl"
+done
+
 echo "=== 段1: ay_max スイープ（各2本） ==="
 for ay in 11.5 15.0 16.0; do
     solo "ay${ay}" "MPPI_AY_MAX=$ay"

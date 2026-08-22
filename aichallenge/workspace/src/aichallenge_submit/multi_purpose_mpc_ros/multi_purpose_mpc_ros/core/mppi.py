@@ -96,6 +96,17 @@ class MPPIConfig:
     # 既定は 1.0 / 0.0 ＝ 従来と1bitも変わらない。
     steer_realize_gain: float = 1.0   # 実現タイヤ角 / 内部δ
     steer_tau: float = 0.0            # [s] 一次遅れの時定数。0 で無効
+    # 【実現タイヤ角の変化率上限・2026-08-22】0 で無効＝従来と1bit同じ。
+    # ⚠️ ゲイン(0.844)と遅れ(τ=0.25)はロールアウトに入れたのに、**レートだけ入れて
+    #    いなかった**。実測（3台6戦・v>3 の 35,127tick）:
+    #        舵指令の変化率  MPC  中央0.38 p90 0.84 p99 1.45 rad/s
+    #                        MPPI 中央0.88 p90 **2.33** p99 **4.02** rad/s
+    #    AWSIM の maxSteerRate は **1.40 rad/s**（vehicle.yaml 実測）。
+    #    ＝ MPPI は **10%以上の tick で物理的に追えない舵**を計画している。
+    # なぜローパスでなくこれか: 出力段のローパスは τ と**直列に位相遅れを足す**ので
+    # 追従（実現率0.983・横p90 0.52m）を悪化させうる。レート制限は**計画を実行可能な
+    # 範囲に閉じ込める**だけなので、最適化器が自然に滑らかな解を選ぶ。
+    steer_rate_max: float = 0.0       # [rad/s] 0 で無効
 
     # --- 車両 ---
     length: float = 1.087
@@ -341,6 +352,7 @@ class MPPI:
         # 予測軌道が現在のヨーレート方向へ強く曲がり、コスト地形ごと偏る。
         d0 = 0.0 if steer0 is None else float(np.clip(steer0, -cfg.delta_max, cfg.delta_max))
         d_real = np.full(K, d0)
+        d_prev = np.full(K, d0)   # レート制限用（1ステップ前の実現タイヤ角）
 
         X = np.empty((K, N)); Y = np.empty((K, N))
         PSI = np.empty((K, N)); V = np.empty((K, N))
@@ -349,6 +361,15 @@ class MPPI:
             if cfg.steer_tau > 0.0:
                 d_real += (delta - d_real) * min(1.0, dt / cfg.steer_tau)
                 delta = d_real
+            if cfg.steer_rate_max > 0.0:
+                # 実現タイヤ角は1ステップで rate_max*dt までしか動けない。
+                # ⚠️ 遅れ(τ)の**後**に掛けること。τ は「追いつく速さ」、これは
+                #    「1ステップで動ける上限」で別の制約。順序を逆にすると
+                #    τ が上限を素通りさせる。
+                lim = cfg.steer_rate_max * dt
+                delta = np.clip(delta, d_prev - lim, d_prev + lim)
+                d_real = delta
+            d_prev = delta
             a = np.clip(cfg.throttle_kp * (u[:, n, 1] - v), cfg.a_min, a_hi)
             v = np.maximum(0.0, v + a * dt)
             psi = psi + v * np.tan(delta) / cfg.length * dt

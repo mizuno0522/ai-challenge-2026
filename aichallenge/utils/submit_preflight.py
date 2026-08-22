@@ -88,10 +88,29 @@ def main():
                 return 1
 
     launch, node = scan_tree(root)
+    # ⚠️ **`environment:` ブロックだけを見る**（ピアの指摘・2026-08-22）。
+    # `command:` / `volumes:` / `entrypoint:` の `${VAR:-}` は**ホスト側のシェル置換**で、
+    # コンテナの環境変数とは別機構。混ぜると偽陽性が出る（実際 VEHICLE_ID が出ていた。
+    # あれは zenoh の command 内で、autoware コンテナの environment には無い）。
+    # ⚠️ 偽陽性が混ざると「毎回出るもの」として読み飛ばされ、**本物を見逃す**。
     compose = {}
     if os.path.exists("docker-compose.yml"):
-        for n, d in RE_COMPOSE.findall(open("docker-compose.yml").read()):
-            compose.setdefault(n, set()).add(d)
+        src = open("docker-compose.yml").read().splitlines()
+        in_env = False
+        base_indent = 0
+        for line in src:
+            st = line.strip()
+            if re.match(r"^environment:\s*$", st):
+                in_env = True
+                base_indent = len(line) - len(line.lstrip())
+                continue
+            if in_env:
+                ind = len(line) - len(line.lstrip())
+                if st and not st.startswith("#") and ind <= base_indent:
+                    in_env = False
+                else:
+                    for n, d in RE_COMPOSE.findall(line):
+                        compose.setdefault(n, set()).add(d)
 
     bad, warn = [], []
     for name in sorted(set(launch) & set(node)):

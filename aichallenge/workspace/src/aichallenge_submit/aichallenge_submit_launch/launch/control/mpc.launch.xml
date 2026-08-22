@@ -198,6 +198,14 @@
               ablation 用。**MPPI を悪くする実験**であって、既定で使う値ではない。 -->
       <param name="steer_realize_gain" value="$(env MPPI_STEER_GAIN 0.844085)" type="float"/>
       <param name="steer_tau" value="$(env MPPI_STEER_TAU 0.25)" type="float"/>
+      <!-- 実現タイヤ角の変化率上限[rad/s]。**既定 0.0 ＝ 無効（挙動不変）**。
+           実測（3台6戦・v>3 の 35,127tick）: 舵指令の変化率は
+               MPC  中央0.38 p90 0.84 p99 1.45 rad/s
+               MPPI 中央0.88 p90 **2.33** p99 **4.02** rad/s
+           AWSIM の maxSteerRate は **1.40 rad/s** なので、MPPI は 10%以上の tick で
+           **物理的に追えない舵**を計画している。ゲイン(0.844)と遅れ(τ0.25)は
+           ロールアウトに入れたのに、レートだけ入れていなかった。 -->
+      <param name="steer_rate_max" value="$(env MPPI_STEER_RATE_MAX 0.0)" type="float"/>
     </node>
   </group>
 

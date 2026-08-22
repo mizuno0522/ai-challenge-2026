@@ -152,6 +152,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             steer_realize_gain=self.declare_parameter(
                 "steer_realize_gain", 0.515 * 1.639).value,
             steer_tau=self.declare_parameter("steer_tau", 0.25).value,
+            # 実現タイヤ角の変化率上限。0 で無効（既定）。AWSIM の maxSteerRate は
+            # 1.40rad/s だが、まず**保守側**の 1.0 から測る。実測で MPPI は p90 2.33rad/s。
+            steer_rate_max=self.declare_parameter("steer_rate_max", 0.0).value,
             # 速度サンプルの上限。目標(v_max)と分けないと平均が目標を下回る（core の注記参照）。
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
             # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
