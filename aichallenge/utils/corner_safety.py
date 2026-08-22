@@ -55,7 +55,31 @@ def _sources(log_text):
     return out
 
 
+def _validity(run):
+    """走行が比較に使えるか。⚠️ 判定は lap_count で行う。
+
+    ⚠️【awsim.log の行数は使えない・2026-08-22 実測で反証】成功走行も失敗走行も
+       **全部きっかり31行**で、1ビットも区別しない（ピアが6走行で較正）。
+    ⚠️【結果ファイルの場所が構成で違う】eval(1台) は `d1/result-summary.json`、
+       2台走行は **トップの `result-summary.json` と `d1-result-details.json`**。
+       前者だけを見て「結果なし＝0周」と誤判定した（実際は6周完走していた）。
+    """
+    import os
+    for cand in (f"{run}/d1-result-details.json", f"{run}/d1/result-summary.json"):
+        if not os.path.exists(cand):
+            continue
+        j = json.load(open(cand))
+        v = j if "lap_count" in j else j.get("vehicles", [{}])[0]
+        return int(v.get("lap_count", 0)), bool(v.get("finished", False))
+    return 0, False
+
+
 def analyse(run):
+    laps, fin = _validity(run)
+    if laps < 1:
+        print(f"\n{run.split('/')[-1]}  ⚠️ 自車が0周＝比較に使えない")
+        return
+
     bag = f"{run}/d1/rosbag2_autoware/rosbag2_autoware_0.mcap"
     log = open(f"{run}/d1/autoware.log", errors="replace").read()
     T, X, Y, P, V = [], [], [], [], []
