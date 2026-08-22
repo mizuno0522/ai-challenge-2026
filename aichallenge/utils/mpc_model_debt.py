@@ -101,6 +101,20 @@ def analyse(run):
 
     m = ok & np.isfinite(realized)
     print(f"\n=== {run.split('/')[-1]}  ({m.sum()} tick, v>2.0) ===")
+
+    # 【MPPI の steer0 飽和チェック・2026-08-22】mppi_controller は遅れの初期値を
+    # atan(wz*L/v) で逆算する（v>1.0 のときだけ）。atan の値域 ±1.571rad に対し
+    # delta_max=0.559rad なので、低速×高ヨーレートでは**物理上限を超えた初期値**が入る。
+    # 全 K 本のロールアウトが最初の 3τ を「あり得ない舵」で始めることになる。
+    # ⚠️ 機構が実在するかは発火**率**でなく実データで確かめる（fc45cf5 で clamp 済み）。
+    DMAX = math.radians(32.0)
+    g = v > 1.0                      # ノード側のガードと同じ条件
+    if g.sum():
+        s0 = np.arctan(wz[g] * L / v[g])
+        sat = np.abs(s0) > DMAX
+        print(f"  [MPPI steer0] v>1.0 の {g.sum()} tick 中、|atan(wz*L/v)| > delta_max が "
+              f"**{sat.sum()} tick ({100*sat.mean():.1f}%)**  最大 {np.max(np.abs(s0)):.3f} rad "
+              f"(= 上限の {np.max(np.abs(s0))/DMAX:.1f} 倍)")
     print(f"  実現 / ワイヤ の傾き          {np.polyfit(wire[m], realized[m], 1)[0]:.3f}"
           f"   (A1 実測 0.515)")
     print(f"  遅れモデルの残差 中央/p90     "

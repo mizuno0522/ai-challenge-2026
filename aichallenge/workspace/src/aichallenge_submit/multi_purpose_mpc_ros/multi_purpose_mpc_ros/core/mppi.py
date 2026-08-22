@@ -332,7 +332,15 @@ class MPPI:
         # 予測にだけ使う加速上限（出力のクリップには a_max を使い続ける）
         a_hi = cfg.rollout_a_max if cfg.rollout_a_max > 0.0 else cfg.a_max
         # 実現タイヤ角の状態（一次遅れ）。tau=0 なら使わない。
-        d_real = np.full(K, 0.0 if steer0 is None else float(steer0))
+        # ⚠️ steer0 は atan(wz*L/v) の逆算値で、**タイヤ角の物理上限を超えうる**。
+        # atan の値域は ±pi/2 = 1.571rad に対し delta_max = 0.559rad(32度)。
+        # 低速×高ヨーレート（コーナー低速・脱出のスピン）では
+        #   v=1.5, wz=2.0 → atan(2.0*1.087/1.5) = 0.967rad = 55度 ＝ 上限の 1.7倍
+        # になる。実タイヤはそこまで切れないので、これは滑り由来の**推定誤差**。
+        # 掴まないと、全 K 本のロールアウトが最初の 3τ を「あり得ない舵」で始める＝
+        # 予測軌道が現在のヨーレート方向へ強く曲がり、コスト地形ごと偏る。
+        d0 = 0.0 if steer0 is None else float(np.clip(steer0, -cfg.delta_max, cfg.delta_max))
+        d_real = np.full(K, d0)
 
         X = np.empty((K, N)); Y = np.empty((K, N))
         PSI = np.empty((K, N)); V = np.empty((K, N))
