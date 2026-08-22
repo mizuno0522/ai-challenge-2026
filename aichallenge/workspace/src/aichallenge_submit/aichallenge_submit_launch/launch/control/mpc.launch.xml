@@ -95,6 +95,16 @@
          ⚠️ **再挑戦の前提条件はコーナーの膨らみ 0.4-0.5m を先に潰すこと。**
          ⚠️ **eval ではこの退行を検出できない**（清走は追い越しが発火せず true/false とも
             246秒）。判定できるのは交通ありのログだけ。清走ベンチは追い越し系の変更に無力。 -->
+    <!-- 【低速では横位置を優先する・2026-08-22】0.0 で無効（挙動不変）。単位 m/s。
+         |指令オフセット|>0.3m かつ この速度未満のとき、Q[e_psi] のスケジュールを
+         低速ほど強く効かせる（v=0 で q_psi_offset まで落ちる）。
+         根拠: s=120-139 の壁18件は「指令は許容の内側なのに車が指令と**逆に**外へ出る」で、
+         遅れでもゲイン不足でも説明できない。Q[e_psi]/Q[e_y]=100:1 が
+         「平行なまま外れた位置」を安くしている（_applied_offset_callback 参照）。
+         ゲートの実測: 被覆 10.1% / 壁36件のうち14件(39%) / ヨー誤差 中央4.6度 /
+         **指令自体は97%が許容の内側**（＝横位置を優先しても壁へ向かわない）。
+         ⚠️ 清走は offset=0 なのでゲートに入らず、1bitも変わらない。 -->
+    <param name="q_psi_low_speed_mps" value="$(env MPC_Q_PSI_LOW_V 0.0)" type="float"/>
     <param name="overtake_mode" value="$(env MPC_OVERTAKE_MODE false)"/>
     <param name="overtake_e_y_blend" value="$(env MPC_OT_BLEND 0.0)"/>
     <param name="overtake_safety_margin_scale" value="$(env MPC_OT_MARGIN_SCALE 1.0)"/>

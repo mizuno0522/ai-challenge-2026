@@ -105,6 +105,7 @@ x-autoware-base: &autoware-base
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
     - MPC_OT_MARGIN_SCALE=${MPC_OT_MARGIN_SCALE:-0.7}
     - MPC_OT_Q_SCALE=${MPC_OT_Q_SCALE:-2.0}
+    - MPC_Q_PSI_LOW_V=${MPC_Q_PSI_LOW_V:-0.0}
     - MPC_OT_V2X_SCALE=${MPC_OT_V2X_SCALE:-0.8}
     - MPC_OT_VMAX_SCALE=${MPC_OT_VMAX_SCALE:-1.0}
     # 相手役(d2)を単純な定速追従にするときの速度上限[m/s]

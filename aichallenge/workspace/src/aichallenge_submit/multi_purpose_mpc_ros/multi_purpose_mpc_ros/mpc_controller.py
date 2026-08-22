@@ -275,11 +275,15 @@ class MPCController(EscapeExecutorMixin, Node):
             # Set q_psi_offset equal to Q1 to disable the schedule entirely.
             self.declare_parameter("q_psi_offset", 1000000.0)
             self.declare_parameter("offset_full_scale", 1.0)
+            # 【低速で横位置を優先する閾値[m/s]・2026-08-22】0.0 で無効（挙動不変）。
+            # 詳細は _applied_offset_callback のコメント。
+            self.declare_parameter("q_psi_low_speed_mps", 0.0)
             # NOTE: _initialize() runs BEFORE this function, so the schedule's cached
             # copies have to be seeded here -- reading them over there raises
             # ParameterNotDeclaredException and kills the node at startup.
             self._q_psi_offset = float(self.get_parameter("q_psi_offset").value)
             self._offset_full_scale = float(self.get_parameter("offset_full_scale").value)
+            self._q_psi_low_speed_mps = float(self.get_parameter("q_psi_low_speed_mps").value)
             self.declare_parameter("R0", cfg_mpc.R[0])
             self.declare_parameter("R1", cfg_mpc.R[1])
             self.declare_parameter("QN0", cfg_mpc.QN[0])
@@ -1352,6 +1356,37 @@ class MPCController(EscapeExecutorMixin, Node):
             return
         mag = min(abs(self._applied_offset), self._offset_full_scale)
         frac = mag / self._offset_full_scale if self._offset_full_scale > 1e-6 else 0.0
+
+        # 【低速では横位置を優先する・2026-08-22 実測で追加】既定 0.0 ＝ 挙動不変。
+        # Q[e_psi]=1e8 対 Q[e_y]=1e6 の 100:1 は「**平行なまま外れた位置に落ち着く**」
+        # 解を安くする（この関数の docstring 参照）。コーナー中は参照経路が曲がっている
+        # ので「平行を保つ」＝「曲がりを緩めて外へ出る」になり、**低速ほど横加速度と壁の
+        # 制約が緩いのでその解が取れてしまう**。
+        # 実測（クラウド5走行・s=120-139 の壁18件を時系列で追った結果）:
+        #     t-4.0s  指令+0.85 実横+0.95 許容1.48  ← 差0.10m で追従できている
+        #     t-2.0s  指令+0.51 実横+0.95 許容0.82  ← 指令は下がるのに車は動かない
+        #     t-1.0s  指令+0.42 実横+1.08 許容0.62  ← **指令と逆に外へ 0.13m**
+        #     接触    指令+0.48 実横+1.19 許容0.66  壁まで0.10m
+        #   通過速度は 0.17-1.83m/s。指令に**遅れて近づく**のではなく**逆方向へ離れる**ので、
+        #   遅れでもゲイン不足でも説明できない（両方とも層別で棄却済み）。
+        # ゲート（|指令|>0.3m かつ v<閾値）の実測:
+        #     被覆率 **10.1%** で 壁接触36件のうち **14件(39%)** を含む
+        #     その状態の |ヨー誤差| 中央 **4.6度** ＝ 平行という説明と整合
+        #     **指令自体は 97% が許容の内側** ＝ 横位置を優先しても壁へ向かわない
+        # ⚠️ 速度で gate する。全域で下げるのは docstring のとおり
+        #    「6周 285秒(1e8) / 318秒(1e7) / 351秒(1e6)＝1桁あたり+33秒」で不可。
+        # ⚠️ オフセットの gate は既存のまま残す。清走(offset=0)では frac=0 なので
+        #    この処置に関わらず Q[e_psi] は base のままで、**清走は1bitも変わらない**。
+        # ⚠️ **オフセットが出ている場面に限る**。この条件を落とすと、清走の低速
+        #    （発進直後・前車に詰まって減速中など）でも Q[e_psi] が下がり、
+        #    「清走は変わらない」という前提が崩れる。実測のゲートも
+        #    「|指令|>0.3m **かつ** v<閾値」で被覆10.1%・壁の39%を含む、という数字。
+        low_v = float(getattr(self, "_q_psi_low_speed_mps", 0.0))
+        if low_v > 0.0 and mag > 0.3 and self._odom is not None:
+            v_now = abs(float(self._odom.twist.twist.linear.x))
+            if v_now < low_v:
+                # 低速ほど強く効かせる（v=0 で完全に q_psi_offset まで落とす）。
+                frac = max(frac, 1.0 - v_now / low_v)
 
         target = self._q_psi_base * (self._q_psi_offset / self._q_psi_base) ** frac
         # Only touch the solver when it actually moves; this runs at the bt_navigator rate.
