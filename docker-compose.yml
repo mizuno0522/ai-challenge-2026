@@ -116,8 +116,16 @@ x-autoware-base: &autoware-base
     # MPC の追い越しモード（追い越し中だけ制約とコストを切り替える）。既定OFF。
     - MPC_OVERTAKE_MODE=${MPC_OVERTAKE_MODE:-false}
     - MPC_OT_BLEND=${MPC_OT_BLEND:-0.0}
-    - MPC_OT_MARGIN_SCALE=${MPC_OT_MARGIN_SCALE:-0.7}
-    - MPC_OT_Q_SCALE=${MPC_OT_Q_SCALE:-2.0}
+    # ⚠️ 既定は **launch と一致させること**（mpc.launch.xml:125-126 とも 1.0）。
+    #    compose は提出物に入らない（make_submit_tar.sh は aichallenge_submit のみ）ので、
+    #    ここだけ違う値にすると **ローカルとクラウドで別の設定で走る**。
+    #    2026-08-22 に CONTROL_STACK の launch/ノード間の既定不一致で
+    #    「クラウドで車が1mmも動かず敗退」した事故と同型（あちらは本番が壊れる側、
+    #    こちらは検証だけが狂う側）。⚠️ どちらも `make eval` では再現しない。
+    #    ⚠️ この2つは overtake_mode=true の分岐でしか読まれないので現在は不活性。
+    #       有効化した瞬間にローカル 0.7/2.0・クラウド 1.0/1.0 で分岐する罠だった。
+    - MPC_OT_MARGIN_SCALE=${MPC_OT_MARGIN_SCALE:-1.0}
+    - MPC_OT_Q_SCALE=${MPC_OT_Q_SCALE:-1.0}
     - MPC_Q_PSI_LOW_V=${MPC_Q_PSI_LOW_V:-0.0}
     - MPC_OT_V2X_SCALE=${MPC_OT_V2X_SCALE:-0.8}
     - MPC_OT_VMAX_SCALE=${MPC_OT_VMAX_SCALE:-1.0}
