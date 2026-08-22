@@ -604,7 +604,12 @@ class MPC:
                 room = np.minimum(ub_raw - e_y_ref, e_y_ref - lb_raw)
                 in_corner = in_corner & (room < self.widen_room_m)
 
-            bias = direction * scale * in_corner
+            # 寄せる量は「中点までの距離」で頭打ちにする。これが無いと
+            #   ・e_y がちょうど中点にあるとき向きが浮動小数の刻みで決まる
+            #   ・コリドー全幅が 2*widen_room_m 未満だと中点でもゲートが開き、
+            #     任意の向きへ scale ぶん押して **反対側の壁へ寄せてしまう**
+            # の2つが起きる。頭打ちにすれば目標は決して中点を越えない。
+            bias = direction * np.minimum(scale, np.abs(mid_raw - e_y_ref)) * in_corner
         else:
             bias = 0.0
         xr[self.nx::self.nx] = np.clip(
