@@ -124,11 +124,17 @@ def analyse(run):
     # ★ 本体: 「指令より内側」の不足量 = MPC 内部δ - 実現角
     #    内部δ = wire / GAIN_VAR
     inner = wire / GAIN_VAR
-    short = inner[m] - realized[m]          # 正 = 実現が足りない
+    # ⚠️ **符号で相殺する**（2026-08-22 に一度これで誤った）。左旋回と右旋回で
+    # inner-realized の符号が逆になるので、生の中央値は |wire| で層化しても ~0 になる。
+    # 見たいのは「**指令した向きに対して**どれだけ実現が足りないか」なので sign を掛ける。
+    short = np.sign(wire[m]) * (inner[m] - realized[m])   # 正 = 指令方向に実現が足りない
     # 遅れ由来を除いた「定常ぶん」: 遅れモデルが説明する量を引く
-    steady = exp_lag[m] - realized[m]       # 遅れモデルでも説明できない残り
+    steady = np.sign(wire[m]) * (exp_lag[m] - realized[m])  # 遅れモデルでも説明できない残り
     aw = np.abs(wire[m])
-    print(f"  δ不足 (内部δ-実現) 中央      {np.median(short):+.4f} rad")
+    slope = np.polyfit(wire[m], realized[m], 1)[0]
+    print(f"  δ不足 (指令方向) 中央        {np.median(short):+.4f} rad")
+    print(f"     定常ゲイン不足だけなら期待 {(1/GAIN_VAR - slope)*np.median(np.abs(wire[m])):+.4f} rad"
+          f"  (= (1/1.639 - {slope:.3f}) x |wire|中央 {np.median(np.abs(wire[m])):.3f})")
     print(f"  |ワイヤ指令| との相関         r={np.corrcoef(aw, short)[0,1]:+.3f}"
           f"   ← 高いなら定常ゲイン不足")
     print(f"  遅れモデル残差との相関        r={np.corrcoef(aw, np.abs(steady))[0,1]:+.3f}")
