@@ -1,52 +1,60 @@
 #!/usr/bin/env bash
-# MPC 対 MPPI の一騎打ち + **軽いゴースト1台**（クラウドの3台構成に寄せる）。
+# MPC 対 MPPI の一騎打ち + **這うゴースト1台**（クラウドのダイナミクスに寄せる）。
 #
-#   aichallenge/utils/duel3.sh              # 既定 2戦（まず制御周期の実測用）
-#   RACES=8 GHOST_KMH=18 aichallenge/utils/duel3.sh
+#   aichallenge/utils/duel3.sh                    # 既定 6戦 = スロット1巡
+#   RACES=12 GHOST_KMH=9.0 aichallenge/utils/duel3.sh
 #
-# 【なぜフルスタックの3台目にしないか・2026-08-22】
-# Autoware を3台立てると CPU が飽和し、mpc_controller の制御周期が
-# **40Hz → 13.6Hz** に落ちる（実測 run 20260731-003129）。2台でも
-# **load 19.18 / 12コア**とすでに超過している。
-# ⚠️ そして致命的なのは**劣化が非対称**なこと:
-#     MPC の1tick 最悪 **93.3ms** / MPPI の p95 **7.7ms**（同一走行の実測）
-# CPU が詰まると **MPC だけが大きく劣化**する ＝ 3台化そのものが MPPI に
-# 下駄を履かせる。だから3台目は **Pure Pursuit だけの軽いゴースト**にする
-# （bt_navigator も MPC も積まない = overtake-ab の RIVAL_SIMPLE と同じ構成）。
+# 【ゴーストの速度・2026-08-22 実測から決定】
+# コース長 343.6m。130-150秒ラップ = **2.29-2.64 m/s = 8.2-9.5 km/h**。
+# これはピアが測った「捕まり」の**最悪帯 1.5-3.0m/s** にちょうど入る:
+#     相手が停止(<0.5)     → 6.9秒で抜ける
+#     相手が**這う(1.5-3.0)** → **14.6秒**。全捕まり時間の46%・**30.4秒/走行**
+# ＝ 遅いゴーストは「realism のため」ではなく、**失点の本体を再現するため**。
 #
-# 【妥当性ゲート】制御周期は壁ペナルティを作る隠れ変数なので、
-# **周期が落ちた走行は捨てる**。閾値は MIN_HZ（既定 30.0）。
-# ⚠️ 現状 MPPI 側は「達成周期」をログに出していない（solve時間だけ）。
-#    出るようにしてから本採用すること。それまでこのゲートは MPC 側にしか掛からない。
+# 【なぜフルスタックの3台目にしないか】
+# Autoware 3台で CPU 飽和、制御周期 **40Hz → 13.6Hz**（実測 20260731-003129）。
+# 2台でも load 19.18/12コアで既に超過。⚠️致命的なのは**劣化が非対称**なこと:
+#     MPC の1tick 最悪 **93.3ms** / MPPI の p95 **7.7ms**
+# CPU が詰まると **MPC だけが大きく劣化** ＝ 3台化が MPPI に下駄を履かせる。
+# だから3台目は Pure Pursuit だけの軽いゴースト（bt_navigator も MPC も積まない）。
+#
+# 【スロットを完全に巡回する・2026-08-22 実測】
+# 2台構成の5戦で **P2 が 5/5 勝った**。しかも感受性が正反対だった:
+#     MPC  P1 292.0秒(罰4,1,4) / P2 257.5秒(罰0,0)  差 **34.5秒**
+#     MPPI P1 275.1秒(罰0,0)   / P2 283.3秒(罰0,0,0) 差 8.2秒（逆向き）
+# ＝ **勝敗はスロットで決まる**。3スロットなら 6通りを1巡させて均等に配る。
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 
-RACES=${RACES:-2}
-GHOST_KMH=${GHOST_KMH:-18}
+RACES=${RACES:-6}
+GHOST_KMH=${GHOST_KMH:-9.0}     # ≒137秒ラップ
 MIN_HZ=${MIN_HZ:-30.0}
-DEADLINE=${DEADLINE:-900}
+DEADLINE=${DEADLINE:-1200}      # ゴーストが遅いぶんレースが長い
 SETTLE=${SETTLE:-20}
 MANIFEST="output/duel3_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MANIFEST"
 echo "manifest: $MANIFEST  (RACES=$RACES ゴースト${GHOST_KMH}km/h MIN_HZ=$MIN_HZ)"
 
-race_one() { # $1=slot1 $2=slot2   （slot3 は常にゴースト）
-    local s1=$1 s2=$2
+# 6通りの配置。各制御器が各スロットにちょうど2回ずつ入る。
+ARR=("mpc mppi ghost" "mppi mpc ghost" "mpc ghost mppi" \
+     "mppi ghost mpc" "ghost mpc mppi" "ghost mppi mpc")
+
+race_one() { # $1 $2 $3 = 各スロットの中身
+    local S=("$1" "$2" "$3")
     make down >/dev/null 2>&1; sleep 3
     local LD="/output/$(date +%Y%m%d-%H%M%S)"
     LOG_DIR="$LD" SIM_MODE="qualify 3" ROS_DOMAIN_ID=0 \
         docker compose up -d simulator >/dev/null 2>&1
     sleep 5
     for p in 1 2 3; do
-        if [ "$p" = "3" ]; then
-            # 軽いゴースト: PP のみ。bt_navigator も MPC も積まない
-            LOG_DIR="$LD" ROS_DOMAIN_ID=3 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
+        local st="${S[$((p-1))]}"
+        if [ "$st" = "ghost" ]; then
+            LOG_DIR="$LD" ROS_DOMAIN_ID=$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
                 CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=planned HYBRID_PP=false \
                 USE_STUCK_RECOVERY=true USE_BT_NAVIGATOR=false USE_MPPI=false \
                 PP_HARD_SPEED_LIMIT=$(python3 -c "print($GHOST_KMH/3.6)") \
-                docker compose -p 3 up -d autoware >/dev/null 2>&1
+                docker compose -p $p up -d autoware >/dev/null 2>&1
         else
-            local st=$s1; [ "$p" = "2" ] && st=$s2
             LOG_DIR="$LD" ROS_DOMAIN_ID=$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
                 CONTROL_STACK="$st" env -u GHOST_RACELINE \
                 docker compose -p $p up -d autoware >/dev/null 2>&1
@@ -68,12 +76,12 @@ race_one() { # $1=slot1 $2=slot2   （slot3 は常にゴースト）
     sleep "$SETTLE"; make down >/dev/null 2>&1
 
     local line="$RUN"
-    for p in 1 2; do
-        local want=$s1; [ "$p" = "2" ] && want=$s2
-        local lg="output/$RUN/d$p/autoware.log" a b actual hz res
+    for p in 1 2 3; do
+        local want="${S[$((p-1))]}" lg="output/$RUN/d$p/autoware.log" a b actual hz res ok
         a=$(grep -c 'mppi_controller' "$lg" 2>/dev/null); a=${a:-0}
         b=$(grep -cE '\[mpc_controller' "$lg" 2>/dev/null); b=${b:-0}
-        if [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then actual=mppi
+        if [ "$want" = "ghost" ]; then actual=ghost
+        elif [ "$a" -gt 0 ] && [ "$b" -eq 0 ]; then actual=mppi
         elif [ "$b" -gt 0 ] && [ "$a" -eq 0 ]; then actual=mpc
         else actual="AMBIG($a/$b)"; fi
         hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$lg" 2>/dev/null | grep -oE '[0-9.]+' |
@@ -87,8 +95,8 @@ try:
     print('%d周/%.1f秒/罰%d/%d位'%(v['lap_count'],v['total_lap_time'],
           q.get('penalty_count',-1),v['final_position']))
 except Exception: print('NA')" 2>/dev/null)
-        local ok=OK; [ "$actual" != "$want" ] && ok='**MISMATCH**'
-        # 妥当性ゲート（MPC 側のみ。MPPI は達成周期を出していない）
+        ok=OK; [ "$actual" != "$want" ] && ok='**MISMATCH**'
+        # 妥当性ゲート ⚠️ いまは MPC 側にしか掛からない（MPPI は達成周期を出していない）
         if [ "$hz" != "NA" ] && awk "BEGIN{exit !($hz < $MIN_HZ)}"; then ok="$ok/**低周期${hz}Hz**"; fi
         line="$line\td$p:$want/$actual/$ok ${hz}Hz $res"
     done
@@ -96,7 +104,9 @@ except Exception: print('NA')" 2>/dev/null)
 }
 
 for i in $(seq 1 "$RACES"); do
-    echo "--- race $i/$RACES ---"
-    if [ $((i % 2)) -eq 1 ]; then race_one mpc mppi; else race_one mppi mpc; fi
+    cfg="${ARR[$(((i-1) % 6))]}"
+    echo "--- race $i/$RACES : $cfg ---"
+    # shellcheck disable=SC2086
+    race_one $cfg
 done
 echo "=== 完了 ==="; cat "$MANIFEST"
