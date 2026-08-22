@@ -28,12 +28,18 @@ cd "$(dirname "$0")/../.." || exit 1
 
 RACES=${RACES:-6}
 GHOST_KMH=${GHOST_KMH:-9.0}     # ≒137秒ラップ
+# ゴーストが**なぞる線**。クラウド実走ログから抽出した相手の走行ライン
+# （extract_ghost.py）。⚠️ この csv は **姿勢だけ（x,y,z,四元数）で速度列を持たない**。
+# 速度は上の GHOST_KMH（PP_HARD_SPEED_LIMIT）が決める。線を固定するのは
+# **決定的にするため** — 3台目が非決定的だと MPC と MPPI が別の交通を経験して
+# 比較そのものが壊れる（ピアの指摘・2026-08-22）。
+GHOST_LINE=${GHOST_LINE:-ghost_race130_d3.csv}
 MIN_HZ=${MIN_HZ:-30.0}
 DEADLINE=${DEADLINE:-1200}      # ゴーストが遅いぶんレースが長い
 SETTLE=${SETTLE:-20}
 MANIFEST="output/duel3_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MANIFEST"
-echo "manifest: $MANIFEST  (RACES=$RACES ゴースト${GHOST_KMH}km/h MIN_HZ=$MIN_HZ)"
+echo "manifest: $MANIFEST  (RACES=$RACES ゴースト${GHOST_KMH}km/h 線=$GHOST_LINE MIN_HZ=$MIN_HZ)"
 
 # 6通りの配置。各制御器が各スロットにちょうど2回ずつ入る。
 ARR=("mpc mppi ghost" "mppi mpc ghost" "mpc ghost mppi" \
@@ -52,6 +58,7 @@ race_one() { # $1 $2 $3 = 各スロットの中身
             LOG_DIR="$LD" ROS_DOMAIN_ID=$p RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
                 CONTROL_METHOD=pure_pursuit PP_TRAJECTORY=planned HYBRID_PP=false \
                 USE_STUCK_RECOVERY=true USE_BT_NAVIGATOR=false USE_MPPI=false \
+                GHOST_RACELINE="$GHOST_LINE" \
                 PP_HARD_SPEED_LIMIT=$(python3 -c "print($GHOST_KMH/3.6)") \
                 docker compose -p $p up -d autoware >/dev/null 2>&1
         else
