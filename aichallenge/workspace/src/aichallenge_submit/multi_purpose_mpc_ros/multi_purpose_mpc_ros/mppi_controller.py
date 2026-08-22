@@ -84,7 +84,20 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # そのときは engage の条件も打ち切りも意味を持たない（渡す相手が居ない）。
         # フラグを増やさず、スタックの選択から自明に決める。
         # 戦術の判断元。true で bt_navigator（既定）、false で自前の RaceTactics。
-        _bt = _os.environ.get("MPPI_USE_BT_TACTICS", "true").strip().lower()
+        # 【既定を false へ戻す・2026-08-22 実走で判明】
+        # `/bt_navigator/applied_offset` は **Pure Pursuit 用の信号**で、MPC は使っていない。
+        # bt_navigator のコメント（publish_applied_offset）:
+        #   「追い越し中だけ Pure Pursuit へ渡す。横オフセットの実現率は MPC +0.23 に対し
+        #     PP +0.95。オフセットを出している = PP の出番、が定義そのもの」
+        # ＝ MPC が追うのは**クランプ済みの最終軌道**であって、この生値ではない。
+        # ⚠️ これを MPPI の横目標にすると、走路外の値をそのまま追う。実走で
+        #    **97%の時間 -2.30m に張り付き**（コリドーの片側許容は中央1.17m）、
+        #    壁に押し付けられて **両車とも停止**した。
+        # ⚠️ 同じコメントに「s=304 で参照線の左+5.75m（許容4.57m）まで飛び出して壁に刺さった」
+        #    という PP での実績まで書かれている。**読まずに流用したのが誤り。**
+        # ⚠️ 今夜7件目の「同じトピックの違う読み方」。速度上限と**同じ間違いを同じ
+        #    リファクタの中で2箇所**やっていた。
+        _bt = _os.environ.get("MPPI_USE_BT_TACTICS", "false").strip().lower()
         self._use_bt_tactics = self.declare_parameter(
             "use_bt_tactics", _bt not in ("false", "0", "no")).value
         self._sole_controller = (
