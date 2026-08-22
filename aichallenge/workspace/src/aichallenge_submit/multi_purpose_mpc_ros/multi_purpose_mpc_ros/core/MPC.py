@@ -1,4 +1,5 @@
 import logging
+import math
 import time
 from typing import Tuple
 import numpy as np
@@ -70,6 +71,10 @@ class MPC:
         #   余裕<0.8m かつ v<5.0 → 曝露 8.5% / 壁接触の 93%(28/30) を含む /
         #   隅の余裕>1.2m の清走への発火 0.0%
         self.widen_room_m = 0.0
+        # 押す先にこの距離[m]以内で他車が居たら寄せを止める。0.0 で無効。
+        # low_speed_widen=0.0 なら到達しないので、既定を有効値にしておく
+        # （＝寄せを有効にした人が黙ってこのゲートを失うことがない）。
+        self.widen_rival_guard_m = 2.0
         # スラック（コリドー違反を許す代わりに代償を払う）。0 で無効＝従来と同一。
         #
         # 【単位は Q[e_y] の倍率・2026-08-03 実測で修正】当初これは**絶対値**の
@@ -215,7 +220,8 @@ class MPC:
 
     def update_low_speed_widen(self, widen: float = None, v_lo: float = None,
                                v_hi: float = None, kappa_th: float = None,
-                               room_m: float = None):
+                               room_m: float = None,
+                               rival_guard_m: float = None):
         if widen is not None:
             self.low_speed_widen = max(0.0, float(widen))
         if v_lo is not None:
@@ -226,6 +232,8 @@ class MPC:
             self.widen_kappa_th = max(0.0, float(kappa_th))
         if room_m is not None:
             self.widen_room_m = max(0.0, float(room_m))
+        if rival_guard_m is not None:
+            self.widen_rival_guard_m = max(0.0, float(rival_guard_m))
 
     def update_search_band(self, band: float = None, min_width: float = None):
         if band is not None:
@@ -600,16 +608,42 @@ class MPC:
             #   隅の余裕 >1.2m の清走への発火 **0.0%**
             # 希釈率 1/0.93^2 = 1.16 でほぼ希釈なし。widen_room_m = 0.0 なら
             # ゲートせず全域（＝旧挙動の曝露）に戻る。
+            room = np.minimum(ub_raw - e_y_ref, e_y_ref - lb_raw)
             if self.widen_room_m > 0.0:
-                room = np.minimum(ub_raw - e_y_ref, e_y_ref - lb_raw)
                 in_corner = in_corner & (room < self.widen_room_m)
 
-            # 寄せる量は「中点までの距離」で頭打ちにする。これが無いと
-            #   ・e_y がちょうど中点にあるとき向きが浮動小数の刻みで決まる
-            #   ・コリドー全幅が 2*widen_room_m 未満だと中点でもゲートが開き、
-            #     任意の向きへ scale ぶん押して **反対側の壁へ寄せてしまう**
-            # の2つが起きる。頭打ちにすれば目標は決して中点を越えない。
-            bias = direction * np.minimum(scale, np.abs(mid_raw - e_y_ref)) * in_corner
+            # 寄せる量は3つで頭打ちにする。
+            #  (1) scale                     … 速度ランプ後の上限
+            #  (2) |素の中点 - e_y|          … 目標は決して中点を越えない。これが無いと
+            #        ・e_y が中点ちょうどのとき向きが浮動小数の刻みで決まる
+            #        ・全幅が 2*widen_room_m 未満の狭区間で中点でもゲートが開き、
+            #          任意の向きへ scale ぶん押して **反対側の壁へ寄せてしまう**
+            #  (3) widen_room_m - room       … **必要な余裕を回復するぶんだけ**。
+            #        実測: 中点まで押すと 押す量 中央 0.58m、必要分のみなら 0.28m で
+            #        **壁被覆は 93%(28/30) と同一**。余計に押す理由が無い。
+            amount = np.minimum(scale, np.abs(mid_raw - e_y_ref))
+            if self.widen_room_m > 0.0:
+                amount = np.minimum(amount, np.maximum(self.widen_room_m - room, 0.0))
+            bias = direction * amount * in_corner
+
+            # 【押す先に他車が居たら止める・2026-08-22】この処置は e_y を中点側へ
+            # 動かすので、そこに他車が居れば追突を増やしうる。⚠️ 現構成は
+            # use_obstacle_avoidance=false でコリドーから他車が引かれていないため、
+            # 中点が他車で塞がっていても lb/ub は何も知らない。
+            # 実測（クラウド11走行・発火 4,054 tick）:
+            #   押す先 2.5m 以内に他車が居る割合 対照(押さない) 9.6% → 処置 11.1%
+            #   ＝ 処置が作る近接は **+1.5ポイント**、発火の 20.9% で目標が他車へ近づく
+            # 小さいが安定側に倒すためゲートする。0.0 でゲート無効。
+            if self.widen_rival_guard_m > 0.0 and self._rivals and np.any(bias):
+                wp0 = self.model.reference_path.waypoints[ref_wp_id]
+                ang = wp0.psi + math.pi / 2.0          # e_y>0 の向き（_compute_width と同じ規約）
+                b0 = float(bias[0]) if np.ndim(bias) else float(bias)
+                px = wp0.x + (e_y_ref + b0) * math.cos(ang)
+                py = wp0.y + (e_y_ref + b0) * math.sin(ang)
+                for cx, cy, rr in self._rivals:
+                    if math.hypot(px - cx, py - cy) < self.widen_rival_guard_m + rr:
+                        bias = 0.0
+                        break
         else:
             bias = 0.0
         xr[self.nx::self.nx] = np.clip(

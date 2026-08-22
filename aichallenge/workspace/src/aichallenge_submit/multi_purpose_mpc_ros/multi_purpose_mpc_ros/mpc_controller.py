@@ -61,6 +61,7 @@ WIDEN_PARAMS = {
     "widen_v_hi": "v_hi",
     "widen_kappa_th": "kappa_th",
     "widen_room_m": "room_m",
+    "widen_rival_guard_m": "rival_guard_m",
 }
 
 # 横方向の探索幅の制限: ROS パラメータ名 -> MPC.update_search_band() の引数名
@@ -318,6 +319,9 @@ class MPCController(EscapeExecutorMixin, Node):
             # しない（旧挙動）。実測は core/MPC.py の該当コメント参照。
             self.declare_parameter(
                 "widen_room_m", float(getattr(mpc_cfg, "widen_room_m", 0.0)))
+            # 押す先に他車が居たら寄せを止める距離[m]。0.0 で無効。
+            self.declare_parameter(
+                "widen_rival_guard_m", float(getattr(mpc_cfg, "widen_rival_guard_m", 2.0)))
             # 【探索幅の制限（ギャップ追従）・2026-08-07】横方向の探索を、いまの e_y を
             # 中心にした ±search_band[m] に閉じ込める。0.0 = 無効（既定）。
             # 詳細は core/MPC.py の "探索幅の制限（ギャップ追従）"。
@@ -711,7 +715,8 @@ class MPCController(EscapeExecutorMixin, Node):
                 v_lo=float(getattr(cfg_mpc, "widen_v_lo", 2.0)),
                 v_hi=float(getattr(cfg_mpc, "widen_v_hi", 5.0)),
                 kappa_th=float(getattr(cfg_mpc, "widen_kappa_th", 0.06)),
-                room_m=float(getattr(cfg_mpc, "widen_room_m", 0.0)))
+                room_m=float(getattr(cfg_mpc, "widen_room_m", 0.0)),
+                rival_guard_m=float(getattr(cfg_mpc, "widen_rival_guard_m", 2.0)))
             # 横方向の探索幅の制限。⚠️ 上と同じ理由で get_parameter は使えない。
             mpc.update_search_band(
                 band=float(getattr(cfg_mpc, "search_band", 0.0)),
