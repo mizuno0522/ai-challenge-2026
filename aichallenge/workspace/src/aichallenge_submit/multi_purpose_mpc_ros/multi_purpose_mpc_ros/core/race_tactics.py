@@ -115,7 +115,7 @@ class TacticsConfig:
     ramped_min_gap_m: float = 0.0
     # 追い越し中に相手より遅い速度を指令しない（車間は開かないが縮みもしない）。
     # False で従来どおり。詳細は update() の該当箇所。
-    no_fallback_while_passing: bool = False
+    no_fallback_while_passing: bool = True
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
     side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
     # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
@@ -138,8 +138,8 @@ class TacticsConfig:
     # ＝ **式ではなく定数が律速**。
     # ⚠️ 上げるリスクは壁ではなく**相手との接触**（罰は r=+0.76 で効く）。
     #    A/B では追突署名を必ず副指標に入れること。
-    kappa_max: float = 0.06        # [1/m] 通常時の上限（R16.7m）
-    kappa_hard_max: float = 0.13   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
+    kappa_max: float = 0.13        # [1/m] 通常時の上限（R16.7m）
+    kappa_hard_max: float = 0.20   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
     ot_gain_min: float = 1.2       # [m/s] 稼げる速度差がこれ未満なら仕掛けない
     ot_gain_full: float = 4.0      # [m/s] この速度差で上限を hard まで全開放
     stale_time: float = 5.0        # [s] FOLLOW がこれだけ続いたら詰まりとみなし全開放
