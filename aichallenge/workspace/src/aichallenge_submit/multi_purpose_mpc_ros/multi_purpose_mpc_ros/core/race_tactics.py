@@ -138,8 +138,8 @@ class TacticsConfig:
     # ＝ **式ではなく定数が律速**。
     # ⚠️ 上げるリスクは壁ではなく**相手との接触**（罰は r=+0.76 で効く）。
     #    A/B では追突署名を必ず副指標に入れること。
-    kappa_max: float = 0.13        # [1/m] 通常時の上限（R16.7m）
-    kappa_hard_max: float = 0.20   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
+    kappa_max: float = 0.20        # [1/m] 通常時の上限（R16.7m）
+    kappa_hard_max: float = 0.28   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
     ot_gain_min: float = 1.2       # [m/s] 稼げる速度差がこれ未満なら仕掛けない
     ot_gain_full: float = 4.0      # [m/s] この速度差で上限を hard まで全開放
     stale_time: float = 5.0        # [s] FOLLOW がこれだけ続いたら詰まりとみなし全開放

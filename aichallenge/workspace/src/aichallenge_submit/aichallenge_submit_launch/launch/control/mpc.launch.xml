@@ -218,8 +218,8 @@
       <!-- 追い越しの曲率ゲート。**既定は現行値（挙動不変）**。
            見送り理由の43%が「曲率」で最大。その83%は既に hard(0.13) まで開いた状態で落ちる。
            ⚠️ 上げるリスクは壁ではなく相手との接触（壁は周回時間と r=-0.29 で無関係）。 -->
-      <param name="kappa_max" value="$(env MPPI_KAPPA_MAX 0.13)" type="float"/>
-      <param name="kappa_hard_max" value="$(env MPPI_KAPPA_HARD 0.20)" type="float"/>
+      <param name="kappa_max" value="$(env MPPI_KAPPA_MAX 0.20)" type="float"/>
+      <param name="kappa_hard_max" value="$(env MPPI_KAPPA_HARD 0.28)" type="float"/>
       <!-- 前進の報酬。**既定 1.0 ＝ 現行（挙動不変）**。
            ⚠️ 2026-08-22 に w_prog=150 を「接触 6/8→8/8・隅p10 0.31→0.27」を理由に却下したが、
               **その2つは周回時間と無関係**だった（複数チーム10走行で 壁接触 r=-0.293、

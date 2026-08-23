@@ -128,7 +128,9 @@ def main():
     print(f"  {'腕':<6}{'n':>3}{'v<4':>7}{'停止':>7}{'0.5-2':>7}{'2-4':>7}"
           f"{'曝露秒':>8}{'crash秒':>9}{'crash/曝露':>11}{'wall秒':>8}{'総秒':>8}")
     base = None
-    for lbl in ("BASE", "FAST", "PROG", "SIDE"):
+    # ⚠️ 腕名を決め打ちしない（K28 が表示されず気付いた）。BASE を先頭に、残りは出現順。
+    order = ["BASE"] + [k for k in arms if k != "BASE"]
+    for lbl in order:
         if lbl not in arms:
             continue
         r = arms[lbl]

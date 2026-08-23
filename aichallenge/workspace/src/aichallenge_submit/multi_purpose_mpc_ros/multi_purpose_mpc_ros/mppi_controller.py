@@ -191,8 +191,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_clearance=self.declare_parameter("pass_clearance", 1.7).value,
             max_offset=self.declare_parameter("max_offset", 2.5).value,
             stalk_offset=self.declare_parameter("stalk_offset", 0.8).value,
-            kappa_max=self.declare_parameter("kappa_max", 0.13).value,
-            kappa_hard_max=self.declare_parameter("kappa_hard_max", 0.20).value,
+            kappa_max=self.declare_parameter("kappa_max", 0.20).value,
+            kappa_hard_max=self.declare_parameter("kappa_hard_max", 0.28).value,
         )
         if not (_tcfg.lookahead > _tcfg.stalk_dist > _tcfg.trigger_dist):
             self.get_logger().warn(
