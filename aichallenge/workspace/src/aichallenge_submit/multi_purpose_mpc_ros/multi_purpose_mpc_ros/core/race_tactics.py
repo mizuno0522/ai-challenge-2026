@@ -203,6 +203,14 @@ class RaceTactics:
         self.lead_lat = 0.0
         self.lead_speed = 0.0
         self._last_side = 0.0      # 直前に選んだ抜く側（ヒステリシス用）
+        # 【並走保持の被覆率を測るための計数・2026-08-23】
+        # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
+        #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
+        #    処置が**何回・何秒**触ったかは、A/B の希釈率そのものなので tick で数える。
+        self.overlap_hold_sec = 0.0    # 並走保持に居た総秒
+        self.overlap_hold_n = 0        # そのエピソード数
+        self._clock = 0.0              # update の積算時刻（エピソードの切れ目の判定用）
+        self._overlap_last = -9e9
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -292,6 +300,7 @@ class RaceTactics:
         ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
         v = state[3]
         self._since += dt
+        self._clock += dt
 
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
 
@@ -372,6 +381,11 @@ class RaceTactics:
             #    新たに壁へ寄せることはない（安全側）。
             if cfg.overlap_hold_m > 0.0 and rivals \
                     and self._overlapped(ref, ego_s, ego_lat, rivals, total_s):
+                # 0.5秒以上あいたら別エピソードとして数える（他の枝を経由しても切れる）
+                if self._clock - self._overlap_last > 0.5:
+                    self.overlap_hold_n += 1
+                self._overlap_last = self._clock
+                self.overlap_hold_sec += dt
                 self._ramp(dt)   # _target_offset は書き換えない＝いまの寄せを保つ
                 return (float("inf"), self.offset,
                         self._diag(None, float("inf"), ["並走保持"]))

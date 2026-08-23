@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 # **本番と同じグリッド**で走らせる。P1=我々(MPPI) / P2=対戦相手(MPC) / **P3=低速ゴースト固定**。
 #
-#   aichallenge/utils/grid_race.sh                     # 既定 4戦
-#   RACES=6 SIDE_SWAP=true aichallenge/utils/grid_race.sh
+#   aichallenge/utils/grid_race.sh                     # 既定 4戦（側入れ替えの A/B）
+#   RACES=6 aichallenge/utils/grid_race.sh
+#   AB_VAR=MPPI_OVERLAP_HOLD AB_ON=3.0 AB_OFF=0.0 RACES=4 aichallenge/utils/grid_race.sh
+#
+# 【A/B する env は差し替えられる・2026-08-23】既定は `MPPI_SIDE_SWAP_RESPECTS_RIVAL`
+# （true/false）だが、`AB_VAR`/`AB_ON`/`AB_OFF` で任意の env を ABBA で振れる。
+# ⚠️ **腕の名前は manifest の2列目**（`BASE` / `AB_ON` の値）。`verdict.py` はここを読む。
 #
 # 【なぜスロットを巡回しないか・2026-08-23】
 # 利用者より「**予選では低速車両は P3 固定**」。そして発進の失点は
@@ -25,13 +30,16 @@ cd "$(dirname "$0")/../.." || exit 1
 bash aichallenge/utils/run_preflight.sh || exit 1
 
 RACES=${RACES:-4}
-SIDE_SWAP=${SIDE_SWAP:-false} # side_swap_respects_rival
+AB_VAR=${AB_VAR:-MPPI_SIDE_SWAP_RESPECTS_RIVAL}
+AB_OFF=${AB_OFF:-false}
+AB_ON=${AB_ON:-true}
+AB_LABEL=${AB_LABEL:-ON}   # manifest の腕名。BASE と対にする
 MAN="output/grid_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MAN"
-echo "manifest: $MAN  (RACES=$RACES SIDE_SWAP=$SIDE_SWAP)"
+echo "manifest: $MAN  (RACES=$RACES $AB_VAR: $AB_OFF vs $AB_ON)"
 
 race() {
-    local SW=$1
+    local SW=$1 LBL=$2
     docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
     make down >/dev/null 2>&1
     sleep 4
@@ -41,7 +49,7 @@ race() {
     sleep 5
     # P1 = MPPI（我々）／P2 = MPC（対戦相手役）／P3 = 低速ゴースト（本番と同じ）
     LOG_DIR="$LD" ROS_DOMAIN_ID=1 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
-        CONTROL_STACK=mppi MPPI_SIDE_SWAP_RESPECTS_RIVAL="$SW" env -u GHOST_RACELINE \
+        CONTROL_STACK=mppi env -u GHOST_RACELINE "$AB_VAR=$SW" \
         docker compose -p 1 up -d autoware >/dev/null 2>&1
     LOG_DIR="$LD" ROS_DOMAIN_ID=2 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
         CONTROL_STACK=mpc env -u GHOST_RACELINE \
@@ -64,17 +72,30 @@ race() {
     done
     sleep 20
     make down >/dev/null 2>&1
-    printf '%s\tswap=%s\n' "$RUN" "$SW" | tee -a "$MAN"
+
+    # ---- 1走行ぶんの健全性を manifest に残す（2026-08-23）----
+    # ⚠️ A/B を**2回とも環境劣化で失った**（全走行 25.4-28.1Hz・周回1-2周）。
+    #    そのときは走り終わってから気付いた。**行ごとに Hz と周回を残す**。
+    local lg="output/$RUN/d1/autoware.log" hz laps
+    hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$lg" 2>/dev/null | grep -oE '[0-9.]+' | sort -n |
+        awk '{x[NR]=$1} END{if(NR)printf "%.1f",x[int((NR+1)/2)];else printf "NA"}')
+    laps=$(python3 -c "
+import json
+try:
+    d=json.load(open('output/$RUN/result-summary.json'))
+    print([x for x in d['vehicles'] if x['vehicle_number']==1][0]['lap_count'])
+except Exception: print('NA')" 2>/dev/null)
+    printf '%s\t%s\t%sHz\t%s周\n' "$RUN" "$LBL" "$hz" "$laps" | tee -a "$MAN"
 }
 
 for i in $(seq 1 "$RACES"); do
     # ⚠️ ABBA: 奇数は OFF→ON、偶数は ON→OFF
     if [ $((i % 2)) -eq 1 ]; then
-        race false
-        race true
+        race "$AB_OFF" BASE
+        race "$AB_ON" "$AB_LABEL"
     else
-        race true
-        race false
+        race "$AB_ON" "$AB_LABEL"
+        race "$AB_OFF" BASE
     fi
 done
 echo "=== 完了 ==="

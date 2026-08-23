@@ -765,7 +765,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 f"/緊急{100.0 * self._duty_emergency / max(1, self._total_ticks):.1f}"
                 f"/余韻{100.0 * self._duty_tail / max(1, self._total_ticks):.1f}] "
                 f"cte={cte:+.2f} head={head:+.2f} "
-                f"他車{len(rivals)}台 | {self._tac_diag}")
+                f"他車{len(rivals)}台 | {self._tac_diag}"
+                # 【累積で出す・2026-08-23】診断文字列は200tickに1回の**瞬間値**なので
+                # `並走保持` の grep 件数では被覆率を測れない。tick 積算をそのまま出す。
+                + (f" | 並走保持 {self._tactics.overlap_hold_n}回/"
+                   f"{self._tactics.overlap_hold_sec:.1f}秒"
+                   if not self._use_bt_tactics else ""))
         # 走行中に重みを差し替えられるようにする（再ビルド無しで A/B するため）
         for name in ("w_cte", "w_head", "w_speed", "w_prog", "w_obs", "sigma_steer"):
             v = self.get_parameter(name).value
