@@ -62,5 +62,13 @@ if ! python3 aichallenge/utils/submit_preflight.py >/dev/null 2>&1; then
     fail=1
 fi
 
-[ "$fail" -eq 0 ] && echo "✅ 走行前チェック 通過（コンテナ0・load $la）"
+# 5) ⚠️ swap（稼働が長いと積み上がり、**持続的に**制御周期を落とす）
+sw=$(free -m | awk '/^Swap:/{print $3}')
+if [ "${sw:-0}" -gt 500 ]; then
+    echo "⚠️ swap が ${sw}MB 使われている。制御周期が持続的に落ちる原因になりうる" >&2
+    echo "   （実測: 3日連続稼働で swap 1021MB のとき 30.0→28.1Hz が5走行続いた）" >&2
+    echo "   → docker のキャッシュ削除で改善しなければ、再起動を検討すること" >&2
+fi
+
+[ "$fail" -eq 0 ] && echo "✅ 走行前チェック 通過（コンテナ0・load $la・swap ${sw}MB）"
 exit "$fail"
