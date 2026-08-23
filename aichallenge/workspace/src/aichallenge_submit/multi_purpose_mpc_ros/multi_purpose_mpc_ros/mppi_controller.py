@@ -188,6 +188,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             side_swap_respects_rival=self.declare_parameter(
                 "side_swap_respects_rival", False).value,
             overlap_hold_m=self.declare_parameter("overlap_hold_m", 0.0).value,
+            overlap_probe=self.declare_parameter("overlap_probe", False).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
@@ -771,6 +772,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 + (f" | 並走保持 {self._tactics.overlap_hold_n}回/"
                    f"{self._tactics.overlap_hold_sec:.1f}秒"
                    f"(有効{self._tactics.overlap_hold_eff_sec:.1f}秒)"
+                   + (f" | 能動影 並走{self._tactics.probe_sec:.1f}秒/"
+                      f"**有効{self._tactics.probe_eff_sec:.1f}秒**/"
+                      f"余裕内{self._tactics.probe_room_sec:.1f}秒/"
+                      f"平均シフト要求"
+                      f"{self._tactics.probe_shift / max(self._tactics.probe_eff_sec, 1e-6):.2f}m"
+                      f"/lead有り並走{self._tactics.probe_lead_sec:.1f}秒"
+                      if self._tactics.cfg.overlap_probe else "")
                    if not self._use_bt_tactics else ""))
         # 走行中に重みを差し替えられるようにする（再ビルド無しで A/B するため）
         for name in ("w_cte", "w_head", "w_speed", "w_prog", "w_obs", "sigma_steer"):

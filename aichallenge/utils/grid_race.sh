@@ -88,6 +88,18 @@ except Exception: print('NA')" 2>/dev/null)
     printf '%s\t%s\t%sHz\t%s周\n' "$RUN" "$LBL" "$hz" "$laps" | tee -a "$MAN"
 }
 
+# 【単一腕モード・2026-08-24】A/B ではなく**同じ設定を N 本**走らせる。
+# 影計測（指令を変えない計器）の被覆率を測るときに使う。腕名は AB_LABEL。
+if [ "${AB_SINGLE:-false}" = "true" ]; then
+    for i in $(seq 1 "$RACES"); do
+        echo "--- $i/$RACES : $AB_VAR=$AB_ON ---"
+        race "$AB_ON" "$AB_LABEL"
+    done
+    echo "=== 完了 ==="
+    cat "$MAN"
+    exit 0
+fi
+
 for i in $(seq 1 "$RACES"); do
     # ⚠️ ABBA: 奇数は OFF→ON、偶数は ON→OFF
     if [ $((i % 2)) -eq 1 ]; then

@@ -99,6 +99,10 @@ class TacticsConfig:
     # 詳細は update() の該当箇所。
     # 並走中とみなす縦距離[m]。0 で無効（既定）。詳細は update() の該当箇所。
     overlap_hold_m: float = 0.0
+    # 【能動版の被覆率だけを影で測る・2026-08-24】True でも**指令は一切変えない**。
+    # 並走中に「相手を空ける側へ目標を書く」能動版が、BASE と**違う指令になる秒**
+    # （＝有効秒）を数えるためだけの計測。詳細は update() の該当箇所。
+    overlap_probe: bool = False
     side_swap_respects_rival: bool = False
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
@@ -214,6 +218,12 @@ class RaceTactics:
         #    実測（A/B 16本の診断17標本）**10/17 が off=+0.00/+0.00**。
         #    発火秒ではなく**この有効秒**が A/B の被覆率の分母になる。
         self.overlap_hold_eff_sec = 0.0
+        # --- 能動版の影計測（指令は変えない）---
+        self.probe_sec = 0.0        # 並走かつ lead 無し＝処置が効きうる秒
+        self.probe_eff_sec = 0.0    # そのうち**能動版の目標が BASE(0.0) と違う**秒＝有効秒
+        self.probe_room_sec = 0.0   # 有効秒のうち、必要量を走路の余裕が飲める秒
+        self.probe_shift = 0.0      # ∫|能動版の目標 − いま出している offset| dt
+        self.probe_lead_sec = 0.0   # 参考: 並走だが lead が居る（＝別の枝）秒
         self._clock = 0.0              # update の積算時刻（エピソードの切れ目の判定用）
         self._overlap_last = -9e9
 
@@ -250,7 +260,7 @@ class RaceTactics:
                 best = (ds, lat, speed)
         return best
 
-    def _overlapped(self, ref, ego_s, ego_lat, rivals, total_s):
+    def _overlapped(self, ref, ego_s, ego_lat, rivals, total_s, span=None):
         """並走中の相手が居るか。`_find_lead` と**同じ投影**で |ds| だけを見る。
 
         ⚠️ `_find_lead` は `ds <= 0.0` で相手を除外するので、**並走(ds≈0)と
@@ -265,12 +275,47 @@ class RaceTactics:
                 ds += total_s
             elif ds > total_s / 2.0:
                 ds -= total_s
-            if abs(ds) > cfg.overlap_hold_m:
+            if abs(ds) > (cfg.overlap_hold_m if span is None else span):
                 continue
             if abs(lat) > cfg.lane_halfwidth + abs(ego_lat):
                 continue
             return True
         return False
+
+    def _overlap_probe(self, ref, ego_wp, ego_s, ego_lat, rivals, total_s, span=3.0):
+        """能動版なら**何を指令するか**を計算して返す。指令には一切使わない。
+
+        返り値 (want, need, room):
+            want … 能動版の目標オフセット[m]（走路の余裕でクランプ済み）
+            need … `required_offset` が要求する大きさ[m]
+            room … その側に出せる量[m]（`_side_room`＝走路境界のみ）
+        並走している相手が居なければ None。
+
+        側は `_pick_side` と同じ「相手の逆」。⚠️ `_side_room` は**相手の占有を引かない**
+        （[[side_swap_overrides_onto_rival]]）ので、ここでも幾何の余裕でしかない。
+        """
+        cfg = self.cfg
+        best = None
+        for rx, ry, _rvx, _rvy in rivals:
+            wp, s_, lat = self._project(ref, rx, ry)
+            ds = s_ - ego_s
+            if ds < -total_s / 2.0:
+                ds += total_s
+            elif ds > total_s / 2.0:
+                ds -= total_s
+            if abs(ds) > span:
+                continue
+            if abs(lat) > cfg.lane_halfwidth + abs(ego_lat):
+                continue
+            if best is None or abs(ds) < abs(best[0]):
+                best = (ds, lat)
+        if best is None:
+            return None
+        lat = best[1]
+        side = 1.0 if lat <= 0.0 else -1.0
+        need = required_offset(lat, side, cfg)
+        room = self._side_room(ref, ego_wp, side)
+        return side * min(need, room), need, room
 
     @staticmethod
     def _window(ref, wp, dist_m):
@@ -308,6 +353,10 @@ class RaceTactics:
         self._clock += dt
 
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
+        if cfg.overlap_probe and rivals and lead is not None \
+                and self._overlapped(ref, ego_s, ego_lat, rivals, total_s,
+                                     span=max(cfg.overlap_hold_m, 3.0)):
+            self.probe_lead_sec += dt
 
         # ---- 追い越し中 ----
         if self.state == self.OVERTAKE:
@@ -384,6 +433,22 @@ class RaceTactics:
             #    壁には当たっていない（左0.95m 空き）。
             # ⚠️ 保持するのは**既に自車が物理的に占有している位置**なので、
             #    新たに壁へ寄せることはない（安全側）。
+            # 【能動版の被覆率を影で測る・2026-08-24】指令は変えない。
+            # ⚠️ 保持版（overlap_hold_m）は `_target_offset` を**書き換えないだけ**
+            #    なので、目標が既に 0.0 なら BASE と同一指令＝無処置だった
+            #    （診断17標本のうち10が `off=+0.00/+0.00`）。
+            #    能動版は「相手を空ける側へ目標を**書く**」ので、BASE(0.0) と違う秒＝
+            #    有効秒はここで数えられる。**先に被覆率を測ってから処置を決める。**
+            if cfg.overlap_probe and rivals:
+                pr = self._overlap_probe(ref, ego_wp, ego_s, ego_lat, rivals, total_s)
+                if pr is not None:
+                    want, need, room = pr
+                    self.probe_sec += dt
+                    if abs(want) > 0.05:
+                        self.probe_eff_sec += dt
+                        self.probe_shift += abs(want - self.offset) * dt
+                        if room >= need:
+                            self.probe_room_sec += dt
             if cfg.overlap_hold_m > 0.0 and rivals \
                     and self._overlapped(ref, ego_s, ego_lat, rivals, total_s):
                 # 0.5秒以上あいたら別エピソードとして数える（他の枝を経由しても切れる）
