@@ -95,6 +95,9 @@ class TacticsConfig:
     #    **ただしこれは提出構成で動いている bt_navigator の話で、
     #      race_tactics（mppi_controller からのみ使用・提出構成では未起動）とは
     #      別のコードである。この数字を「MPPI 経路でも無効」の根拠に使ってはいけない。**
+    # 側の入れ替えを相手の居る側へは行わせない（近接時のみ）。False で従来動作。
+    # 詳細は update() の該当箇所。
+    side_swap_respects_rival: bool = False
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
@@ -355,7 +358,27 @@ class RaceTactics:
             side = 1.0 if lat <= 0.0 else -1.0
         room = self._side_room(ref, ego_wp, side)
         other = self._side_room(ref, ego_wp, -side)
-        if other > room + 0.5:      # 相手側でも明確に広ければそちらへ
+        swap = other > room + 0.5   # 相手側でも明確に広ければそちらへ
+        # 【相手の居る側へは入れ替えない・2026-08-23】既定 False ＝ 従来動作。
+        # ⚠️ `_side_room` は `ref.ub/lb`（**走路境界だけ**）を見ており、
+        #    **相手の占有を一切引いていない**。そのため上の入れ替えは、
+        #    最初に正しく選んだ「相手の反対側」を、幾何的に広いという理由だけで
+        #    **相手の上に**上書きする。
+        # 実測（クラウド run44・発進のグリッド。前を d3・右を d2・左が壁の箱）:
+        #    d2 は e_y=-3.54（右）→ side=左（正しい）。しかし
+        #    左 2.45-0.85=**1.60m** 対 右 4.75-0.85=**3.90m** で 3.90>2.10 が成立し、
+        #    **d2 の居る右へ入れ替わる**。その後 `_target_offset = side*stalk_offset(0.8)`
+        #    で薄く寄せるので、箱の中で d2 に寄っていく。
+        #    t=9s で d2 と中心間 **1.30m**（半幅0.65×2）＝真横接触。以後 t=6-18秒を
+        #    1.39m/s に張り付き、40秒地点の走行距離が **87.5m**（良い回は 215.5m）。
+        # ⚠️ `gap < stalk_dist` を条件に付けるのは、**相手が遠いときに幾何で広い側を
+        #    取るのは正しい**から。近接時だけ禁じる。
+        if cfg.side_swap_respects_rival and swap and gap < cfg.stalk_dist:
+            rival_side = 1.0 if lat > 0.0 else -1.0
+            if -side == rival_side:
+                swap = False
+                self._swap_blocked = True
+        if swap:
             side, room = -side, other
         self._last_side = side
 
@@ -373,6 +396,9 @@ class RaceTactics:
             ref.kappa[self._window(ref, ego_wp, cfg.kappa_window_m)])))
 
         reasons = []
+        if getattr(self, "_swap_blocked", False):
+            reasons.append("swap=禁止")
+            self._swap_blocked = False
         if gap > cfg.trigger_dist:
             reasons.append("車間遠い")
         if self._since < cfg.commit_time:

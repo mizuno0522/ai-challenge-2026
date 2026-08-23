@@ -185,6 +185,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "ramped_min_gap_m", 0.0).value,
             no_fallback_while_passing=self.declare_parameter(
                 "no_fallback_while_passing", True).value,
+            side_swap_respects_rival=self.declare_parameter(
+                "side_swap_respects_rival", False).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
