@@ -45,7 +45,10 @@ def slow_and_pen(run, p, laps):
         return None
     T, V = np.array(T), np.array(V)
     dt = np.clip(np.diff(T, prepend=T[0]), 0, 0.2)
-    return dt[V < 4.0].sum() / laps
+    return (dt[V < 4.0].sum() / laps,
+            dt[V < 0.5].sum() / laps,
+            dt[(V >= 0.5) & (V < 2.0)].sum() / laps,
+            dt[(V >= 2.0) & (V < 4.0)].sum() / laps)
 
 
 def main():
@@ -76,18 +79,22 @@ def main():
             q = json.load(open(f"{rd}/d{p}-result-details.json"))
             bk = q.get("penalty_by_kind", {})
             laps = v[0]["lap_count"]
-            s4 = slow_and_pen(rd, p, laps)
-            if s4 is None:
+            got = slow_and_pen(rd, p, laps)
+            if got is None:
                 continue
+            s4, b0, b1, b2 = got
             arms.setdefault(lbl, []).append({
                 "run": run, "laps": laps, "total": v[0]["total_lap_time"],
-                "v4": s4,
+                "v4": s4, "b_stop": b0, "b_low": b1, "b_mid": b2,
                 "crash_s": bk.get("crash", {}).get("total_seconds", 0.0),
                 "wall_s": bk.get("wall", {}).get("total_seconds", 0.0),
                 "crash_n": bk.get("crash", {}).get("count", 0),
                 "wall_n": bk.get("wall", {}).get("count", 0)})
-    print(f"  {'腕':<6}{'n':>3}{'v<4 秒/周':>11}{'crash秒':>9}{'wall秒':>9}"
-          f"{'総秒':>9}{'周':>4}")
+    # ⚠️ 帯別に分解する（ピアの指摘）。上位との差は「止まる」より「中途半端に遅い」に出る:
+    #     shibuya  停止1.0 / 0.5-2 0.6 / **2-4 0.3**
+    #     我々最良  停止1.5 / 0.5-2 1.5 / **2-4 3.0**
+    print(f"  {'腕':<6}{'n':>3}{'v<4':>7}{'停止':>7}{'0.5-2':>7}{'2-4':>7}"
+          f"{'crash秒':>9}{'wall秒':>9}{'総秒':>9}{'周':>4}")
     base = None
     for lbl in ("BASE", "FAST", "PROG", "SIDE"):
         if lbl not in arms:
@@ -98,13 +105,23 @@ def main():
         ws = st.mean(x["wall_s"] for x in r)
         tt = st.mean(x["total"] for x in r)
         lp = st.mean(x["laps"] for x in r)
-        print(f"  {lbl:<6}{len(r):3d}{m4:11.1f}{cs:9.1f}{ws:9.1f}{tt:9.1f}{lp:4.1f}")
+        q0 = st.mean(x["b_stop"] for x in r)
+        q1 = st.mean(x["b_low"] for x in r)
+        q2 = st.mean(x["b_mid"] for x in r)
+        print(f"  {lbl:<6}{len(r):3d}{m4:7.1f}{q0:7.1f}{q1:7.1f}{q2:7.1f}"
+              f"{cs:9.1f}{ws:9.1f}{tt:9.1f}{lp:4.1f}")
         if lbl == "BASE":
-            base = (m4, cs, ws, tt)
+            base = (m4, cs, ws, tt, q0, q1, q2)
         elif base:
-            print(f"        {'':3}{m4-base[0]:+11.1f}{cs-base[1]:+9.1f}"
-                  f"{ws-base[2]:+9.1f}{tt-base[3]:+9.1f}   ← BASE比")
-    print("\n  判定: **主=v<4 秒/周が下がる** かつ **crash秒が増えない** なら採用。")
+            print(f"        {'':3}{m4-base[0]:+7.1f}{q0-base[4]:+7.1f}{q1-base[5]:+7.1f}"
+                  f"{q2-base[6]:+7.1f}{cs-base[1]:+9.1f}{ws-base[2]:+9.1f}"
+                  f"{tt-base[3]:+9.1f}   ← BASE比")
+    print("\n  === 判定（**結果を見る前に固定・2026-08-23**） ===")
+    print("  採用の条件: **v<4 秒/周が下がる** かつ **crash罰秒の増加が +10秒/戦 以内**")
+    print("  ⚠️ 「増えたらゼロ許容」にしない。crash罰は1件およそ10秒なので、")
+    print("     BASE が 0 のとき『1件でも出たら不採用』になってしまう（ピアの指摘）。")
+    print("     n が小さいうちは **1件ぶん(+10秒/戦)** までを誤差として許容し、")
+    print("     それを超えたら v<4 がどれだけ下がっても不採用とする。")
     print("  ⚠️ 接触件数は使わない（罰にならない接触は無料・r=-0.29）。")
     print("  ⚠️ n が小さいので、符号が揃わなければ「判定不能」と書く（差なしではない）。")
 
