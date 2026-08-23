@@ -107,6 +107,9 @@ class TacticsConfig:
     # 並走とみなす縦距離[m]。0.0 で無効（既定＝挙動不変）。詳細は update() の該当箇所。
     overlap_active_m: float = 0.0
     side_swap_respects_rival: bool = False
+    # 【寄せる側は「相手の体」で決める・2026-08-24】この距離[m]以内に居る相手だけを
+    # 「その側を塞いでいる」とみなす。0.0 で無効（既定＝挙動不変）。詳細は update()。
+    lane_pick_m: float = 0.0
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
@@ -210,6 +213,8 @@ class RaceTactics:
         self.lead_lat = 0.0
         self.lead_speed = 0.0
         self._last_side = 0.0      # 直前に選んだ抜く側（ヒステリシス用）
+        self._blockers = []        # 進路を塞いでいる相手すべて (ds, lat, speed)
+        self.lane_pick_sec = 0.0   # lane_pick が側を変えた/寄せを止めた総秒（被覆率）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -248,6 +253,7 @@ class RaceTactics:
         """進路を塞いでいる前走車を選ぶ。横移動を外挿してから判定する。"""
         cfg = self.cfg
         best = None
+        self._blockers = []
         for rx, ry, rvx, rvy in rivals:
             wp, s, lat = self._project(ref, rx, ry)
             ds = s - ego_s
@@ -264,9 +270,21 @@ class RaceTactics:
             if min(abs(lat), abs(lat_pred)) > cfg.lane_halfwidth + abs(ego_lat):
                 continue
             speed = math.hypot(rvx, rvy)
+            # ★ lead 以外も残す。側の決定には**全部**が要る（下の `_side_taken`）。
+            self._blockers.append((ds, lat, speed))
             if best is None or ds < best[0]:
                 best = (ds, lat, speed)
         return best
+
+    def _side_taken(self, side, dist_m):
+        """その側へ寄ると相手の体に当たるか。`_side_room` が見ていない占有を見る。"""
+        if side == 0.0:
+            return False
+        for ds, lat, _sp in self._blockers:
+            if 0.0 < ds <= dist_m and side * lat > 0.0 \
+                    and abs(lat) < self.cfg.pass_clearance:
+                return True
+        return False
 
     def _overlapped(self, ref, ego_s, ego_lat, rivals, total_s, span=None):
         """並走中の相手が居るか。`_find_lead` と**同じ投影**で |ds| だけを見る。
@@ -553,7 +571,28 @@ class RaceTactics:
                 self._swap_blocked = True
         if swap:
             side, room = -side, other
-        self._last_side = side
+
+        # 【寄せる側は「相手の体」で決める・2026-08-24 クラウド run49 で確認】
+        # `_find_lead` は**いちばん近い1台**しか返さず、`_side_room` は走路境界しか
+        # 見ない（相手の占有を引かない）。2台が横に並んで塞いでいるとき、
+        # 「いちばん近い相手の反対側」は**もう1台が居る側そのもの**になる。
+        # 実測（run49・s=150-167・8.7秒）:
+        #     lead=d2（e_y-0.65・走行中）→ side=左。しかし左には**停止中の d3(e_y+0.35)**。
+        #     追い越し地点の左の空きは 1.25m ＜ 車幅 1.30m ＝**通れない**。右は 3.33m。
+        #     off=+0.80 を8.7秒出し続け、d3 の 0.26m 手前で楔 → 10秒静止 → 接触 →
+        #     後退脱出。ラップ5 **99.6秒**（清走 50秒）・失点 **384.7m**。
+        # ⚠️ 「両側に相手」のときは side=0 ＝ **寄せずに線上で車間を守る**。
+        #    寄せた先に相手が居るより、線上で ACC したほうが必ず安全。相手が退いた
+        #    時点で片側が空くので、そこから改めて寄せ直す（run49 では t=250 に右が空く）。
+        # 0.0 で無効（既定＝従来動作）。
+        if cfg.lane_pick_m > 0.0 and self._side_taken(side, cfg.lane_pick_m):
+            if not self._side_taken(-side, cfg.lane_pick_m):
+                side, room = -side, self._side_room(ref, ego_wp, -side)
+            else:
+                side, room = 0.0, 0.0
+            self.lane_pick_sec += dt
+        if side != 0.0:
+            self._last_side = side
 
         # FOLLOW 中は真後ろで待たず、抜ける側へ薄く寄せておく。本番の追突は2回とも
         # 真後ろ追従中に前走車が破綻したもので、縦の制動しか逃げ道が無かった。
@@ -569,6 +608,8 @@ class RaceTactics:
             ref.kappa[self._window(ref, ego_wp, cfg.kappa_window_m)])))
 
         reasons = []
+        if side == 0.0:
+            reasons.append("両側に相手")
         if getattr(self, "_swap_blocked", False):
             reasons.append("swap=禁止")
             self._swap_blocked = False

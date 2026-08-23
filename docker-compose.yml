@@ -51,6 +51,8 @@ x-autoware-base: &autoware-base
     - MPPI_STEER_GAIN=${MPPI_STEER_GAIN:-0.844085}
     - MPPI_STEER_TAU=${MPPI_STEER_TAU:-0.25}
     - MPPI_STEER_RATE_MAX=${MPPI_STEER_RATE_MAX:-0.0}
+    # 寄せる側を「相手の体」で決める距離[m]。0.0=無効（既定・挙動不変）
+    - MPPI_LANE_PICK_M=${MPPI_LANE_PICK_M:-0.0}
     - ESCAPE_FWD_GATE=${ESCAPE_FWD_GATE:-2.0}
     - ESCAPE_REV_SKIP=${ESCAPE_REV_SKIP:-1.0}
     # MPPI の戦術判断: true=bt_navigator に一本化（既定） / false=自前 RaceTactics
