@@ -20,11 +20,12 @@
 - `introduction.md` — 初学者向け `make dev` / `make eval` 入門。ホストでコマンドを実行し docker compose で AWSIM と Autoware を動かす全体像。
 - `log-design.md` — `/output` 配下へログを集約する設計（compose / `run_evaluation.bash` の出力レイアウト）。
 - `makefile-target-naming.md` — Makefile ターゲットの `<service>-<command>` 命名ガイドライン。
-- `mpc-integration.md` — `multi_purpose_mpc_ros` のインテグレーション設計。
-- `measurement-harnesses.md` — 走行を測る4つの手段（eval / 他車の再生 / 封鎖 / 事後解析）と、**結果を無効にする条件**（制御周期30Hz、dev と eval の非互換、時刻軸の罠）。解析スクリプト一覧つき。
+- `mpc-integration.md` — `multi_purpose_mpc_ros` のインテグレーション設計（MPC 構成）。
+- `mppi-controller.md` — **現行の提出制御器 MPPI** の配線・戦術層（`race_tactics.py`）・パラメータ・既知の欠陥。⚠️ **bt_navigator の判断は MPPI に届かない**ことを最初に確認すること。
+- `measurement-harnesses.md` — **主指標 `v<4 秒/周`（発進40秒/定常に分割）と判定の規律**、走行を測る5つの手段（eval / 他車の再生 / 封鎖 / グリッド固定 / 事後解析）と、**結果を無効にする条件**（制御周期30Hz、dev と eval の非互換、時刻軸の罠、ログの標本間隔）。使ってはいけない指標の一覧と解析スクリプト一覧つき。
 - `vehicle-geometry.md` — 車体寸法の真値と、層ごとの手置きマージン。コリドーの生成側と利用側が守るべき契約（値がずれると走路幅を捨てる）。
 - `racing-line.md` — レースラインの2形式と参照4箇所、差し替え手順と再ビルドの必須範囲、`reopt_line.py` の使い方、現行ライン `t48` の経緯と実測コスト。
-- `traffic-behavior.md` — 他車が居るときに走る層の構成、実測された欠陥5件とその修正、否決された案、残っている本丸。
+- `traffic-behavior.md` — 他車が居るときに走る層の構成、実測された欠陥5件とその修正、否決された案、残っている本丸。⚠️ 「ツリーの構成」以降は **MPC / bt_navigator 構成の記録**で、現行の MPPI には届かない。
 
 ## docs/guide/ 一覧
 
