@@ -36,6 +36,26 @@ if ! git diff --quiet 2>/dev/null; then
     git diff --name-only | sed 's/^/   /' >&2
 fi
 
+# 3b) ⚠️ Python ノードが **import できるか**（2026-08-23: `kappa_hard_max` を
+#     二重に渡して `SyntaxError: keyword argument repeated` になり、
+#     **MPPI ノードが起動直後に死んで**車が動かなかった。構文エラーなので
+#     ast.parse では通るが**実行時に落ちる**種類もあるため、実際に import する）。
+for m in multi_purpose_mpc_ros.mppi_controller multi_purpose_mpc_ros.core.race_tactics \
+    multi_purpose_mpc_ros.core.mppi; do
+    if ! python3 -c "
+import ast,sys
+p='aichallenge/workspace/src/aichallenge_submit/multi_purpose_mpc_ros/${m//./\/}.py'
+ast.parse(open(p).read())
+" 2>/dev/null; then
+        echo "❌ $m が構文エラー。ノードが起動直後に死ぬ" >&2
+        python3 -c "
+import ast
+p='aichallenge/workspace/src/aichallenge_submit/multi_purpose_mpc_ros/${m//./\/}.py'
+ast.parse(open(p).read())" 2>&1 | tail -2 >&2
+        fail=1
+    fi
+done
+
 # 4) 提出物の既定値の整合（クラウドで車が動かなかった事故の再発防止）
 if ! python3 aichallenge/utils/submit_preflight.py >/dev/null 2>&1; then
     echo "❌ submit_preflight が失敗。launch とノードの env 既定が食い違っている" >&2
