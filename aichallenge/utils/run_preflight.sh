@@ -70,5 +70,21 @@ if [ "${sw:-0}" -gt 500 ]; then
     echo "   → docker のキャッシュ削除で改善しなければ、再起動を検討すること" >&2
 fi
 
-[ "$fail" -eq 0 ] && echo "✅ 走行前チェック 通過（コンテナ0・load $la・swap ${sw}MB）"
+# 6) ⚠️ 居残りプロセス（利用者の指示・2026-08-23「ゾンビプロセスを残さないよう毎回確認」）
+#    コンテナを落としても、前の走行の AWSIM / ros2 / 記録が生き残っていることがある。
+#    生きていれば CPU を食い、制御周期を落として **A/B を丸ごと判定不能にする**
+#    （swap 1020MB のとき 30.0→28.1Hz が5走行続き、A/B を2回失った）。
+stray=$(pgrep -af 'AWSIM\.x86_64|run_autoware\.bash|aichallenge_system\.launch' 2>/dev/null | wc -l)
+if [ "$stray" -gt 0 ]; then
+    echo "❌ 前の走行のプロセスが $stray 個残っている（コンテナを落としても死なないことがある）" >&2
+    pgrep -af 'AWSIM\.x86_64|run_autoware\.bash|aichallenge_system\.launch' | cut -c1-100 | sed 's/^/   /' >&2
+    echo "   → docker ps -aq | xargs -r docker rm -f && make down（それでも残れば kill）" >&2
+    fail=1
+fi
+z=$(ps -eo stat= 2>/dev/null | grep -c '^Z')
+if [ "${z:-0}" -gt 0 ]; then
+    echo "⚠️ ゾンビ(Z)プロセスが $z 個。親が待っていない＝どこかの待ちループが壊れている" >&2
+fi
+
+[ "$fail" -eq 0 ] && echo "✅ 走行前チェック 通過（コンテナ0・居残り0・load $la・swap ${sw}MB）"
 exit "$fail"
