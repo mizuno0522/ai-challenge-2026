@@ -43,6 +43,8 @@ x-autoware-base: &autoware-base
     - MPPI_OVERLAP_HOLD=${MPPI_OVERLAP_HOLD:-0.0}
     # 能動版の被覆率を影で測るだけ（指令は変えない）。既定 false ＝ 挙動不変
     - MPPI_OVERLAP_PROBE=${MPPI_OVERLAP_PROBE:-false}
+    # 能動版（並走中は空ける側へ目標を書く）。既定 0.0 ＝ 挙動不変
+    - MPPI_OVERLAP_ACTIVE=${MPPI_OVERLAP_ACTIVE:-0.0}
     - MPPI_KAPPA_MAX=${MPPI_KAPPA_MAX:-0.20}
     - MPPI_KAPPA_HARD=${MPPI_KAPPA_HARD:-0.28}
     - MPPI_W_PROG=${MPPI_W_PROG:-1.0}

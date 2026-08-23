@@ -103,6 +103,9 @@ class TacticsConfig:
     # 並走中に「相手を空ける側へ目標を書く」能動版が、BASE と**違う指令になる秒**
     # （＝有効秒）を数えるためだけの計測。詳細は update() の該当箇所。
     overlap_probe: bool = False
+    # 【並走中は相手を空ける側へ**目標を書く**（能動版）・2026-08-24】
+    # 並走とみなす縦距離[m]。0.0 で無効（既定＝挙動不変）。詳細は update() の該当箇所。
+    overlap_active_m: float = 0.0
     side_swap_respects_rival: bool = False
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
@@ -224,6 +227,11 @@ class RaceTactics:
         self.probe_room_sec = 0.0   # 有効秒のうち、必要量を走路の余裕が飲める秒
         self.probe_shift = 0.0      # ∫|能動版の目標 − いま出している offset| dt
         self.probe_lead_sec = 0.0   # 参考: 並走だが lead が居る（＝別の枝）秒
+        # --- 能動版（実際に指令を変える）---
+        self.active_sec = 0.0       # 能動版が指令を書いた秒
+        self.active_room_sec = 0.0  # そのうち必要量を走路の余裕が飲めた秒
+        self.active_flips = 0       # 側が反転した回数（振れの監視）
+        self._active_side = 0.0
         self._clock = 0.0              # update の積算時刻（エピソードの切れ目の判定用）
         self._overlap_last = -9e9
 
@@ -433,6 +441,43 @@ class RaceTactics:
             #    壁には当たっていない（左0.95m 空き）。
             # ⚠️ 保持するのは**既に自車が物理的に占有している位置**なので、
             #    新たに壁へ寄せることはない（安全側）。
+            # 【並走中は相手を空ける側へ目標を書く（能動版）・2026-08-24】
+            # 既定 0.0 ＝ 挙動不変。**保持版(overlap_hold_m)の後継**で、あちらが
+            # 効かなかった理由（目標が既に 0.0 なら「0 を保つ」＝ BASE と同一指令。
+            # 診断17標本のうち10が `off=+0.00/+0.00`）をここで塞ぐ。
+            # 影計測（4本・指令を変えずに数えた）:
+            #     窓（lead無し＆|Δs|<=3m） **17.4秒/戦**・うち**有効秒 100%**
+            #     必要シフト 平均 **1.07m**・走路の余裕が飲めるのは **50%**
+            #     窓の中は 45-87% が v<4 ＝ **窓内 v<4 は 2.84秒/周**（全 v<4 の16%）
+            #     ＝ 取り分の上限 2.84、幾何を考えた現実的な上限 **1.4秒/周**
+            # ⚠️ 側は**いま自分が寄っている側を優先**する（相手の逆で毎tick決め直すと、
+            #    相手の横位置が数cm ゼロをまたぐたびに目標が±で振れる。
+            #    memory: [[side_swap_overrides_onto_rival]] と同型の事故）。
+            if cfg.overlap_active_m > 0.0 and rivals:
+                pr = self._overlap_probe(ref, ego_wp, ego_s, ego_lat, rivals, total_s,
+                                         span=cfg.overlap_active_m)
+                if pr is not None:
+                    want, need, room = pr
+                    if abs(self.offset) > 0.1 and self.offset * want < 0.0:
+                        # いま寄っている側が相手の側でも、そちらに出せる余裕があるなら保つ
+                        keep = math.copysign(1.0, self.offset)
+                        r2 = self._side_room(ref, ego_wp, keep)
+                        if r2 >= need:
+                            want, room = keep * min(need, r2), r2
+                    side_now = math.copysign(1.0, want) if abs(want) > 0.05 else 0.0
+                    if side_now != 0.0 and self._active_side != 0.0 \
+                            and side_now != self._active_side:
+                        self.active_flips += 1
+                    self._active_side = side_now
+                    self.active_sec += dt
+                    if room >= need:
+                        self.active_room_sec += dt
+                    self._target_offset = want
+                    self._ramp(dt)
+                    if self.state != self.FREE:
+                        self._enter(self.FREE)
+                    return (float("inf"), self.offset,
+                            self._diag(None, float("inf"), ["並走回避"]))
             # 【能動版の被覆率を影で測る・2026-08-24】指令は変えない。
             # ⚠️ 保持版（overlap_hold_m）は `_target_offset` を**書き換えないだけ**
             #    なので、目標が既に 0.0 なら BASE と同一指令＝無処置だった

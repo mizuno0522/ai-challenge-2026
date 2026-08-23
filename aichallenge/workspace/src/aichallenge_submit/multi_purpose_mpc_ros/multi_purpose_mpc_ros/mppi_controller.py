@@ -189,6 +189,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "side_swap_respects_rival", False).value,
             overlap_hold_m=self.declare_parameter("overlap_hold_m", 0.0).value,
             overlap_probe=self.declare_parameter("overlap_probe", False).value,
+            overlap_active_m=self.declare_parameter("overlap_active_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
@@ -772,6 +773,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 + (f" | 並走保持 {self._tactics.overlap_hold_n}回/"
                    f"{self._tactics.overlap_hold_sec:.1f}秒"
                    f"(有効{self._tactics.overlap_hold_eff_sec:.1f}秒)"
+                   + (f" | 並走回避 {self._tactics.active_sec:.1f}秒"
+                      f"(余裕内{self._tactics.active_room_sec:.1f}秒"
+                      f"/側反転{self._tactics.active_flips}回)"
+                      if self._tactics.cfg.overlap_active_m > 0.0 else "")
                    + (f" | 能動影 並走{self._tactics.probe_sec:.1f}秒/"
                       f"**有効{self._tactics.probe_eff_sec:.1f}秒**/"
                       f"余裕内{self._tactics.probe_room_sec:.1f}秒/"
