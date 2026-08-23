@@ -136,10 +136,10 @@ if other > room + 0.5:                      # 幾何的に明確に広ければ�
 | `MPPI_AY_MAX` | `ay_max` | 11.5 | 15/16 は**否決済み**（総時間が悪化） |
 | `MPPI_BOUND_CLEAR` | `track_bound_clearance` | 0.85 | ⚠️ 下記 |
 | `MPPI_W_PROG` | `w_prog` | 1.0 | 150 は**否決済み**（前方接触が増える） |
-| `MPPI_NO_FALLBACK` | — | `true` | FAST で有効化 |
+| `MPPI_NO_FALLBACK` | `no_fallback_while_passing` | `true` | ⚠️ **到達不能。一度も効いていない**（下記） |
 | `MPPI_STEER_GAIN` | `steer_realize_gain` | 0.844085 | = 0.515 × 1.639。MPC には無い |
 | `MPPI_STEER_TAU` | `steer_tau` | 0.25 | 同上 |
-| `MPPI_RAMPED_MIN_GAP` | `ramped_min_gap_m` | **0.0（OFF）** | 未検証 |
+| `MPPI_RAMPED_MIN_GAP` | `ramped_min_gap_m` | **0.0（OFF）** | ⚠️ **到達不能。効かない**（下記） |
 | `MPPI_SIDE_SWAP_RESPECTS_RIVAL` | `side_swap_respects_rival` | **false** | grid A/B で不採用 |
 | `MPPI_OVERLAP_HOLD` | `overlap_hold_m` | **0.0（OFF）** | A/B 16本で判定不能・**不採用**（下記） |
 
@@ -210,6 +210,65 @@ if other > room + 0.5:                      # 幾何的に明確に広ければ�
 次に測るときは**発火秒でなく有効秒**を被覆率の分母にすること。
 
 ⚠️ 保持するのは**既に自車が物理的に占有している位置**なので、新たに壁へ寄せることはない。
+
+### 1b. ⚠️ `MPPI_RAMPED_MIN_GAP` は**到達不能なつまみ**（2026-08-24・ピアが発見・こちらでコード確認）
+
+`ramped_min_gap_m` は env → param → `TacticsConfig` と**正しく配線されている**が、
+それを使う枝（`race_tactics.py:428`）は外側の
+
+```python
+race_tactics.py:405
+if cfg.overtake_acc_until_clear and lead is not None and not (abort or done):
+```
+
+に丸ごと包まれている。そして `overtake_acc_until_clear` は
+
+* `TacticsConfig` の既定 **False**（`race_tactics.py:126`）
+* `mppi_controller.py` は `TacticsConfig(...)` に**渡していない**
+* `mpc.launch.xml` に param 行が**無い** ／ `docker-compose.yml` に env が**無い**
+* 代入しているのは `scripts/mppi_overtake_iso.py`（isolated 試験）**だけ**
+
+＝ 提出構成では恒久的に False。**`MPPI_RAMPED_MIN_GAP` を何に設定しても cap は inf のまま、
+指令は1ビットも変わらない。**
+
+⚠️ `overtake_acc_until_clear` 自体は **2026-08-13 に isolated で否決済み**
+（旧14m: ACC無し 174.3m 対 ACC維持 171.8m。2x2 で両方の主効果が負・交互作用なし）。
+＝ P2 は「env だけ」では回せず、**否決済みの旗を戻す＋下限の無い枝を足す**ことになるので
+設計から見直しが要る。⚠️ `no_fallback_while_passing` の下限は**第1の枝にしか掛かっていない**
+ので、`ramped_min_gap_m` の枝では `cap < 相手速度`＝**下がる**（否決された挙動そのもの）。
+
+### 1c. 🚨 `MPPI_NO_FALLBACK` も同じ枝の中で死んでいる（2026-08-24）
+
+`no_fallback_while_passing` の**使用箇所は `race_tactics.py:426` の1箇所だけ**で、それは
+405行の `if cfg.overtake_acc_until_clear` の**中**。＝ compose 既定が `true` なのに
+**実走行で一度も効いたことがない**。既定が true なので「効いている」と読めてしまうぶん、
+`MPPI_RAMPED_MIN_GAP` より危険。
+
+⚠️ **過去のリリースの帰属を訂正する。** `4848ec2 release: FAST を有効化（曲率ゲート開放 +
+追い越し中に下がらない）` は2つを束ねていた:
+
+| 束ねた変更 | 到達 | 効果 |
+|---|---|---|
+| `kappa_max/hard` 0.06/0.13 → **0.13/0.20** | ✅ 到達可能 | **これが全部** |
+| `no_fallback_while_passing` False → **True** | ❌ 死んだ枝の中 | **ゼロ** |
+
+＝ FAST の A/B（v<4 30.4→13.9・crash/曝露 104.6→33.4）は**全額が曲率ゲート**であり、
+「追い越し中に下がらない」は**一度も実行されていない**。K28（0.20/0.28）が同じ梃子の続きなのは
+偶然ではなく、**曲率だけが効いていた**ということ。
+
+### 1d. `side_hysteresis_m` は env も param も無い（到達不能・要コード変更）
+
+`race_tactics.py:113` の既定 0.0 で、`declare_parameter` も launch param も env も無い。
+コメントは「採るなら isolated で測ってから」とあるが、**その A/B はコード変更なしには組めない**。
+いま困ってはいないが、誰かが `MPPI_SIDE_HYSTERESIS=0.5` と打って「効かない」と結論する経路が残る。
+
+### 到達可能を確認したもの（2026-08-24・ピアが15個を全掃）
+
+ソルバ側 `MPPI_AY_MAX` / `BOUND_CLEAR` / `W_PROG` / `STEER_GAIN` / `STEER_TAU` / `STEER_RATE_MAX`
+は `MPPIConfig(...)` へ直接渡され旗に包まれていない。戦術側 `OVERLAP_HOLD` / `OVERLAP_PROBE` /
+`OVERLAP_ACTIVE` / `SIDE_SWAP_RESPECTS_RIVAL` / `LANE_PICK_M` / `KAPPA_MAX` / `KAPPA_HARD` も
+`update()` の主経路。⚠️ `TacticsConfig` は **37フィールド中 controller が渡すのは15**で、
+残り22は既定に固定。うち枝を塞いでいるのは `overtake_acc_until_clear` と `side_hysteresis_m` の2つ。
 
 ### 2. 側の入れ替えが相手の居る側へ上書きする（機構は実在・処置は不採用）
 
