@@ -97,6 +97,8 @@ class TacticsConfig:
     #      別のコードである。この数字を「MPPI 経路でも無効」の根拠に使ってはいけない。**
     # 側の入れ替えを相手の居る側へは行わせない（近接時のみ）。False で従来動作。
     # 詳細は update() の該当箇所。
+    # 並走中とみなす縦距離[m]。0 で無効（既定）。詳細は update() の該当箇所。
+    overlap_hold_m: float = 0.0
     side_swap_respects_rival: bool = False
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
@@ -235,6 +237,28 @@ class RaceTactics:
                 best = (ds, lat, speed)
         return best
 
+    def _overlapped(self, ref, ego_s, ego_lat, rivals, total_s):
+        """並走中の相手が居るか。`_find_lead` と**同じ投影**で |ds| だけを見る。
+
+        ⚠️ `_find_lead` は `ds <= 0.0` で相手を除外するので、**並走(ds≈0)と
+           前に出た直後(ds<0)が見えない**。追い越しで最も危険な相が、戦術層から
+           消えている。
+        """
+        cfg = self.cfg
+        for rx, ry, _rvx, _rvy in rivals:
+            wp, s_, lat = self._project(ref, rx, ry)
+            ds = s_ - ego_s
+            if ds < -total_s / 2.0:
+                ds += total_s
+            elif ds > total_s / 2.0:
+                ds -= total_s
+            if abs(ds) > cfg.overlap_hold_m:
+                continue
+            if abs(lat) > cfg.lane_halfwidth + abs(ego_lat):
+                continue
+            return True
+        return False
+
     @staticmethod
     def _window(ref, wp, dist_m):
         """wp から前方 dist_m ぶんの waypoint 番号。点間隔は経路によって違うので実測する。"""
@@ -333,6 +357,24 @@ class RaceTactics:
 
         # ---- 前に誰も居ない ----
         if lead is None:
+            # 【並走中は「線へ戻れ」を出さない・2026-08-23】既定 0.0 ＝ 従来動作。
+            # ⚠️ `_find_lead` は `ds <= 0.0` で相手を落とすので、**並走した瞬間に
+            #    lead が消え FREE へ落ち、`_target_offset = 0.0`＝「線へ戻れ」を指令する**。
+            #    ところが線の上には相手が居る。ソルバは「線へ戻れ」と「そこに他車が居る」
+            #    の板挟みになり、`w_obs` の下で**最小コスト解が停止**になる。
+            # 実測（クラウド run45・t=234s・s=156→171・**15.6秒**・最低速度 0.15m/s）:
+            #    t=236 自車 e_y=+2.11 / d3 e_y=+0.56 / Δs=0.0 中心間1.71m ＝ 完全に並走
+            #    t=238 **Δs=-1.0 ＝ 既に相手の前に出ている**のに、そこから8秒 0.3-0.4m/s で這う
+            #    その間の戦術層は `FREE lead=なし cap=∞ off=+0.00/+0.00` ＝ cap を掛けていない。
+            #    減速はソルバ側で、原因は `off=+0.00`（線へ戻れ）だった。
+            #    壁には当たっていない（左0.95m 空き）。
+            # ⚠️ 保持するのは**既に自車が物理的に占有している位置**なので、
+            #    新たに壁へ寄せることはない（安全側）。
+            if cfg.overlap_hold_m > 0.0 and rivals \
+                    and self._overlapped(ref, ego_s, ego_lat, rivals, total_s):
+                self._ramp(dt)   # _target_offset は書き換えない＝いまの寄せを保つ
+                return (float("inf"), self.offset,
+                        self._diag(None, float("inf"), ["並走保持"]))
             if self.state != self.FREE:
                 self._enter(self.FREE)
             self._target_offset = 0.0

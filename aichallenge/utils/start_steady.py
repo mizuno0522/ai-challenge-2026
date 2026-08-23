@@ -31,7 +31,7 @@ def main():
     ap.add_argument("--start", type=float, default=40.0, help="発進とみなす秒数")
     a = ap.parse_args()
     print(f"  {'走行':<16}{'制御器':<6}{'周':>3}{'v<4 総':>8}{'発進':>7}{'定常':>7}"
-          f"{'40s距離':>9}{'v>6到達':>9}{'1.39帯':>8}{'総秒':>8}")
+          f"{'40s距離':>9}{'v>6到達':>9}{'1.39帯':>8}{'最長':>8}{'総秒':>8}")
     for run in a.runs:
         run = run.rstrip("/")
         try:
@@ -77,13 +77,21 @@ def main():
                 if T[k] > a.start:
                     break
                 dist += ((P[k][0] - P[k-1][0]) ** 2 + (P[k][1] - P[k-1][1]) ** 2) ** 0.5
+            # v<4 が1秒以上続く連続エピソードの**最長秒**（件数でなく最長・ピアの提案）
+            longest=0.0; run_t=0.0
+            for k in range(len(T)):
+                if V[k]<4.0: run_t+=dt[k]
+                else:
+                    if run_t>longest: longest=run_t
+                    run_t=0.0
+            longest=max(longest,run_t)
             i6 = np.where(V > 6.0)[0]
             t6 = T[i6[0]] if len(i6) else float("nan")
             pen = dt[st & (V >= 1.30) & (V <= 1.50)].sum()
             print(f"  {os.path.basename(run):<16}{who:<6}{laps:3d}"
                   f"{dt[slow].sum()/laps:8.1f}{dt[st & slow].sum()/laps:7.1f}"
                   f"{dt[~st & slow].sum()/laps:7.1f}{dist:9.1f}{t6:9.1f}{pen:8.1f}"
-                  f"{v0[0]['total_lap_time']:8.1f}")
+                  f"{longest:8.1f}{v0[0]['total_lap_time']:8.1f}")
     print(f"\n  ⚠️ 側の入れ替え禁止は**発進にしか効かないはず**。"
           f"定常側が動いていたら別の交絡（陰性対照）。")
 
