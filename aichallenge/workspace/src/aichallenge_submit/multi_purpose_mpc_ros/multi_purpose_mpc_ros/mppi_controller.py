@@ -183,6 +183,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         _tcfg = TacticsConfig(
             ramped_min_gap_m=self.declare_parameter(
                 "ramped_min_gap_m", 0.0).value,
+            no_fallback_while_passing=self.declare_parameter(
+                "no_fallback_while_passing", False).value,
+            kappa_max=self.declare_parameter("kappa_max_ot", 0.06).value,
+            kappa_hard_max=self.declare_parameter("kappa_hard_max_ot", 0.13).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
@@ -388,7 +392,20 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         s = np.concatenate([[0.0], np.cumsum(ds)[:-1]])
         dpsi = np.diff(psi, append=psi[0])
         dpsi = (dpsi + np.pi) % (2 * np.pi) - np.pi
-        kappa = dpsi / np.maximum(ds, 1e-3)
+        # ⚠️【継ぎ目で κ が156倍に跳ねる・2026-08-23 実測】参照線の点間距離は
+        # 中央 0.997m だが、**折り返し(index 349)だけ 0.085m** しかない。
+        # 下限 1e-3 では割り算が爆発し、そこで **κ=20.332**（ゲートは 0.13）。
+        # 追い越しは 12m 窓の最大 κ で判定するので、**スタートライン前後12mは
+        # 追い越しが常に禁止**されていた（コースの3.5%）。
+        # 下限を実際の点間距離の桁（0.3m）にすれば消える。
+        kappa = dpsi / np.maximum(ds, 0.3)
+        # ⚠️ ds の下限だけでは足りない。**継ぎ目では dpsi 自体が跳ねる**
+        # （既知: 参照線の最終行は接線が94度誤り）。実測で index 348/349 の2点だけが
+        # κ=5.79 と物理的に不可能な値になる。舵の上限32度から
+        #     最小旋回半径 R = L/tan(32°) = 1.740m → **κ_max = 0.575**
+        # なのでそこでクランプする。クランプ後は κ>0.13 が 81点(23%) で、
+        # **スタートライン前後12mの追い越し禁止が消える**（コースの3.5%）。
+        kappa = np.clip(kappa, -0.575, 0.575)
         # 【走路幅は占有格子から実測する・2026-08-01】
         # 当初は定数 2.2m を置いていたが、それだと側方の余裕が常に
         # 2.2 - clearance(0.85) = 1.35m と一定になり、追い越しの幅チェックが

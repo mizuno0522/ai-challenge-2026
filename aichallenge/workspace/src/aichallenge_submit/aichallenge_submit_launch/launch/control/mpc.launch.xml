@@ -207,6 +207,19 @@
            ⚠️ MPPI は bt_navigator の 🛑EmergencyStop を購読していないので、
               ここを抜けると前方衝突の保護が**ひとつも残らない**。 -->
       <param name="ramped_min_gap_m" value="$(env MPPI_RAMPED_MIN_GAP 0.0)" type="float"/>
+      <!-- 追い越し中に相手より遅い速度を指令しない。**既定 false ＝ 挙動不変**。
+           ⚠️ 現行は target_gap = min_gap3.0 + time_gap0.45×v で **v=8 なら 6.6m**。
+              実 gap がそれより小さいと cap < 相手速度 になり、**横へ出る前に後ろへ下がる**。
+              ＝「下がる→横へ出る→抜く」の順になり往復ぶん遅い。
+              上位チームは 8m以内に52.6%居て、近いほど線に寄る（memory の実測）。
+           ⚠️ 追突防止は「詰めない」ことで足り、「下がる」必要はない。 -->
+      <param name="no_fallback_while_passing"
+             value="$(env MPPI_NO_FALLBACK false)"/>
+      <!-- 追い越しの曲率ゲート。**既定は現行値（挙動不変）**。
+           見送り理由の43%が「曲率」で最大。その83%は既に hard(0.13) まで開いた状態で落ちる。
+           ⚠️ 上げるリスクは壁ではなく相手との接触（壁は周回時間と r=-0.29 で無関係）。 -->
+      <param name="kappa_max_ot" value="$(env MPPI_KAPPA_MAX 0.06)" type="float"/>
+      <param name="kappa_hard_max_ot" value="$(env MPPI_KAPPA_HARD 0.13)" type="float"/>
       <!-- 【アクチュエータ較正・2026-08-22】既定は実測値（A1・R²=0.99）:
            実現タイヤ角 = 0.515 × ワイヤ、ワイヤ = 内部δ × 1.639 ＝ **0.844**、τ=0.25s。
            MPC はこれをモデルに持たない（psi_dot = v/L·tan(δ)、δ は即時実現）。
