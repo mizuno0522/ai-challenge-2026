@@ -110,6 +110,28 @@ class TacticsConfig:
     # 【寄せる側は「相手の体」で決める・2026-08-24】この距離[m]以内に居る相手だけを
     # 「その側を塞いでいる」とみなす。0.0 で無効（既定＝挙動不変）。詳細は update()。
     lane_pick_m: float = 0.0
+    # 【A: 追い越し中の縦の保護・2026-08-24】横が寄り切っていないのに縦を詰めるのを止める。
+    # ⚠️ 既存の `ramped_min_gap_m` は `overtake_acc_until_clear`(恒久 False・env 無し)の
+    #    **中に閉じ込められていて一度も実行されていない**。ここは**外側**に置く。
+    # 実測（クラウド run49・発進）: OVERTAKE 中は `cap=inf` で ACC が丸ごと外れ、
+    #    e_y=-0.76（d3 を外すのに要る -1.66 に未達）のまま 4.45m→2.43m を 4.1m/s で詰め、
+    #    車体間 **0.36m** で接触 → **10.5秒 1.39m/s** に張り付き → 40秒地点 **71.8m**
+    #    （正常な回は 155-183m）。曝露は **13.0秒/戦・7エピソード**。
+    # ⚠️ 2026-08-13 に否決された「ACC を残す」案の退行原因は**相手より遅くなって下がる**こと
+    #    だった。ここでは `max(cap, 相手速度)` を**必ず内側に持つ**ので、車間は縮まないが開きもしない。
+    # 0.0 で無効（既定＝挙動不変）。
+    pass_min_gap_m: float = 0.0
+    # 【B: 側の判定に走路幅を使う・2026-08-24】既定 False ＝ 従来（相手が居るかだけ見る）。
+    # ⚠️ `_side_taken` は「その側に相手が居るか」しか見ておらず、**相手の向こうに残る幅**を
+    #    見ない。そのため相手の外に 3m 空いていても「塞がれている」と判定し、
+    #    両側そう判定されると `side=0`（寄せない）に落ちる。実測（決定論ハーネス 045440/045905）:
+    #    左は -0.51m で確かに通れないが、**右は -0.21〜+0.19m できわどく、方法で符号が変わる**。
+    #    ＝ 相手の体を引いた残り幅で判定しないと、通れる側を捨てる。
+    # ⚠️ 幅は **相手の居る地点**で見ること。自車の足元で見ると符号が変わる
+    #    （同じ曝露で 左 +0.38m 対 -0.51m）。通るのは相手の横なので相手の所が正しい。
+    lane_room_aware: bool = False
+    lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
+    lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
     side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
@@ -206,6 +228,19 @@ def required_offset(lat: float, side: float, cfg: TacticsConfig) -> float:
     return min(max(need, cfg.offset_min), cfg.max_offset)
 
 
+def pass_gap_cap(gap, rival_speed, cfg):
+    """横が寄り切っていない間に守る縦の速度上限[m/s]。
+
+    `gap` を `pass_min_gap_m` まで詰めてよいが、そこから先は相手に合わせる。
+    ⚠️ **戻り値は必ず `rival_speed` 以上**。ここが下限を持たないと「相手より遅い指令」
+       になり、**下がってから横へ出る**往復になる（2026-08-13 に isolated で否決された
+       挙動そのもの。旧14m・ACC無し 174.3m 対 ACC維持 171.8m）。追突を防ぐには
+       **詰めない**ことで足り、**下がる**必要はない。
+    """
+    want = rival_speed + cfg.gap_kp * (gap - cfg.pass_min_gap_m)
+    return max(want, rival_speed)
+
+
 class RaceTactics:
     FREE, FOLLOW, OVERTAKE = "FREE", "FOLLOW", "OVERTAKE"
 
@@ -278,16 +313,51 @@ class RaceTactics:
                 continue
             speed = math.hypot(rvx, rvy)
             # ★ lead 以外も残す。側の決定には**全部**が要る（下の `_side_taken`）。
-            self._blockers.append((ds, lat, speed))
+            self._blockers.append((ds, lat, speed, wp))
             if best is None or ds < best[0]:
                 best = (ds, lat, speed)
         return best
+
+    def _side_slack(self, ref, side, dist_m):
+        """その側へ出たとき、相手の体を避けてなお残る幅[m]。負なら通れない。
+
+        `_side_room` は走路境界(ref.ub/lb)しか見ず相手の占有を引かない。ここは
+        **相手が居る地点の走路幅**から相手の体ぶんを引く。塞ぐ相手が居なければ None。
+        ⚠️ 評価地点は**相手の所**。自車の足元で見ると符号が変わる（実測 +0.38 対 -0.51）。
+        """
+        cfg = self.cfg
+        n = len(ref.ub)
+        worst = None
+        for ds, lat, _sp, wp in self._blockers:
+            # ⚠️ **側で相手を絞ってはいけない**。左へ出るときも、右寄りに居る相手から
+            #    `lane_min_clearance` は要る。線上(lat=0)の相手を側で絞ると
+            #    「どちらの側も塞いでいない」という穴になる（`_side_taken` の既存の穴）。
+            #    ここは塞ぐ相手**全部**に対して残り幅を取る（解析側 `wasright.py` と同じ式）。
+            if not (0.0 < ds <= dist_m):
+                continue
+            k = int(cfg.lane_span_pts)
+            idx = [(int(wp) + j) % n for j in range(-k, k + 1)]
+            if side > 0:
+                slack = ((float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
+                         - (lat + cfg.lane_min_clearance))
+            else:
+                slack = ((lat - cfg.lane_min_clearance)
+                         - (float(np.max(ref.lb[idx])) + cfg.side_room_clearance))
+            worst = slack if worst is None else min(worst, slack)
+        return worst
+
+    def _side_blocked(self, ref, side, dist_m):
+        """その側が使えないか。room 版なら幅で、従来版なら相手の有無で判定する。"""
+        if self.cfg.lane_room_aware:
+            sl = self._side_slack(ref, side, dist_m)
+            return sl is not None and sl < 0.0
+        return self._side_taken(side, dist_m)
 
     def _side_taken(self, side, dist_m):
         """その側へ寄ると相手の体に当たるか。`_side_room` が見ていない占有を見る。"""
         if side == 0.0:
             return False
-        for ds, lat, _sp in self._blockers:
+        for ds, lat, _sp, _wp in self._blockers:
             if 0.0 < ds <= dist_m and side * lat > 0.0 \
                     and abs(lat) < self.cfg.pass_clearance:
                 return True
@@ -449,6 +519,17 @@ class RaceTactics:
                     #    **横の待ちは解放したまま、縦の車間だけ**を守る：目標車間を
                     #    ramped_min_gap_m まで詰めてよいが、そこから先は相手の速度に合わせる。
                     cap = max(0.0, lspd + cfg.gap_kp * (g - cfg.ramped_min_gap_m))
+            # 【A: 到達可能な縦の保護・2026-08-24】上のブロックは
+            # `overtake_acc_until_clear`（恒久 False・env 無し）に閉じ込められていて
+            # **一度も実行されない**。ここは**その外**なので必ず評価される。
+            # 既定 0.0 ＝ cap は inf のまま＝挙動不変。
+            if cfg.pass_min_gap_m > 0.0 and lead is not None and not (abort or done):
+                g, llat, lspd = lead
+                if abs(ego_lat - llat) < cfg.pass_clearance:
+                    # 横が寄り切っていない間は `pass_min_gap_m` までしか詰めない。
+                    # ⚠️ `max(..., lspd)` が要: これが無いと相手より遅い指令になり
+                    #    「下がってから横へ出る」往復になる（2026-08-13 の否決の原因）。
+                    cap = min(cap, pass_gap_cap(g, lspd, cfg))
             return cap, self.offset, self._diag(lead, cap)
 
         # ---- 前に誰も居ない ----
@@ -592,8 +673,8 @@ class RaceTactics:
         #    寄せた先に相手が居るより、線上で ACC したほうが必ず安全。相手が退いた
         #    時点で片側が空くので、そこから改めて寄せ直す（run49 では t=250 に右が空く）。
         # 0.0 で無効（既定＝従来動作）。
-        if cfg.lane_pick_m > 0.0 and self._side_taken(side, cfg.lane_pick_m):
-            if not self._side_taken(-side, cfg.lane_pick_m):
+        if cfg.lane_pick_m > 0.0 and self._side_blocked(ref, side, cfg.lane_pick_m):
+            if not self._side_blocked(ref, -side, cfg.lane_pick_m):
                 side, room = -side, self._side_room(ref, ego_wp, -side)
             else:
                 side, room = 0.0, 0.0

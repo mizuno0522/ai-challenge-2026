@@ -1,0 +1,108 @@
+"""A: 追い越し中の縦の保護 / B: 側の判定に走路幅を使う（どちらも既定 OFF）。"""
+
+import types
+
+import numpy as np
+
+from multi_purpose_mpc_ros.core.race_tactics import (
+    RaceTactics, TacticsConfig, pass_gap_cap)
+
+
+def _ref(ub, lb):
+    """ub/lb だけ持つ最小の参照経路。`_side_slack` はこの2つしか見ない。"""
+    return types.SimpleNamespace(ub=np.array(ub, dtype=float),
+                                 lb=np.array(lb, dtype=float))
+
+
+# ---------- A: 縦の保護 ----------
+
+def test_pass_gap_cap_never_commands_below_the_rival():
+    """どんなに詰まっても相手速度を下回らない（下がると往復になる）。"""
+    cfg = TacticsConfig(pass_min_gap_m=4.0)
+    for gap in [g / 10.0 for g in range(0, 200)]:
+        for rv in (0.0, 1.5, 3.0, 6.9):
+            assert pass_gap_cap(gap, rv, cfg) >= rv - 1e-9
+
+
+def test_pass_gap_cap_binds_at_the_run49_start():
+    """run49 の発進: 相手 3.0m/s・車間 2.43m。全開 4.24m/s を落とせること。"""
+    cfg = TacticsConfig(pass_min_gap_m=4.0)
+    cap = pass_gap_cap(2.43, 3.0, cfg)
+    assert cap == 3.0                    # 下限に張り付く＝詰めないが下がらない
+    assert cap < 4.24                    # 実際に出ていた指令より低い
+
+
+def test_pass_gap_cap_releases_when_the_gap_is_large():
+    cfg = TacticsConfig(pass_min_gap_m=4.0)
+    assert pass_gap_cap(12.0, 3.0, cfg) > 8.0
+
+
+# ---------- B: 側の判定 ----------
+
+def _tac(**kw):
+    t = RaceTactics(TacticsConfig(lane_pick_m=10.0, **kw))
+    return t
+
+
+def test_room_aware_sees_space_beyond_the_rival():
+    """相手の向こうに幅があれば『塞がれていない』。従来版は塞がれていると答える。"""
+    ref = _ref([2.2] * 8, [-3.6] * 8)          # 右が広い走路
+    t = _tac(lane_room_aware=True)
+    t._blockers = [(4.0, -0.65, 0.0, 3)]       # 相手は右寄り e_y=-0.65
+    # 右: (-0.65-1.30) - (-3.6+0.85) = -1.95 + 2.75 = +0.80 → 通れる
+    assert t._side_slack(ref, -1.0, 10.0) > 0.0
+    assert t._side_blocked(ref, -1.0, 10.0) is False
+    # 従来版は走路を見ないので「相手が右に居る」だけで塞がれていると答える
+    t2 = _tac(lane_room_aware=False)
+    t2._blockers = t._blockers
+    assert t2._side_blocked(ref, -1.0, 10.0) is True
+
+
+def test_room_aware_still_refuses_the_narrow_side():
+    """run49 の左: 走路 ub=2.24 に相手 e_y=+0.35 → 残り 1.25m < 車幅 1.30m。"""
+    ref = _ref([2.24] * 8, [-3.64] * 8)
+    t = _tac(lane_room_aware=True)
+    t._blockers = [(4.0, 0.35, 0.0, 3)]
+    slack = t._side_slack(ref, 1.0, 10.0)
+    assert slack < 0.0
+    assert t._side_blocked(ref, 1.0, 10.0) is True
+
+
+def test_room_aware_uses_the_narrowest_point_around_the_rival():
+    """相手の前後で狭くなるなら、そこで判定する（通り抜けに通路全体が要る）。"""
+    ub = [2.2] * 8
+    ub[4] = 1.4                                  # 相手の1つ先だけ狭い
+    ref = _ref(ub, [-3.6] * 8)
+    t = _tac(lane_room_aware=True, lane_span_pts=2)
+    t._blockers = [(4.0, 0.0, 0.0, 3)]
+    assert t._side_slack(ref, 1.0, 10.0) < 0.0   # 最狭点で落ちる
+    t2 = _tac(lane_room_aware=True, lane_span_pts=0)
+    t2._blockers = t._blockers
+    assert t2._side_slack(ref, 1.0, 10.0) > 0.0  # その点だけ見れば通る
+
+
+def test_rival_on_the_line_blocks_a_side_that_has_no_room():
+    """線上(lat=0)の相手は**どちらの側にも**効く。従来版はここが穴だった。"""
+    t_old = _tac(lane_room_aware=False)
+    t_old._blockers = [(4.0, 0.0, 0.0, 3)]
+    # side*lat == 0 なので従来版は「どちらの側も塞がれていない」と答えてしまう
+    assert t_old._side_blocked(_ref([1.4] * 8, [-1.4] * 8), 1.0, 10.0) is False
+    # room 版は幅で判定するので、狭ければ塞がれていると答える
+    t = _tac(lane_room_aware=True)
+    t._blockers = [(4.0, 0.0, 0.0, 3)]
+    assert t._side_blocked(_ref([1.4] * 8, [-1.4] * 8), 1.0, 10.0) is True
+    assert t._side_blocked(_ref([2.6] * 8, [-2.6] * 8), 1.0, 10.0) is False
+
+
+def test_no_blocker_at_all_is_not_blocked():
+    ref = _ref([2.2] * 8, [-3.6] * 8)
+    t = _tac(lane_room_aware=True)
+    t._blockers = []
+    assert t._side_slack(ref, 1.0, 10.0) is None
+    assert t._side_blocked(ref, 1.0, 10.0) is False
+
+
+def test_defaults_are_unchanged():
+    cfg = TacticsConfig()
+    assert cfg.pass_min_gap_m == 0.0
+    assert cfg.lane_room_aware is False
