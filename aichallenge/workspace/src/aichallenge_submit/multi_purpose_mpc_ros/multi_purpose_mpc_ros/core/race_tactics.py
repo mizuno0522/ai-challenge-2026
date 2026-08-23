@@ -209,6 +209,11 @@ class RaceTactics:
         #    処置が**何回・何秒**触ったかは、A/B の希釈率そのものなので tick で数える。
         self.overlap_hold_sec = 0.0    # 並走保持に居た総秒
         self.overlap_hold_n = 0        # そのエピソード数
+        # ⚠️【有効秒・2026-08-24】保持は `_target_offset` を**書き換えない**だけなので、
+        #    目標が既に 0.0 なら「0を保つ」＝ BASE と**まったく同じ指令**＝無処置。
+        #    実測（A/B 16本の診断17標本）**10/17 が off=+0.00/+0.00**。
+        #    発火秒ではなく**この有効秒**が A/B の被覆率の分母になる。
+        self.overlap_hold_eff_sec = 0.0
         self._clock = 0.0              # update の積算時刻（エピソードの切れ目の判定用）
         self._overlap_last = -9e9
 
@@ -386,6 +391,8 @@ class RaceTactics:
                     self.overlap_hold_n += 1
                 self._overlap_last = self._clock
                 self.overlap_hold_sec += dt
+                if abs(self._target_offset) > 0.05:
+                    self.overlap_hold_eff_sec += dt
                 self._ramp(dt)   # _target_offset は書き換えない＝いまの寄せを保つ
                 return (float("inf"), self.offset,
                         self._diag(None, float("inf"), ["並走保持"]))

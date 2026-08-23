@@ -770,6 +770,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 # `並走保持` の grep 件数では被覆率を測れない。tick 積算をそのまま出す。
                 + (f" | 並走保持 {self._tactics.overlap_hold_n}回/"
                    f"{self._tactics.overlap_hold_sec:.1f}秒"
+                   f"(有効{self._tactics.overlap_hold_eff_sec:.1f}秒)"
                    if not self._use_bt_tactics else ""))
         # 走行中に重みを差し替えられるようにする（再ビルド無しで A/B するため）
         for name in ("w_cte", "w_head", "w_speed", "w_prog", "w_obs", "sigma_steer"):
