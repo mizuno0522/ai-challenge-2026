@@ -148,15 +148,22 @@ def analyse(run_dir, n):
     r["rivals"] = {}
     # 【通過時の実測横分離・2026-08-25】閾値統一（r_safe_lat 1.8 / pass_clearance 1.7 →
     # lane_min_clearance+0.15=1.45）の合格線。**下げた結果「通ったが 1.30 を割った」を
-    # 捕まえる唯一の量**。並走中（|Δs|<2.0m）の全サンプルで ego と相手の参照線横位置の差を取る。
+    # 捕まえる唯一の量**。
     # ⚠️ BT の TRUE_rival_clearance は使わない（BT は MPPI 構成では影・
     #    [[bt_tactics_are_a_shadow_under_mppi]]）。ここは mcap の位置だけから出す。
-    # ⚠️ 横位置は参照線基準の符号つき。中心間の横差 = |lat_e - lat_r|。物理限界 1.30 = 半幅の和。
-    kSideBySideM = 2.0
+    # ⚠️【参照線基準は不合格・2026-08-25 陽性対照で判明】最初の版は参照線の横位置の差
+    #    |lat_e - lat_r| で測ったが、cloud run53 で最小 0.00m（s=0＝継ぎ目）、ローカルで
+    #    0.01-0.03m が出た。中心間 0.00 は物理的にありえない。折り目と高曲率で最近傍点の
+    #    接線が食い違うため。**自車の車体座標系**（odom のヨー）で相手を回し、
+    #    縦 |along|<2.0 のとき横 |lat| を取る。これなら投影の誤りが入らない。
+    # ⚠️ 重なり窓は 2.5m。バンパー接触は中心間 ≈2.06m（車長）で起きるので 2.0 だと
+    #    追突の瞬間が窓の外に落ちる（050254 の発進 crash 2件がこれで「真横10m」と出た）。
+    kSideBySideM = 2.5
     kPhysicalMinM = 1.30
-    ego_lat_all = lat_of(ego[:, 1], ego[:, 2])
+    yaw = ego[:, 4]
+    cy, sy = np.cos(yaw), np.sin(yaw)
     ego_s_mod = np.mod(es, L)
-    sep_all = []          # (t, s, sep, rival)
+    sep_all = []          # (t, s, sep, rival, along)
     for k, q in sorted(veh.items()):
         xi = np.interp(t + ego[0, 0], q[:, 0], q[:, 1])
         yi = np.interp(t + ego[0, 0], q[:, 0], q[:, 2])
@@ -164,17 +171,28 @@ def analyse(run_dir, n):
             continue
         rs = unwrap(s_of(q[:, 1], q[:, 2]))
         r["rivals"][k] = (rs[-1] - rs[0]) / L
-        # 並走サンプル（ego の時刻へ補間した相手位置で評価）
-        r_s = s_of(xi, yi)
-        ds = r_s - ego_s_mod
-        ds = np.where(ds < -L / 2, ds + L, np.where(ds > L / 2, ds - L, ds))
-        side = np.abs(ds) < kSideBySideM
-        if side.any():
-            r_lat = lat_of(xi[side], yi[side])
-            sep = np.abs(ego_lat_all[side] - r_lat)
-            for tt, ss, sp in zip(t[side], ego_s_mod[side], sep):
-                sep_all.append((float(tt), float(ss), float(sp), k))
+        dx, dy = xi - ego[:, 1], yi - ego[:, 2]
+        along = cy * dx + sy * dy
+        latd = np.abs(-sy * dx + cy * dy)
+        side = np.abs(along) < kSideBySideM
+        for tt, ss, sp, al in zip(t[side], ego_s_mod[side], latd[side], along[side]):
+            sep_all.append((float(tt), float(ss), float(sp), k, float(al)))
     r["sep_n"] = len(sep_all)
+    r["sep_all"] = sep_all
+    # 【真横と追突を分ける・2026-08-25】|along|<2.0 は真後ろ（along≈1.9, lat≈0 ＝ バンパー接触）も
+    # 含む。通過の横余裕は **真横 |along|<1.0** で見る。追突は別の量（1.39ピンの接触分類）。
+    abeam = [x for x in sep_all if abs(x[4]) < 1.0]
+    r["abeam_n"] = len(abeam)
+    if abeam:
+        ab = np.array([x[2] for x in abeam])
+        r["abeam_min"] = float(ab.min())
+        r["abeam_p10"] = float(np.percentile(ab, 10))
+        r["abeam_ok_pct"] = 100.0 * float(np.mean(ab >= kPhysicalMinM))
+        dt_med = float(np.median(np.diff(t))) if len(t) > 2 else 0.0
+        r["abeam_bad_sec"] = float(np.sum(ab < kPhysicalMinM)) * dt_med
+    else:
+        r["abeam_min"] = r["abeam_p10"] = r["abeam_ok_pct"] = None
+        r["abeam_bad_sec"] = 0.0
     if sep_all:
         sp = np.array([x[2] for x in sep_all])
         k_min = int(sp.argmin())
@@ -184,7 +202,6 @@ def analyse(run_dir, n):
         r["sep_min_rival"] = sep_all[k_min][3]
         r["sep_p10"] = float(np.percentile(sp, 10))
         r["sep_ok_pct"] = 100.0 * float(np.mean(sp >= kPhysicalMinM))
-        # 1.30 を割ったサンプル数 → 秒（ego サンプル間隔で換算）
         dt_med = float(np.median(np.diff(t))) if len(t) > 2 else 0.0
         r["sep_bad_sec"] = float(np.sum(sp < kPhysicalMinM)) * dt_med
     else:
@@ -217,6 +234,7 @@ def analyse(run_dir, n):
     pin = (v > 1.30) & (v < 1.48)
     r["pin_traffic"] = r["pin_wall"] = r["start_pin"] = 0.0
     r["pin_by_s"] = collections.Counter()
+    pin_onsets = []
     k = 0
     while k < len(t):
         if not pin[k]:
@@ -227,6 +245,7 @@ def analyse(run_dir, n):
             j += 1
         dur = dt[k:j].sum()
         if dur > 1.0:
+            pin_onsets.append(float(t[k]))
             near = dmin[max(0, k - 30):k + 1].min()
             if near < 3.0:
                 r["pin_traffic"] += dur
@@ -240,6 +259,41 @@ def analyse(run_dir, n):
             if t[k] < 20.0:
                 r["start_pin"] += dur
         k = max(j, k + 1)
+
+    # 【crash × 横分離の突き合わせ・2026-08-25】停止規則は「大きさ」でなく「機構」で書く
+    # （[[local_crash_noise_floor_is_0_to_30s]]: 同一挙動4本で crash 0〜30秒）。
+    # 「近く通した瞬間に当たった」だけを捕まえる: crash の ±2秒に横分離 <1.45 の並走があるか。
+    # ⚠️ penalty_events の race_time はレース時計、t は bag 起点。直近の罰ピン開始時刻で位置合わせする
+    #    （crash 罰は必ず 1.39m/s ピンを作るので、±5秒以内の最寄りピン開始を crash 時刻とみなす）。
+    r["crash_x_sep"] = []
+    det = None
+    for cand in (os.path.join(run_dir, str(n), "d1-result-details.json"),
+                 os.path.join(run_dir, str(n), "d1", "d1-result-details.json")):
+        if os.path.exists(cand):
+            det = cand
+            break
+    if det:
+        try:
+            import json
+            ev = json.load(open(det)).get("penalty_events") or []
+        except Exception:
+            ev = []
+        for e in ev:
+            if not isinstance(e, dict) or e.get("kind") != "crash":
+                continue
+            rt = float(e.get("race_time", -1))
+            # bag 起点との位置合わせ: 最寄りのピン開始（±5秒）
+            cands = [o for o in pin_onsets if abs(o - rt) <= 5.0]
+            tc = min(cands, key=lambda o: abs(o - rt)) if cands else None
+            win = [x for x in sep_all if tc is not None and abs(x[0] - tc) <= 2.0]
+            # 型は「中心間距離が最小のサンプル」の縦位置で決める。
+            # 真横（|along|<1.0）で最小なら「近く通した接触」、そうでなければ追突型。
+            # ⚠️ 窓内に真横サンプルが1つでもあれば真横型、とすると発進の追突を誤分類する。
+            best = min(win, key=lambda x: math.hypot(x[4], x[2]), default=None)
+            near = None if best is None else float(math.hypot(best[4], best[2]))
+            near_lat = None if best is None else best[2]
+            near_along = None if best is None else best[4]
+            r["crash_x_sep"].append((rt, tc, near, e.get("duration", 0.0), near_lat, near_along, None if best is None else best[3]))
 
     # 低速エピソードの失点（6.9m/s 基準）
     r["ep_loss"] = r["ep_traffic"] = r["ep_solo"] = 0.0
@@ -346,19 +400,39 @@ def show(rs):
     print("  ・到達t は改修前 9.7-15.5s。据え置き案では相手が外れるまで待つので**後ろへ動くのが正常**。")
     print("    到達t が動かないまま①だけ改善していたら、効いているのは寄せの抑制ではない。")
     print("\n" + "=" * 100)
-    print("5. 通過時の実測横分離（|Δs|<2.0m の並走サンプル・中心間・参照線基準）")
-    print(f"{'run':>5} {'並走n':>6} {'最小m':>7} {'p10':>6} {'>=1.30の割合':>12} {'<1.30の秒':>9} "
-          f"{'最小の時刻':>9} {'最小のs':>8} {'相手':>4} {'判定':>8}")
+    print("5. 通過時の実測横分離（車体座標系・中心間。真横=|along|<1.0m ／ 重なり=|along|<2.5m）")
+    print(f"{'run':>16} {'真横n':>6} {'真横最小':>8} {'真横p10':>7} {'>=1.30':>7} {'<1.30秒':>7} "
+          f"| {'重なりn':>7} {'最小':>5} {'p10':>5} {'<1.30秒':>7} {'最小t':>6} {'s':>4} {'相手':>3} {'判定':>7}")
     for r in rs:
         if r["sep_n"] == 0:
-            print(f"{str(r['run']):>5} {0:6d}  並走なし＝未測定")
+            print(f"{str(r['run']):>16} {0:6d}  並走なし＝未測定")
             continue
-        ok = r["sep_ok_pct"]
-        j = "✅100%" if ok >= 100.0 - 1e-9 else ("❌割込" if r["sep_min"] < 1.30 else "—")
-        print(f"{str(r['run']):>5} {r['sep_n']:6d} {r['sep_min']:7.2f} {r['sep_p10']:6.2f} "
-              f"{ok:11.1f}% {r['sep_bad_sec']:9.1f} {r['sep_min_t']:9.1f} {r['sep_min_s']:8.0f} "
-              f"{str(r['sep_min_rival']):>4} {j:>8}")
+        if r["abeam_n"] == 0:
+            ab = f"{0:6d} {'—':>8} {'—':>7} {'—':>7} {'—':>7}"
+            j = "真横なし"
+        else:
+            ab = (f"{r['abeam_n']:6d} {r['abeam_min']:8.2f} {r['abeam_p10']:7.2f} "
+                  f"{r['abeam_ok_pct']:6.1f}% {r['abeam_bad_sec']:7.1f}")
+            j = "✅100%" if r["abeam_ok_pct"] >= 100.0 - 1e-9 else "❌割込"
+        print(f"{str(r['run']):>16} {ab} | {r['sep_n']:7d} {r['sep_min']:5.2f} {r['sep_p10']:5.2f} "
+              f"{r['sep_bad_sec']:7.1f} {r['sep_min_t']:6.1f} {r['sep_min_s']:4.0f} "
+              f"{str(r['sep_min_rival']):>3} {j:>7}")
+    # crash × 横分離
+    if any(r.get("crash_x_sep") for r in rs):
+        print("\n  --- crash × 横分離（±2秒の最小・1.45 未満なら「近く通した瞬間の接触」）---")
+        for r in rs:
+            for rt, tc, near, du, nl, na, rv in r.get("crash_x_sep", []):
+                if tc is None:
+                    tag = "未対応(ピン無し)"
+                elif near is None:
+                    tag = "重なり無し(相手2.5m以上先)＝追突型・閾値の話ではない"
+                elif abs(na) < 1.0:
+                    tag = f"真横型 {rv} 横{nl:.2f}m 縦{na:+.2f}m " + ("★1.45未満＝近く通した接触" if nl < 1.45 else "1.45以上")
+                else:
+                    tag = f"追突型 {rv} 横{nl:.2f}m 縦{na:+.2f}m ＝閾値の話ではない"
+                print(f"  {str(r['run']):>16} crash race_t={rt:6.1f} bag_t={tc if tc is None else round(tc,1)} 罰{du:5.1f}s  {tag}")
     print("  合格: >=1.30 が 100%。物理限界 1.30 = 半幅の和。**下げた閾値で「通ったが割った」を捕まえる唯一の量**。")
+    print("  定義: 自車の車体座標系で相手を回し、縦 |along|<2.0m のときの横 |lat|（参照線基準は継ぎ目で壊れるので不採用）。")
     print("  ⚠️ V2X の位置は量子化が粗い（最大 ~0.1m）ので、1.30-1.40 の帯は灰色として読むこと。")
     print("  ⚠️ 並走n=0 は合格ではなく**未測定**（相手と並ばなかっただけ）。")
 
