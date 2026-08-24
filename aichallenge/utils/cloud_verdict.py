@@ -51,6 +51,16 @@ def s_of(x, y):
     return REFS[((REFXY[:, 0] - x[:, None]) ** 2 + (REFXY[:, 1] - y[:, None]) ** 2).argmin(1)]
 
 
+def lat_of(x, y):
+    """参照線からの符号つき横位置[m]（左が正）。③の陽性対照その2に使う。"""
+    j = ((REFXY[:, 0] - x[:, None]) ** 2 + (REFXY[:, 1] - y[:, None]) ** 2).argmin(1)
+    j2 = np.minimum(j + 1, len(REFXY) - 1)
+    tx = REFXY[j2, 0] - REFXY[j, 0]
+    ty = REFXY[j2, 1] - REFXY[j, 1]
+    n = np.hypot(tx, ty) + 1e-9
+    return ((x - REFXY[j, 0]) * (-ty) + (y - REFXY[j, 1]) * tx) / n
+
+
 def unwrap(s):
     o = s.copy()
     off = 0.0
@@ -140,6 +150,18 @@ def analyse(run_dir, n):
         if w.any():
             r["d2_min"] = float(rd["d2"][w].min())
     r["start25"] = float(np.interp(25.0, t, es - es[0]))
+    # ③陽性対照その2: 発進窓(走行0-30m = start_dash_end_m)で寄せが**実際に出たか**。
+    # ⚠️ これを見ないと「最接近だけ改善して寄せを殺しただけ」を合格にしてしまう
+    #    （[[overlap_hold_holds_a_zero_target]]: 保持型は 0 を保って無処置になる）。
+    #    指令ではなく実現した横位置で測る（指令が出ても追従できなければ意味がないため）。
+    win = (es - es[0] <= 30.0)
+    if win.any():
+        el = lat_of(ego[win, 1], ego[win, 2])
+        k = np.abs(el).argmax()
+        r["dash_peak"] = float(el[k])
+        r["dash_t"] = float(t[win][k])
+    else:
+        r["dash_peak"] = r["dash_t"] = None
 
     # 罰ピン区間の分類（発生1秒前に他車<3m なら接触、そうでなければ壁）
     pin = (v > 1.30) & (v < 1.48)
@@ -246,13 +268,25 @@ def show(rs):
     print("  ⚠️ 脱出相に入らなければ全部 0 になる。0 は「合格」ではなく「未測定」")
     print("\n" + "=" * 100)
     print("4. 発進③ の基準値")
-    print(f"{'run':>5} {'d2最接近(5-16s)':>16} {'判定':>10} {'発進25s進行m':>14}")
+    print(f"{'run':>5} {'①d2最接近':>10} {'判定':>8} {'②寄せの実現ピーク':>17} {'到達t':>7} "
+          f"{'判定':>8} {'発進25s進行m':>13}")
     for r in rs:
-        d = r["d2_min"]
-        j = "—" if d is None else ("★接触域" if d < 2.064 else "clear")
-        print(f"{r['run']:5d} {('%.2f' % d) if d else 'n/a':>16} {j:>10} {r['start25']:14.1f}")
-    print("  改修前の実測: 13走行中9本が <2.064m・最接近時の縦gap 0.55-0.69m＝真横")
-    print("  ③の合格: 全走行で >2.2m かつ applied_offset が窓内で満額到達（両方見ること）")
+        d, pk = r["d2_min"], r["dash_peak"]
+        j1 = "—" if d is None else ("★接触域" if d < 2.064 else ("clear" if d > 2.2 else "灰色"))
+        # 改修前の実測ピークは 1.93-4.19m（6/6）。1.2 を割ったら寄せが潰れている。
+        j2 = ("—" if pk is None else
+              "✅出た" if abs(pk) >= 1.8 else
+              "灰色" if abs(pk) >= 1.2 else "❌寄せ死")
+        print(f"{r['run']:5d} {('%.2f' % d) if d else 'n/a':>10} {j1:>8} "
+              f"{('%+.2f' % pk) if pk is not None else 'n/a':>17} "
+              f"{('%.1f' % r['dash_t']) if r['dash_t'] is not None else '—':>7} {j2:>8} "
+              f"{r['start25']:13.1f}")
+    print("  改修前の実測: ①13走行中9本が <2.064m・最接近時の縦gap 0.55-0.69m＝真横")
+    print("                ②寄せの実現ピークは -2.1〜-4.1m（指令 -2.30m は出ていた）")
+    print("  ③の合格は**①②の同時達成**: ①>2.2m かつ ②|ピーク|>=1.8m（改修前は6/6が1.93-4.19m）。")
+    print("  ⚠️ ①だけ良くなって②が 0 に潰れていたら、それは**寄せを殺しただけ**で不合格。")
+    print("  ・到達t は改修前 9.7-15.5s。据え置き案では相手が外れるまで待つので**後ろへ動くのが正常**。")
+    print("    到達t が動かないまま①だけ改善していたら、効いているのは寄せの抑制ではない。")
 
 
 def pair(a, b):
