@@ -118,6 +118,17 @@ def rival_dist(ego, veh):
 def analyse(run_dir, n):
     log = os.path.join(run_dir, f"autoware({n}).log")
     bag = os.path.join(run_dir, f"rosbag2_autoware({n}).mcap")
+    # 【ローカル走行も同じ器で読む・2026-08-24】③の合格条件は機構量2つで、
+    # ローカルの3台グリッドでも同じ量が測れる（このハーネスは発進とグリッド依存の
+    # 機構専用なので、③はまさにここで測るのが筋）。
+    # ⚠️ 相手はクラウドと別物（P2 はフル Autoware のクローン）なので、**クラウドの
+    #    基準値をそのまま当てないこと**。ローカルは必ず両腕を走らせて比較する。
+    if not os.path.exists(log):
+        alt_log = os.path.join(run_dir, str(n), "d1", "autoware.log")
+        alt_bag = os.path.join(run_dir, str(n), "d1", "rosbag2_autoware",
+                               "rosbag2_autoware_0.mcap")
+        if os.path.exists(alt_log):
+            log, bag = alt_log, alt_bag
     ego, veh, cmd = load_bag(bag)
     t = ego[:, 0] - ego[0, 0]
     v = ego[:, 3]
@@ -250,7 +261,7 @@ def show(rs):
         # 健全域は実測 29.9-30.2Hz。CPU が足りない走行は 25-28Hz へ落ちる
         # （[[reboot_restores_control_rate]]）。29.0 を割ったら A/B に使わない。
         warn = " ⚠️周期低下＝A/B不可" if r["hz"] and r["hz"] < 29.0 else ""
-        print(f"{r['run']:5d} {r['dur']:7.1f} {r['laps']:6.2f} {r['v_mean']:7.2f} "
+        print(f"{str(r['run']):>5} {r['dur']:7.1f} {r['laps']:6.2f} {r['v_mean']:7.2f} "
               f"{r['v1']:7.1f} {r['v4']:7.1f} {hz:>8} {riv:>22}{warn}")
     print("\n" + "=" * 100)
     print("2. 失点台帳")
@@ -258,7 +269,7 @@ def show(rs):
           f"{'低速失点':>9} {'交通':>8} {'単独':>8} {'ピンのs帯上位':>20}")
     for r in rs:
         top = " ".join(f"s{s}:{x:.0f}" for s, x in r["pin_by_s"].most_common(3))
-        print(f"{r['run']:5d} {r['pin']:9.1f} {r['pin_traffic']:9.1f} {r['pin_wall']:8.1f} "
+        print(f"{str(r['run']):>5} {r['pin']:9.1f} {r['pin_traffic']:9.1f} {r['pin_wall']:8.1f} "
               f"{r['ep_loss']:9.1f} {r['ep_traffic']:8.1f} {r['ep_solo']:8.1f} {top:>20}")
     print("\n" + "=" * 100)
     print("3. 脱出ラッチ①② の陽性対照")
@@ -268,7 +279,7 @@ def show(rs):
         pct = f"{r['fwd_roomy']}/{r['fwd_fire']}" + (
             f" ({100*r['fwd_roomy']/r['fwd_fire']:.0f}%)" if r["fwd_fire"] else "")
         ok = "✅0" if r["latch_same_sec"] == 0 else f"❌{r['latch_same_sec']}"
-        print(f"{r['run']:5d} {ok:>15} {r['abort']:10d} {r['suppress_new']:7d} "
+        print(f"{str(r['run']):>5} {ok:>15} {r['abort']:10d} {r['suppress_new']:7d} "
               f"{r['suppress_old']:7d} {r['fwd_fire']:7d} {pct:>14} {r['escape']:12d}")
     print("  合格: 同一秒=0 かつ 🚧発火のうち空き>=1.0m が 0%（改修前は 59%）")
     print("  ⚠️ 脱出相に入らなければ全部 0 になる。0 は「合格」ではなく「未測定」")
@@ -285,7 +296,7 @@ def show(rs):
         j2 = ("—" if pk is None else
               "✅出た" if abs(pk) >= 1.8 else
               "灰色" if abs(pk) >= 1.2 else "❌寄せ死")
-        print(f"{r['run']:5d} {('%.2f' % d) if d else 'n/a':>10} {j1:>8} "
+        print(f"{str(r['run']):>5} {('%.2f' % d) if d else 'n/a':>10} {j1:>8} "
               f"{('%+.2f' % pk) if pk is not None else 'n/a':>17} "
               f"{('%.1f' % r['dash_t']) if r['dash_t'] is not None else '—':>7} {j2:>8} "
               f"{r['start25']:13.1f}")
@@ -313,11 +324,14 @@ def main():
     ap.add_argument("run_dir")
     ap.add_argument("runs", nargs="+", help="走行番号。'A vs B' で2本比較")
     a = ap.parse_args()
+    # ⚠️ ローカル走行は `20260824-225832` 形式なので int にしない（クラウドは番号）
+    def _id(x):
+        return int(x) if x.isdigit() else x
     if "vs" in a.runs:
         i = a.runs.index("vs")
-        ns = [int(x) for x in a.runs[:i] + a.runs[i + 1:]]
+        ns = [_id(x) for x in a.runs[:i] + a.runs[i + 1:]]
     else:
-        ns = [int(x) for x in a.runs]
+        ns = [_id(x) for x in a.runs]
     rs = [analyse(a.run_dir, n) for n in ns]
     show(rs)
     if "vs" in a.runs and len(rs) == 2:

@@ -888,6 +888,18 @@ void BtNavigatorNode::init_behavior_tree()
   // スタートダッシュ中、真横レイで見た障害物と車体側面のあいだに残す距離[m]。
   blackboard_->set("param_start_dash_wall_keep_m",
                    this->declare_parameter<double>("start_dash_wall_keep_m", 0.5));
+  // 【③ 寄せ先に真横の相手が居るあいだは寄せを育てない・2026-08-24】
+  // `start_dash_target` は側と振幅の**定数を返すだけ**で他車を一切見ない。註釈は
+  // 「d2 がその横位置に来る時点で縦は +3.0m 先で接触距離 2.064m の外」と書いていたが、
+  // 13走行の実測がこれを反証する（ピアの解析・run50-55 + 過去7本）:
+  //     t=5..16s の d2 最接近が接触域(<2.064m)に入った走行 **9/13**（1.27-1.94m）
+  //     最接近時の縦gap 0.55-0.69m ＝ **真横**、横差 1.63-1.72m
+  //     ＝ 自車が -2.30m へ動くあいだに d2 自身が -3.54 → -2.37 と**左へ寄ってくる**
+  //        （相手がラインへ合流する）。相手が動くので固定の幾何では守れない。
+  // この箱[m]（|縦| と |横| の両方）に相手が居るあいだ寄せを**据え置く**。
+  // 0.0 で無効（既定＝挙動不変）。側も振幅も変えない。
+  blackboard_->set("param_start_dash_hold_box_m",
+                   this->declare_parameter<double>("start_dash_hold_box_m", 0.0));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
   start_dash_boost_min_offset_m_ =
     this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
@@ -1392,6 +1404,12 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double nearest_rival_dist = std::numeric_limits<double>::max();
   double nearest_rival_long = 0.0;
   double nearest_rival_lat = 0.0;
+  // ③ 発進の寄せの据え置き判定（詳細は param_start_dash_hold_box_m のコメント）
+  // ⚠️ bb_double はこの位置より後で定義されるので使えない（同種の註釈が :1917 にもある）
+  double sd_hold_box = 0.0;
+  blackboard_->get("param_start_dash_hold_box_m", sd_hold_box);
+  bool sd_block_left = false, sd_block_right = false;
+  double sd_block_long = 0.0, sd_block_lat = 0.0;
   // 【前方だけの最寄り・2026-08-12 race104 で追加】pin は「前進を絞る」機構なので、
   // 発動条件には **前に車が居ること** を要求する。詳細は下の pin 判定のコメント。
   double nearest_ahead_dist = std::numeric_limits<double>::max();
@@ -1424,6 +1442,23 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
     {
       const double d_real = std::hypot(vx_pos - ego_x, vy_pos - ego_y);
       const double long_rel = ego_cos * (vx_pos - ego_x) + ego_sin * (vy_pos - ego_y);
+      // ③ 発進の寄せ: 側ごとに「箱の中に居るか」を集める（continue の前で取ること）。
+      if (sd_hold_box > 0.0) {
+        const double lat_rel_sd = -ego_sin * (vx_pos - ego_x) + ego_cos * (vy_pos - ego_y);
+        if (std::abs(long_rel) <= sd_hold_box && std::abs(lat_rel_sd) <= sd_hold_box) {
+          if (lat_rel_sd >= 0.0) {
+            sd_block_left = true;
+            sd_block_lat = (std::abs(sd_block_lat) < 1e-9) ? lat_rel_sd : sd_block_lat;
+          } else {
+            sd_block_right = true;
+            sd_block_lat = (std::abs(sd_block_lat) < 1e-9) ? lat_rel_sd : sd_block_lat;
+          }
+          if (std::abs(long_rel) < std::abs(sd_block_long) ||
+              std::abs(sd_block_long) < 1e-9) {
+            sd_block_long = long_rel;
+          }
+        }
+      }
       if (d_real < nearest_rival_dist) {
         nearest_rival_dist = d_real;
         nearest_rival_long = long_rel;
@@ -1724,6 +1759,11 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
       }
     }
   }
+  // ③ 発進の寄せ: 側ごとの「真横に相手が居る」を渡す。判定は action_nodes 側で側と突き合わせる。
+  blackboard_->set("start_dash_block_left", sd_block_left);
+  blackboard_->set("start_dash_block_right", sd_block_right);
+  blackboard_->set("start_dash_block_long", sd_block_long);
+  blackboard_->set("start_dash_block_lat", sd_block_lat);
   blackboard_->set("vehicle_pin_active", pin_active_);
   blackboard_->set("vehicle_pin_dist",
                    (nearest_rival_dist > 900.0) ? -1.0 : nearest_rival_dist);

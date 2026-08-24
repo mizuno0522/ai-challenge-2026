@@ -58,6 +58,7 @@ x-autoware-base: &autoware-base
     # 側の判定に走路幅を使う（相手の向こうに残る幅で見る）。false=従来（既定）
     - MPPI_LANE_ROOM_AWARE=${MPPI_LANE_ROOM_AWARE:-true}
     - ESCAPE_FWD_GATE=${ESCAPE_FWD_GATE:-0.9}
+    - START_DASH_HOLD=${START_DASH_HOLD:-2.5}
     - ESCAPE_REV_SKIP=${ESCAPE_REV_SKIP:-1.0}
     # MPPI の戦術判断: true=bt_navigator に一本化（既定） / false=自前 RaceTactics
     - MPPI_USE_BT_TACTICS=${MPPI_USE_BT_TACTICS:-false}

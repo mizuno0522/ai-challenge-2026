@@ -264,6 +264,10 @@
         <param name="escape_forward_clear_gate_m" value="$(env ESCAPE_FWD_GATE 0.9)" type="float"/>
         <param name="escape_reverse_blocked_skip_on_abort"
                value="$(env ESCAPE_REV_SKIP 1.0)" type="float"/>
+        <!-- 【③ 発進の寄せの据え置き・2026-08-24】寄せ先の側の箱[m]に相手が居るあいだ
+             applied_offset を据え置く。0.0 で無効。yaml と同値にしておくこと
+             （yaml の後に置くのでこちらが勝つ。A/B のために env を通してある）。 -->
+        <param name="start_dash_hold_box_m" value="$(env START_DASH_HOLD 2.5)" type="float"/>
         <!-- 層を減らす A/B のスイッチ。yaml の後に置いて上書きする。 -->
         <param name="enable_overtake" value="$(var enable_overtake)"/>
         <param name="enable_stuck_recovery" value="$(var enable_stuck_recovery_bt)"/>

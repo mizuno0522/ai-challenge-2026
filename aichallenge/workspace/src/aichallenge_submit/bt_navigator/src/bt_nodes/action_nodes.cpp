@@ -382,6 +382,37 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
   return (side >= 0.0 ? 1.0 : -1.0) * amp;
 }
 
+// 【③ 寄せ先に真横の相手が居るあいだは寄せを育てない・2026-08-24】
+//
+// `start_dash_target` は側と振幅の**定数を返すだけ**で他車を一切入力に取らない。
+// 上の註釈は「d2 がその横位置に来る時点で縦は +3.0m 先で接触距離 2.064m の外」と
+// 書いているが、**13走行の実測がこれを反証する**（ピアの解析・run50-55 + 過去7本）:
+//     t=5..16s の d2 最接近が接触域(<2.064m)に入った走行 **9/13**（1.27-1.94m）
+//     最接近時の縦gap **0.55-0.69m ＝ 真横**、横差 1.63-1.72m
+// グリッドは毎回同一（自車 lat-0.12 / d3 +4.01m 真正面 / d2 +1.04m 右 lat-3.54）で、
+// **自車が -2.30m へ動くあいだに d2 自身が -3.54 → -2.37 と左へ寄ってくる**
+// （相手がラインへ合流する）。相手が動くので、固定の幾何では守れない。
+// run51/52/55 はこれで s≈40 に 10.0秒の罰速度（1.39ピンの37%が s=20-40 帯）。
+//
+// 処置は「**側も振幅も変えず、育てる速度だけ止める**」: 寄せ先の側の箱
+// （|縦| と |横| が hold_box[m] 以内）に V2X 車が居るあいだ applied_offset を**据え置き**、
+// 外れたら通常のレート制限で満額まで伸ばす。
+// ⚠️ 0 へ戻すのではない（戻すと相手の居ない側の壁へ振れる）。**いまの値を保つ**。
+// ⚠️ ここは「寄せを殺す」方向に働きうる。合格条件は**機構量2つの同時達成**で見ること:
+//    ①t=5..16s の d2 最接近 > 2.2m ②発進窓の横位置ピーク |>=1.8m|（改修前は 6/6 で 1.93-4.19m）。
+//    ①だけ改善して②が潰れていたら、それは寄せを殺しただけ
+//    （[[overlap_hold_holds_a_zero_target]] と同じ「無処置で合格」型）。
+// ⚠️ NPC は V2X に載らないので**この判定には現れない**。だから側と振幅は触らない
+//    （真正面の NPC を外すという本来の目的は無条件の寄せが担う）。
+bool start_dash_side_held(const BT::Blackboard::Ptr & bb, double sd)
+{
+  if (get_bb_double(bb, "param_start_dash_hold_box_m", 0.0) <= 1e-3) { return false; }
+  bool left = false, right = false;
+  bb->get("start_dash_block_left", left);
+  bb->get("start_dash_block_right", right);
+  return sd >= 0.0 ? left : right;
+}
+
 double low_speed_corner_target(
   const BT::Blackboard::Ptr & bb, const Trajectory & traj,
   double ego_x, double ego_y, double ego_speed)
@@ -1754,12 +1785,25 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
     const double sd = start_dash_target(config().blackboard);
     if (std::abs(sd) > std::abs(ls_target)) {
       ls_target = sd;
-      static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
-      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
-                           "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
-                           "（走行%.1fm, 前車gap=%.2fm）",
-                           sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
-                           get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+      if (start_dash_side_held(config().blackboard, sd)) {
+        // 寄せ先に真横の相手が居る。**いまの値を保つ**（0 へ戻さない）。
+        ls_target = get_bb_double(config().blackboard, "applied_offset", 0.0);
+        static rclcpp::Clock sh_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), sh_clock, 1000,
+                             "🅿️ 発進の寄せを据え置き: 寄せ先(%s)に相手 "
+                             "(縦%+.2fm 横%+.2fm)。いまの %.2fm を保つ",
+                             sd >= 0.0 ? "左" : "右",
+                             get_bb_double(config().blackboard, "start_dash_block_long", 0.0),
+                             get_bb_double(config().blackboard, "start_dash_block_lat", 0.0),
+                             ls_target);
+      } else {
+        static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
+                             "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
+                             "（走行%.1fm, 前車gap=%.2fm）",
+                             sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
+                             get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+      }
     }
   }
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
@@ -2044,12 +2088,25 @@ BT::NodeStatus FollowVehicleAction::tick()
     const double sd = start_dash_target(config().blackboard);
     if (std::abs(sd) > std::abs(ls_target)) {
       ls_target = sd;
-      static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
-      RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
-                           "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
-                           "（走行%.1fm, 前車gap=%.2fm）",
-                           sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
-                           get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+      if (start_dash_side_held(config().blackboard, sd)) {
+        // 寄せ先に真横の相手が居る。**いまの値を保つ**（0 へ戻さない）。
+        ls_target = get_bb_double(config().blackboard, "applied_offset", 0.0);
+        static rclcpp::Clock sh_clock(RCL_STEADY_TIME);
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), sh_clock, 1000,
+                             "🅿️ 発進の寄せを据え置き: 寄せ先(%s)に相手 "
+                             "(縦%+.2fm 横%+.2fm)。いまの %.2fm を保つ",
+                             sd >= 0.0 ? "左" : "右",
+                             get_bb_double(config().blackboard, "start_dash_block_long", 0.0),
+                             get_bb_double(config().blackboard, "start_dash_block_lat", 0.0),
+                             ls_target);
+      } else {
+        static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
+        RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
+                             "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
+                             "（走行%.1fm, 前車gap=%.2fm）",
+                             sd, get_bb_double(config().blackboard, "start_distance_m", 0.0),
+                             get_bb_double(config().blackboard, "front_vehicle_gap", -1.0));
+      }
     }
   }
   double applied = get_bb_double(config().blackboard, "applied_offset", 0.0);
