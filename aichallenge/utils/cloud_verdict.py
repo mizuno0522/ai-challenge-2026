@@ -165,7 +165,7 @@ def analyse(run_dir, n):
 
     # 罰ピン区間の分類（発生1秒前に他車<3m なら接触、そうでなければ壁）
     pin = (v > 1.30) & (v < 1.48)
-    r["pin_traffic"] = r["pin_wall"] = 0.0
+    r["pin_traffic"] = r["pin_wall"] = r["start_pin"] = 0.0
     r["pin_by_s"] = collections.Counter()
     k = 0
     while k < len(t):
@@ -183,6 +183,12 @@ def analyse(run_dir, n):
             else:
                 r["pin_wall"] += dur
             r["pin_by_s"][int(np.mod(es[k], L) // 20) * 20] += dur
+            # 発進窓で罰を食ったか。③の評価はこれで層別する。
+            # ⚠️ 2.064m は**幾何の接触域**であって罰の閾値ではない。実測では
+            #    最接近 1.86m は罰なし・1.74-1.80m は罰あり＝境界は 1.80-1.86m の間。
+            #    「最接近が接触域に入った」ではなく「**罰が出たか**」で分けること。
+            if t[k] < 20.0:
+                r["start_pin"] += dur
         k = max(j, k + 1)
 
     # 低速エピソードの失点（6.9m/s 基準）
@@ -272,7 +278,9 @@ def show(rs):
           f"{'判定':>8} {'発進25s進行m':>13}")
     for r in rs:
         d, pk = r["d2_min"], r["dash_peak"]
-        j1 = "—" if d is None else ("★接触域" if d < 2.064 else ("clear" if d > 2.2 else "灰色"))
+        j1 = ("—" if d is None else
+              ("★罰%.0fs" % r["start_pin"]) if r["start_pin"] > 0 else
+              "clear" if d > 2.2 else "接触域だが罰なし")
         # 改修前の実測ピークは 1.93-4.19m（6/6）。1.2 を割ったら寄せが潰れている。
         j2 = ("—" if pk is None else
               "✅出た" if abs(pk) >= 1.8 else
