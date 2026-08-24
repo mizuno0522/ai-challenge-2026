@@ -164,6 +164,7 @@ def analyse(run_dir, n):
     cy, sy = np.cos(yaw), np.sin(yaw)
     ego_s_mod = np.mod(es, L)
     sep_all = []          # (t, s, sep, rival, along)
+    overlap_entries = []  # (t0, s0, rival, 10秒の進行m)
     for k, q in sorted(veh.items()):
         xi = np.interp(t + ego[0, 0], q[:, 0], q[:, 1])
         yi = np.interp(t + ego[0, 0], q[:, 0], q[:, 2])
@@ -177,8 +178,42 @@ def analyse(run_dir, n):
         side = np.abs(along) < kSideBySideM
         for tt, ss, sp, al in zip(t[side], ego_s_mod[side], latd[side], along[side]):
             sep_all.append((float(tt), float(ss), float(sp), k, float(al)))
+        # 【主1: 並走に入った瞬間から10秒の進行距離・2026-08-25 事前登録】
+        # 入口 = その相手との重なり(|along|<2.5)が False→True に変わった ego サンプル。
+        # 窓は**固定長 10秒**（エピソード長で条件づけると [[overlap_hold_holds_a_zero_target]] の
+        # コライダーになる）。V2X の量子化で出入りがちらつくので、直前の離脱から 1.0秒未満の
+        # 再進入は同じエピソードとして数えない（デバウンス。窓の起点は最初の進入のまま）。
+        ent = np.where(side & ~np.concatenate([[False], side[:-1]]))[0]
+        last_exit_t = -1e9
+        for k0 in ent:
+            if k0 == 0:
+                continue
+            if t[k0] - last_exit_t < 1.0:
+                # 直前の離脱時刻を更新して継続扱い
+                pass
+            else:
+                t0 = float(t[k0])
+                if t0 + 10.0 <= t[-1]:
+                    prog = float(np.interp(t0 + 10.0, t, es) - es[k0])
+                    overlap_entries.append((t0, float(ego_s_mod[k0]), k, prog))
+            # この進入エピソードの離脱時刻
+            j = k0
+            while j < len(side) and side[j]:
+                j += 1
+            last_exit_t = float(t[min(j, len(t) - 1)])
     r["sep_n"] = len(sep_all)
     r["sep_all"] = sep_all
+    r["ov_entries"] = overlap_entries
+    if overlap_entries:
+        pr = np.array([x[3] for x in overlap_entries])
+        r["ov_n"] = len(pr)
+        r["ov_prog_mean"] = float(pr.mean())
+        r["ov_prog_med"] = float(np.median(pr))
+        r["ov_prog_min"] = float(pr.min())
+        r["ov_prog_sum"] = float(pr.sum())
+    else:
+        r["ov_n"] = 0
+        r["ov_prog_mean"] = r["ov_prog_med"] = r["ov_prog_min"] = r["ov_prog_sum"] = None
     # 【真横と追突を分ける・2026-08-25】|along|<2.0 は真後ろ（along≈1.9, lat≈0 ＝ バンパー接触）も
     # 含む。通過の横余裕は **真横 |along|<1.0** で見る。追突は別の量（1.39ピンの接触分類）。
     abeam = [x for x in sep_all if abs(x[4]) < 1.0]
@@ -190,9 +225,11 @@ def analyse(run_dir, n):
         r["abeam_ok_pct"] = 100.0 * float(np.mean(ab >= kPhysicalMinM))
         dt_med = float(np.median(np.diff(t))) if len(t) > 2 else 0.0
         r["abeam_bad_sec"] = float(np.sum(ab < kPhysicalMinM)) * dt_med
+        r["abeam_sec"] = len(ab) * dt_med
     else:
         r["abeam_min"] = r["abeam_p10"] = r["abeam_ok_pct"] = None
         r["abeam_bad_sec"] = 0.0
+        r["abeam_sec"] = 0.0
     if sep_all:
         sp = np.array([x[2] for x in sep_all])
         k_min = int(sp.argmin())
@@ -423,6 +460,23 @@ def show(rs):
         print(f"{str(r['run']):>16} {ab} | {r['sep_n']:7d} {r['sep_min']:5.2f} {r['sep_p10']:5.2f} "
               f"{r['sep_bad_sec']:7.1f} {r['sep_min_t']:6.1f} {r['sep_min_s']:4.0f} "
               f"{str(r['sep_min_rival']):>3} {j:>7}")
+    # 主1: 並走入口から10秒の進行距離
+    print("\n  --- 主1: 並走（|along|<2.5）に入った瞬間から **固定10秒** の進行距離（入口固定・エピソード長で条件づけない）---")
+    # ⚠️ 主1 は「真横滞在」と**必ず並べて**読む。相手が減速して走り去った分も進行に入るので、
+    #    真横n（滞在）が増えたまま主1 が増えていたら「並走が長引いただけ」（昨夜の LAT145 は真横n 1.3-2.4倍）。
+    print(f"  {'run':>16} {'入口n':>5} {'平均m':>7} {'中央m':>7} {'最小m':>7} {'合計m':>8} | "
+          f"{'真横n':>6} {'真横秒':>6} {'真横p10':>7} {'真横<1.30秒':>10}   参考: 満速6.9m/s なら 69m")
+    for r in rs:
+        ab = (f"{r['abeam_n']:6d} {r['abeam_sec']:6.1f} {r['abeam_p10']:7.2f} {r['abeam_bad_sec']:10.1f}"
+              if r.get("abeam_n") else f"{0:6d} {'—':>6} {'—':>7} {'—':>10}")
+        if r["ov_n"] == 0:
+            print(f"  {str(r['run']):>16} {0:5d}  並走なし＝未測定 | {ab}")
+            continue
+        print(f"  {str(r['run']):>16} {r['ov_n']:5d} {r['ov_prog_mean']:7.1f} {r['ov_prog_med']:7.1f} "
+              f"{r['ov_prog_min']:7.1f} {r['ov_prog_sum']:8.1f} | {ab}")
+    print("  ⚠️ 主1 が増えても 真横n が増えたままなら「並走が長引いただけ」。主1 は真横n と必ず並べて読む。")
+    print("  ⚠️ 窓の終わりが走行終了を超える入口は除外。1.0秒未満の再進入はデバウンス（起点は最初の進入）。")
+    print("  ⚠️ 相手が減速して自車がそのまま走り去った場合も「進行」に入る＝抜き切りだけの量ではない。事前登録どおり読むこと。")
     # crash × 横分離
     if any(r.get("crash_x_sep") for r in rs):
         print("\n  --- crash × 横分離（±2秒の最小・1.45 未満なら「近く通した瞬間の接触」）---")
