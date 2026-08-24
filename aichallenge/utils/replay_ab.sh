@@ -23,6 +23,15 @@ AB_LABEL=${AB_LABEL:-ON}
 NPZ=${NPZ:-/output/race49_rivals.npz}
 STARTAT=${STARTAT:-292}      # 窓の中央（記録 t=305.3-326.7 の中心 316 に自車の通過を載せる）
 TO=${TO:-240}
+# ⚠️【2026-08-24】`output/` は利用者のディスク整理で消える。npz が消えると**他車ゼロの
+#    単独走行**になり、しかも当時は再生の出力を捨てていたので**無言で12本を失った**。
+#    原本は退避先に置き、毎回コピーしてから始める。
+ASSET=${ASSET:-/home/mizuno/aichallenge-archive/_assets/race49_rivals.npz}
+if [ ! -f "output/$(basename "$ASSET")" ]; then
+    cp -a "$ASSET" output/ || { echo "❌ npz が無い: $ASSET" >&2; exit 1; }
+    echo "npz を復元した: output/$(basename "$ASSET")"
+fi
+cp -a aichallenge/utils/replay_rivals.py output/ 2>/dev/null
 MAN="output/replay_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MAN"
 echo "manifest: $MAN  ($AB_VAR: $AB_OFF vs $AB_ON / start-at $STARTAT / RACES=$RACES)"
@@ -45,7 +54,8 @@ race() {
     make awsim-request-start >/dev/null 2>&1
     LOG_DIR="$LD" ROS_DOMAIN_ID=1 \
         CMD="python3 /output/replay_rivals.py $NPZ --start-at $STARTAT" \
-        docker compose run -T --rm --no-deps autoware-command >/dev/null 2>&1 &
+        docker compose run -T --rm --no-deps autoware-command \
+        >"output/replay_$(basename "$LD").log" 2>&1 &
     local RPID=$!
     RUN=$(find output -maxdepth 1 -mindepth 1 -type d -name '[0-9]*-[0-9]*' \
         -printf '%T@ %f\n' | sort -rn | head -1 | cut -d' ' -f2)
@@ -70,7 +80,25 @@ try:
     d=json.load(open('output/$RUN/result-summary.json'))
     print('%.2f'%[x for x in d['vehicles'] if x['vehicle_number']==1][0]['lap_count'])
 except Exception: print('NA')" 2>/dev/null)
-    printf '%s\t%s\t%sHz\t%s周\n' "$RUN" "$LBL" "$hz" "$laps" | tee -a "$MAN"
+    # ★陽性対照（2026-08-24）: 相手が本当に居たか。0 なら**そのバッチは無効**なので即止める。
+    #   [[positive_control_not_firing_count]]: 機構の生死は発火数で確認する。1本 0.1秒。
+    local nv
+    nv=$(python3 -c "
+from mcap.reader import make_reader
+try:
+    with open('output/$RUN/d1/rosbag2_autoware/rosbag2_autoware_0.mcap','rb') as f:
+        s=make_reader(f).get_summary()
+        ch={c.id:c.topic for c in s.channels.values()}
+        print(sum(n for i,n in s.statistics.channel_message_counts.items()
+                  if ch.get(i)=='/v2x/vehicle_positions'))
+except Exception: print(-1)" 2>/dev/null)
+    if [ "${nv:-0}" -le 0 ]; then
+        printf '%s\t%s\t%sHz\t%s周\t❌他車ゼロ(v2x=%s)\n' "$RUN" "$LBL" "$hz" "$laps" "$nv" | tee -a "$MAN"
+        echo "❌ 他車が1台も居ない（v2x=$nv）。再生が失敗している。中断する" >&2
+        BAD=9
+        return
+    fi
+    printf '%s\t%s\t%sHz\t%s周\tv2x=%s\n' "$RUN" "$LBL" "$hz" "$laps" "$nv" | tee -a "$MAN"
     # 劣化の自動検出（2本続いたら中断）
     if [ "$hz" != "NA" ] && awk "BEGIN{exit !($hz < 29.5)}"; then
         BAD=$((BAD + 1))

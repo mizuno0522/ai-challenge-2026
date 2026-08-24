@@ -85,7 +85,24 @@ try:
     d=json.load(open('output/$RUN/result-summary.json'))
     print([x for x in d['vehicles'] if x['vehicle_number']==1][0]['lap_count'])
 except Exception: print('NA')" 2>/dev/null)
-    printf '%s\t%s\t%sHz\t%s周\n' "$RUN" "$LBL" "$hz" "$laps" | tee -a "$MAN"
+    # ★陽性対照（2026-08-24）: 相手が本当に居たか。決定論ハーネスで**他車ゼロの12本**を
+    #   無言で失った事故を受けて、実車バッチにも入れる（相手コンテナが落ちても気づけないため）。
+    local nv
+    nv=$(python3 -c "
+from mcap.reader import make_reader
+try:
+    with open('output/$RUN/d1/rosbag2_autoware/rosbag2_autoware_0.mcap','rb') as f:
+        s=make_reader(f).get_summary()
+        ch={c.id:c.topic for c in s.channels.values()}
+        print(sum(n for i,n in s.statistics.channel_message_counts.items()
+                  if ch.get(i)=='/v2x/vehicle_positions'))
+except Exception: print(-1)" 2>/dev/null)
+    if [ "${nv:-0}" -le 0 ]; then
+        printf '%s\t%s\t%sHz\t%s周\t❌他車ゼロ(v2x=%s)\n' "$RUN" "$LBL" "$hz" "$laps" "$nv" | tee -a "$MAN"
+        echo "❌ 他車が1台も居ない（v2x=$nv）。相手が起動していない。中断する" >&2
+        exit 1
+    fi
+    printf '%s\t%s\t%sHz\t%s周\tv2x=%s\n' "$RUN" "$LBL" "$hz" "$laps" "$nv" | tee -a "$MAN"
 }
 
 # 【単一腕モード・2026-08-24】A/B ではなく**同じ設定を N 本**走らせる。
