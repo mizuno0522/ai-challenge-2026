@@ -336,10 +336,17 @@ def analyse(run_dir, n):
     r["abort"] = len(re.findall("後退を打ち切り前進で向きを直す", txt))
     r["suppress_new"] = len(re.findall("打ち切ると動ける方向が無くなるので後退を続ける", txt))
     r["suppress_old"] = len(re.findall("後退は打ち切らない", txt))
-    fwd = [float(x) for x in re.findall(r"🚧 前方 ([0-9.]+)m \(<", txt)]
-    r["fwd_fire"] = len(fwd)
-    r["fwd_roomy"] = sum(1 for x in fwd if x >= 1.0)
+    # ⚠️ 🚧（前進の速度を出さない）は BT 軌道の点速度を 0 にするだけで、MPPI 構成では
+    #    executor が ESCAPE_FWD_SPEED 定数で走るため**車に届かない**（影）。
+    #    [[bt_tactics_are_a_shadow_under_mppi]]。ここでは数えない。
     r["escape"] = len(re.findall("スタックを検知", txt))
+    # 生きている側（core/escape_executor.py）の陽性対照:
+    #   FWD 相が動かないまま切り替わった回数（travelled<0.10m）、クールダウンで要求を捨てた回数
+    seg = re.findall(r"Escape phase switched (FWD->REV|REV->FWD) \(segment elapsed=([0-9.]+)s, travelled=([0-9.]+)m", txt)
+    r["fwd_dead"] = sum(1 for d, _, tr in seg if d == "FWD->REV" and float(tr) < 0.10)
+    r["fwd_dead_sec"] = sum(float(el) for d, el, tr in seg if d == "FWD->REV" and float(tr) < 0.10)
+    r["cooldown_drop"] = len(re.findall("still in cooldown; ignoring", txt))
+    r["escape_fin"] = len(re.findall("Reverse escape finished", txt))
     return r
 
 
@@ -365,17 +372,16 @@ def show(rs):
         print(f"{str(r['run']):>5} {r['pin']:9.1f} {r['pin_traffic']:9.1f} {r['pin_wall']:8.1f} "
               f"{r['ep_loss']:9.1f} {r['ep_traffic']:8.1f} {r['ep_solo']:8.1f} {top:>20}")
     print("\n" + "=" * 100)
-    print("3. 脱出ラッチ①② の陽性対照")
-    print(f"{'run':>5} {'🧭と🚧が同一秒':>15} {'🧭打ち切り':>10} {'新抑止':>7} {'旧抑止':>7} "
-          f"{'🚧発火':>7} {'うち空き>=1.0m':>14} {'スタック検知':>12}")
+    print("3. 脱出の陽性対照（生きている経路だけ）")
+    print(f"{'run':>16} {'🧭打ち切り':>9} {'新抑止':>6} {'旧抑止':>6} {'スタック検知':>10} {'脱出完了':>7} "
+          f"{'FWD空振り回':>10} {'同 秒':>6} {'冷却で破棄':>9}")
     for r in rs:
-        pct = f"{r['fwd_roomy']}/{r['fwd_fire']}" + (
-            f" ({100*r['fwd_roomy']/r['fwd_fire']:.0f}%)" if r["fwd_fire"] else "")
-        ok = "✅0" if r["latch_same_sec"] == 0 else f"❌{r['latch_same_sec']}"
-        print(f"{str(r['run']):>5} {ok:>15} {r['abort']:10d} {r['suppress_new']:7d} "
-              f"{r['suppress_old']:7d} {r['fwd_fire']:7d} {pct:>14} {r['escape']:12d}")
-    print("  合格: 同一秒=0 かつ 🚧発火のうち空き>=1.0m が 0%（改修前は 59%）")
-    print("  ⚠️ 脱出相に入らなければ全部 0 になる。0 は「合格」ではなく「未測定」")
+        print(f"{str(r['run']):>16} {r['abort']:9d} {r['suppress_new']:6d} {r['suppress_old']:6d} "
+              f"{r['escape']:10d} {r['escape_fin']:7d} {r['fwd_dead']:10d} {r['fwd_dead_sec']:6.1f} {r['cooldown_drop']:9d}")
+    print("  ①（🧭×前方空き）: BT が要求する**方向**を変える＝生きている。合格は 打ち切り が 0 に近づくこと（脱出相に入らなければ未測定）。")
+    print("  ⚠️ 旧版にあった「🧭と🚧が同一秒」「🚧発火の空き」は**影の統計**（🚧は BT 軌道の速度を 0 にするだけで車に届かない）。削除した。")
+    print("  FWD空振り = executor が FWD 相を travelled<0.10m で切り替えた回数と、その待ち秒（run53 は 2.5秒で 0.05m）。")
+    print("  冷却で破棄 = `still in cooldown; ignoring` の回数（[[giveup_cooldown_is_dead_time]] と同型）。どちらも executor 側の直しの対照。")
     print("\n" + "=" * 100)
     print("4. 発進③ の基準値")
     print(f"{'run':>5} {'①d2最接近':>10} {'判定':>8} {'②寄せの実現ピーク':>17} {'到達t':>7} "
