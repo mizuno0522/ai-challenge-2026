@@ -121,6 +121,10 @@ private:
   // やめ、この判断に従うようにするための出力（詳細は on_timer 参照）。
   rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr pub_boost_permitted_;
   double boost_clearance_m_ = 15.0;
+  // 【前方に低速車が居るあいだはブーストを撃たない・2026-08-24】距離だけでは足りず
+  // **相手の速度**が要る（グリッドは 4.01m 空いていても相手が這っている）。0 で無効。
+  double boost_front_slow_gap_m_ = 15.0;
+  double boost_front_slow_speed_mps_ = 3.0;
   // 【スタートのブーストはグリッド位置で決める・2026-08-04】
   // スタート窓では前方クリアランスを免除している（グリッドは車間3.7mなので絶対に
   // 成立しないため）。ただしその免除は「前が空いている」ときに意味があるもので、

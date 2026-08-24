@@ -68,7 +68,7 @@ class TacticsConfig:
     #    狙った効果そのものは測れていない＝実ハーネスで再評価する余地は残る。
     trigger_dist: float = 14.0     # [m] この車間以内で始動を検討する
     commit_time: float = 0.6       # [s] これだけ追従してから仕掛ける（相手を見極める）
-    pass_clearance: float = 1.7    # [m] 抜く相手との必要横クリアランス（車幅1.45+余白）
+    pass_clearance: float = 1.7    # [m] ⚠️1.45 は A/B 不採用（主指標が逆に動いた・2026-08-25）
     offset_min: float = 1.0        # [m] これ未満は「別のライン」にならない
     max_offset: float = 2.5        # [m] 走路に収まる上限
     offset_rate: float = 2.5       # [m/s] 横シフトのランプ速度
@@ -132,7 +132,6 @@ class TacticsConfig:
     lane_room_aware: bool = True
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
-    side_hysteresis_m: float = 0.0
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
     # 2x2（仕掛け距離 × この旗）で測ると**両方の主効果が負で交互作用も無い**:
@@ -145,14 +144,11 @@ class TacticsConfig:
     # ランプは offset_rate=2.5m/s で 0.9m を 0.36秒で終える。実測でも
     # OVERTAKE 451tick 中 cap が効いたのは **18tick(4%)** だけだった。
     # True にすれば動くが、複雑さに見合う効果は無い。
-    overtake_acc_until_clear: bool = False
     finish_margin: float = 3.0     # [m] 相手がこれだけ後方に下がったら完了
     # 横に寄り切ったが `pass_clearance` に届いていないときに守る縦の車間[m]。
     # 0.0 で無効（既定・従来どおり cap=inf）。詳細は update() の該当箇所。
-    ramped_min_gap_m: float = 0.0
     # 追い越し中に相手より遅い速度を指令しない（車間は開かないが縮みもしない）。
     # False で従来どおり。詳細は update() の該当箇所。
-    no_fallback_while_passing: bool = True
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
     side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
     # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
@@ -193,6 +189,19 @@ class TacticsConfig:
     # 始動を禁じると「相手が遅いほど追い越せない」逆転になる。ガードの本意は
     # 「壁で停止/スピン中に仕掛けない」なので、絶対下限だけ残す。
     min_speed_floor: float = 1.2   # [m/s] 真に止まっているときは仕掛けない
+    # 【前が這っているなら自車の低速は「前のせい」・2026-08-24 クラウド run58 で確認】
+    # `min_speed_floor` は自車の**実速度**を見るので、前が這っているときに
+    # **自己強化のデッドロック**を作る:
+    #     前が 0.8m/s → ACC が cap=1.3 → 自車 0.68 → v<1.2 で「停止中」→ 着手拒否
+    #     → 抜かないので前が退かない → 自車は速くならない → 永久に拒否
+    # 実測（run58 t=100・s=244-250）: `FOLLOW lead=4.0m/0.8m/s cap=1.3 見送り[停止中]`
+    # が **15.5秒**（失点14.7m）。同型の停滞は run56/58 で再現。
+    # ⚠️ 床の本意は「壁で停止/スピン中に仕掛けない」（上のコメント）。**前が居て、その前が
+    #    這っている**なら、その解釈は当たらない。むしろ横へ出るのが唯一の解であり、
+    #    待っても状況は変わらない（[[parked_rival_is_the_top_loss]]: 相手が0なら
+    #    「相手速度を下限にする」系の機構は全部0になる）。
+    # lead の速度がこの値[m/s]以下なら、自車の低速では着手を止めない。0.0 で無効。
+    stalled_lead_floor_skip: float = 1.2
     max_head_err: float = 0.6      # [rad] 方位が乱れているときは仕掛けない
     abort_speed: float = 1.0       # [m/s] 追い越し中にこれ未満へ失速したら…
     abort_time: float = 1.5        # [s]   …これだけ続いたら中断
@@ -257,6 +266,10 @@ class RaceTactics:
         self._last_side = 0.0      # 直前に選んだ抜く側（ヒステリシス用）
         self._blockers = []        # 進路を塞いでいる相手すべて (ds, lat, speed)
         self.lane_pick_sec = 0.0   # lane_pick が側を変えた/寄せを止めた総秒（被覆率）
+        self.floor_skip_sec = 0.0  # 「前が這っているので床を外した」総秒（陽性対照）
+        self.floor_skip_narrow_sec = 0.0  # そのうち「幅不足」も立っていた秒（取り分の上限を測る）
+        self.narrow_passable_sec = 0.0    # 幅不足で拒否したが**物理的には通れた**秒（★主指標）
+        self.narrow_blocked_sec = 0.0     # 幅不足で拒否し、実際に通れなかった秒（正しい拒否）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -489,46 +502,14 @@ class RaceTactics:
             # 「ACC の無い区間」が長くなるので、この副作用が効いてくる。
             # 横に寄り切るまでは FOLLOW と同じ cap を残し、寄り切ってから開放する。
             cap = float("inf")
-            if cfg.overtake_acc_until_clear and lead is not None and not (abort or done):
-                g, llat, lspd = lead
-                sep = abs(ego_lat - llat)
-                # 開放条件は2つ。どちらかで足りる:
-                #   1) 実際に横の間隔が取れた（これが本来の目的）
-                #   2) 指令した横シフトを出し切った（走路の都合で 1 に届かない場合の
-                #      逃げ道。ここを塞ぐと [[pass_needs_more_separation_than_we_can_make]]
-                #      の「作れない分離を待ち続ける」に落ちて永久に開放されない）
-                ramped = abs(self.offset - self._target_offset) <= 1e-3
-                if sep < cfg.pass_clearance and not ramped:
-                    target_gap = cfg.min_gap + cfg.time_gap * v
-                    cap = max(0.0, lspd + cfg.gap_kp * (g - target_gap))
-                    # 【追い越し中は相手より遅くならない・2026-08-23】既定 False ＝従来動作。
-                    # ⚠️ 利用者の観察「減速しすぎ。他チームはもっと高速で横から抜いていく」。
-                    #    機構: target_gap = 3.0 + 0.45v で **v=8 なら 6.6m**。実 gap が
-                    #    それより小さいと `cap < 相手速度` になり、**横へ出る前に後ろへ下がる**。
-                    #    ＝「下がる → 横へ出る → 抜く」の順になり、その往復ぶん遅い。
-                    # memory: race62_top_team_close_quarters（上位は近いほど線に寄る）／
-                    #         gap_is_traffic_robustness_not_pace（上位は8m以内に52.6%居る）
-                    # ⚠️ 追突防止は**詰めない**ことで足りる。**下がる**必要はない。
-                    #    相手の速度を下限にすれば、車間は開かないが縮みもしない。
-                    if cfg.no_fallback_while_passing:
-                        cap = max(cap, lspd)
-                elif sep < cfg.pass_clearance and cfg.ramped_min_gap_m > 0.0:
-                    # 【寄り切ったが横がまだ足りないときの縦の保護・2026-08-23】
-                    # 既定 0.0 ＝ 従来どおり（cap は inf のまま）。
-                    # ⚠️ 上の `ramped` の逃げ道は**前方衝突の保護まで外している**。
-                    #    実測（クラウド run31 t=83）: off=-0.80/-0.80 ＝ ramped=True だが
-                    #    横の間隔 0.80m は **車幅 1.30m 未満で重なったまま**。それでも
-                    #    cap=inf になり、**8.20m → 1.53m まで加速しながら詰めて衝突**した
-                    #    （+0.7 → +0.8 → +0.4 → -0.3、直前までブレーキ無し）。
-                    #    以後 1.39m/s の罰速度に10秒張り付き、run31 の罰速帯25秒のうち
-                    #    18.7秒がこの型だった。
-                    # ⚠️ MPPI は bt_navigator の 🛑EmergencyStop を**購読していない**ので、
-                    #    ここを抜けると前方衝突の保護が**ひとつも残らない**。
-                    # ⚠️ 完全に塞ぐと [[pass_needs_more_separation_than_we_can_make]] の
-                    #    「作れない分離を待ち続けて永久に開放されない」に戻る。そこで
-                    #    **横の待ちは解放したまま、縦の車間だけ**を守る：目標車間を
-                    #    ramped_min_gap_m まで詰めてよいが、そこから先は相手の速度に合わせる。
-                    cap = max(0.0, lspd + cfg.gap_kp * (g - cfg.ramped_min_gap_m))
+            # ⚠️【2026-08-24 削除】ここには `overtake_acc_until_clear` に囲まれた
+            #    追い越し中の ACC ブロックがあった。この旗は **env にも yaml にも無く
+            #    恒久 False** で、中の `no_fallback_while_passing`（既定 True）と
+            #    `ramped_min_gap_m` は**生まれてから一度も実行されていない**
+            #    （[[dead_knobs_are_a_pattern]] / [[ramped_min_gap_is_unreachable]]）。
+            #    「配線はあるのに枝の入れ子で死んでいる」形で、FAST リリースの効果を
+            #    誤って帰属させた原因でもあるので、丸ごと消す。**挙動は変わらない。**
+            #    縦の保護が要るなら、下の到達可能な `pass_min_gap_m` の枝で行う。
             # 【A: 到達可能な縦の保護・2026-08-24】上のブロックは
             # `overtake_acc_until_clear`（恒久 False・env 無し）に閉じ込められていて
             # **一度も実行されない**。ここは**その外**なので必ず評価される。
@@ -648,11 +629,11 @@ class RaceTactics:
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
         # 相手が線の近くに居るときは前回の側を保つ。符号だけで決め直すと、
         # 相手が数cm揺れただけで目標が 2*stalk_offset 振れる（上のコメント参照）。
-        if cfg.side_hysteresis_m > 0.0 and abs(lat) < cfg.side_hysteresis_m \
-                and self._last_side != 0.0:
-            side = self._last_side
-        else:
-            side = 1.0 if lat <= 0.0 else -1.0
+        # ⚠️【2026-08-24 削除】ここには `side_hysteresis_m` によるヒステリシスがあったが、
+        #    既定 0.0 で**一度も有効化されたことがない**死に設定だった
+        #    （[[ramped_min_gap_is_unreachable]]）。読み違いの元になるので消す。
+        #    側の振れを抑えるなら、相手の占有を見る room 版（`lane_room_aware`）が本筋。
+        side = 1.0 if lat <= 0.0 else -1.0
         room = self._side_room(ref, ego_wp, side)
         other = self._side_room(ref, ego_wp, -side)
         swap = other > room + 0.5   # 相手側でも明確に広ければそちらへ
@@ -724,13 +705,37 @@ class RaceTactics:
         if self._since < cfg.commit_time:
             reasons.append("見極め中")
         if room < need:
-            reasons.append(f"幅不足{room:.2f}/{need:.2f}")
+            # 【slack を添える・2026-08-25 ピアの指摘】「幅不足→0」を合格線にするとき、
+            # **物理的に通れない場面（slack<0）で拒否するのは正しい**ので、そこまで
+            # 0 にしてはいけない。room/need だけでは「通れる場面で拒否したのか」
+            # 「通れないから拒否したのか」が切れないので、相手の所の残り幅を出す。
+            sl = self._side_slack(ref, side, cfg.lane_pick_m) \
+                if cfg.lane_pick_m > 0.0 else None
+            if sl is None:
+                reasons.append(f"幅不足{room:.2f}/{need:.2f}")
+            else:
+                reasons.append(f"幅不足{room:.2f}/{need:.2f}(slack{sl:+.2f})")
+                if sl >= 0.0:
+                    # ★主指標: 通れるのに拒否した秒。ここが 0 になるのが合格。
+                    self.narrow_passable_sec += dt
+                else:
+                    self.narrow_blocked_sec += dt
         if gain < cfg.ot_gain_min:
             reasons.append(f"速度差不足{gain:.1f}")
         if kappa_ahead > self._kappa_limit(gain):
             reasons.append(f"曲率{kappa_ahead:.3f}>{self._kappa_limit(gain):.3f}")
         if v < cfg.min_speed_floor:
-            reasons.append("停止中")
+            # 前が這っているなら自車の低速は「前のせい」なので床を外す（上のコメント）
+            if lead is not None and cfg.stalled_lead_floor_skip > 0.0 \
+                    and lead[2] <= cfg.stalled_lead_floor_skip:
+                self.floor_skip_sec += dt
+                # ⚠️ ピアの指摘（2026-08-25）: 「停止中」は「幅不足」と**併発**することが多い
+                #    （run53: `見送り[幅不足1.45/1.60・停止中]`）。床を外しても幅で止まるなら
+                #    この処置の取り分はゼロ。**外した秒のうち幅も足りていない割合**を数える。
+                if room < need:
+                    self.floor_skip_narrow_sec += dt
+            else:
+                reasons.append("停止中")
         if abs(head) > cfg.max_head_err:
             reasons.append("方位乱れ")
 

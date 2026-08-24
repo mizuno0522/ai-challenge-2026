@@ -146,6 +146,17 @@ def analyse(run_dir, n):
 
     # 他車
     r["rivals"] = {}
+    # 【通過時の実測横分離・2026-08-25】閾値統一（r_safe_lat 1.8 / pass_clearance 1.7 →
+    # lane_min_clearance+0.15=1.45）の合格線。**下げた結果「通ったが 1.30 を割った」を
+    # 捕まえる唯一の量**。並走中（|Δs|<2.0m）の全サンプルで ego と相手の参照線横位置の差を取る。
+    # ⚠️ BT の TRUE_rival_clearance は使わない（BT は MPPI 構成では影・
+    #    [[bt_tactics_are_a_shadow_under_mppi]]）。ここは mcap の位置だけから出す。
+    # ⚠️ 横位置は参照線基準の符号つき。中心間の横差 = |lat_e - lat_r|。物理限界 1.30 = 半幅の和。
+    kSideBySideM = 2.0
+    kPhysicalMinM = 1.30
+    ego_lat_all = lat_of(ego[:, 1], ego[:, 2])
+    ego_s_mod = np.mod(es, L)
+    sep_all = []          # (t, s, sep, rival)
     for k, q in sorted(veh.items()):
         xi = np.interp(t + ego[0, 0], q[:, 0], q[:, 1])
         yi = np.interp(t + ego[0, 0], q[:, 0], q[:, 2])
@@ -153,6 +164,34 @@ def analyse(run_dir, n):
             continue
         rs = unwrap(s_of(q[:, 1], q[:, 2]))
         r["rivals"][k] = (rs[-1] - rs[0]) / L
+        # 並走サンプル（ego の時刻へ補間した相手位置で評価）
+        r_s = s_of(xi, yi)
+        ds = r_s - ego_s_mod
+        ds = np.where(ds < -L / 2, ds + L, np.where(ds > L / 2, ds - L, ds))
+        side = np.abs(ds) < kSideBySideM
+        if side.any():
+            r_lat = lat_of(xi[side], yi[side])
+            sep = np.abs(ego_lat_all[side] - r_lat)
+            for tt, ss, sp in zip(t[side], ego_s_mod[side], sep):
+                sep_all.append((float(tt), float(ss), float(sp), k))
+    r["sep_n"] = len(sep_all)
+    if sep_all:
+        sp = np.array([x[2] for x in sep_all])
+        k_min = int(sp.argmin())
+        r["sep_min"] = float(sp[k_min])
+        r["sep_min_t"] = sep_all[k_min][0]
+        r["sep_min_s"] = sep_all[k_min][1]
+        r["sep_min_rival"] = sep_all[k_min][3]
+        r["sep_p10"] = float(np.percentile(sp, 10))
+        r["sep_ok_pct"] = 100.0 * float(np.mean(sp >= kPhysicalMinM))
+        # 1.30 を割ったサンプル数 → 秒（ego サンプル間隔で換算）
+        dt_med = float(np.median(np.diff(t))) if len(t) > 2 else 0.0
+        r["sep_bad_sec"] = float(np.sum(sp < kPhysicalMinM)) * dt_med
+    else:
+        r["sep_min"] = r["sep_min_t"] = r["sep_min_s"] = r["sep_p10"] = None
+        r["sep_min_rival"] = None
+        r["sep_ok_pct"] = None
+        r["sep_bad_sec"] = 0.0
 
     # ③ 発進: t=5..16s の d2 最接近
     r["d2_min"] = None
@@ -306,6 +345,22 @@ def show(rs):
     print("  ⚠️ ①だけ良くなって②が 0 に潰れていたら、それは**寄せを殺しただけ**で不合格。")
     print("  ・到達t は改修前 9.7-15.5s。据え置き案では相手が外れるまで待つので**後ろへ動くのが正常**。")
     print("    到達t が動かないまま①だけ改善していたら、効いているのは寄せの抑制ではない。")
+    print("\n" + "=" * 100)
+    print("5. 通過時の実測横分離（|Δs|<2.0m の並走サンプル・中心間・参照線基準）")
+    print(f"{'run':>5} {'並走n':>6} {'最小m':>7} {'p10':>6} {'>=1.30の割合':>12} {'<1.30の秒':>9} "
+          f"{'最小の時刻':>9} {'最小のs':>8} {'相手':>4} {'判定':>8}")
+    for r in rs:
+        if r["sep_n"] == 0:
+            print(f"{str(r['run']):>5} {0:6d}  並走なし＝未測定")
+            continue
+        ok = r["sep_ok_pct"]
+        j = "✅100%" if ok >= 100.0 - 1e-9 else ("❌割込" if r["sep_min"] < 1.30 else "—")
+        print(f"{str(r['run']):>5} {r['sep_n']:6d} {r['sep_min']:7.2f} {r['sep_p10']:6.2f} "
+              f"{ok:11.1f}% {r['sep_bad_sec']:9.1f} {r['sep_min_t']:9.1f} {r['sep_min_s']:8.0f} "
+              f"{str(r['sep_min_rival']):>4} {j:>8}")
+    print("  合格: >=1.30 が 100%。物理限界 1.30 = 半幅の和。**下げた閾値で「通ったが割った」を捕まえる唯一の量**。")
+    print("  ⚠️ V2X の位置は量子化が粗い（最大 ~0.1m）ので、1.30-1.40 の帯は灰色として読むこと。")
+    print("  ⚠️ 並走n=0 は合格ではなく**未測定**（相手と並ばなかっただけ）。")
 
 
 def pair(a, b):

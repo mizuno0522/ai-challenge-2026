@@ -148,6 +148,23 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 閉ループの通過試験（この w_cte=150 の下で）: 800 不通過 / 30000 は 2.3〜2.4秒で通過
             # （横 1.62m）/ 60000 は避けすぎて 9.6秒・2.7m/s。詳細は core/mppi.py の w_obs。
             w_obs=self.declare_parameter("w_obs", 30000.0).value,
+            # 【他車楕円の横半径・2026-08-25 1.8 → 1.45】同じ「横の隙間」を測る値が
+            # 3箇所で食い違っていた:
+            #     r_safe_lat 1.8（ここ・コスト） / pass_clearance 1.7（着手ゲート）
+            #     lane_min_clearance 1.30（物理＝両車の半幅の和）
+            #   作れる分離は約1.0m（[[pass_needs_more_separation_than_we_can_make]]）で
+            #   **物理的に通れる 1.30 を越えても 1.8 まで罰する**ため、
+            #   「通るより止まるほうがコストが安い」構造になっていた。
+            # 1.45 = lane_min_clearance 1.30 + 0.15（横の追従誤差 p90 0.121m を覆う）。
+            # ⚠️ 追突側に効きうる。合格は機構量（幅不足秒→0 / **通過時の実測横分離 >=1.30 が100%**）で、
+            #    グリッドで crash が出たら即戻す。「出なかったから安全」とは読まない。
+            # ⚠️ `pass_clearance` と**同時でないと効かない**（片方だけ下げても、もう片方が止める）。
+            # ⚠️【2026-08-25 A/B 不採用】1.45 へ揃える案を ABBA 3ペア6本で測り、
+            #    **主指標が逆に動いた**（通れたのに拒否した秒 4.23 → 7.63）。
+            #    crash も 6.7 → 19.8（1本 38.7 は観測した雑音床 0-30.2 を超過）、総秒 +83.7。
+            #    ＝「1.30 で通れるのに 1.8 で止めている」という**診断は生きている**が、
+            #      「閾値を1本に揃える」という**処方は否決**。出荷値へ戻す。
+            r_safe_lat=self.declare_parameter("r_safe_lat", 1.8).value,
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
             # 【アクチュエータの較正・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)。
             # ワイヤへは gain(1.639) を掛けるので、内部δに対する実現率は 0.515*1.639。
@@ -181,16 +198,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         #    3つ揃えて振れるように明示した。
         #    大小関係 lookahead > stalk_dist > trigger_dist を壊さないこと（下でチェック）。
         _tcfg = TacticsConfig(
-            ramped_min_gap_m=self.declare_parameter(
-                "ramped_min_gap_m", 0.0).value,
-            no_fallback_while_passing=self.declare_parameter(
-                "no_fallback_while_passing", True).value,
             side_swap_respects_rival=self.declare_parameter(
                 "side_swap_respects_rival", False).value,
             overlap_hold_m=self.declare_parameter("overlap_hold_m", 0.0).value,
             overlap_probe=self.declare_parameter("overlap_probe", False).value,
             overlap_active_m=self.declare_parameter("overlap_active_m", 3.0).value,
             lane_pick_m=self.declare_parameter("lane_pick_m", 10.0).value,
+            stalled_lead_floor_skip=self.declare_parameter(
+                "stalled_lead_floor_skip", 1.2).value,
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
@@ -781,7 +796,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       f"/側反転{self._tactics.active_flips}回)"
                       if self._tactics.cfg.overlap_active_m > 0.0 else "")
                 + (f" | 側選択 {self._tactics.lane_pick_sec:.1f}秒"
+                   f" | 幅不足 通れた{self._tactics.narrow_passable_sec:.1f}秒"
+                   f"/通れず{self._tactics.narrow_blocked_sec:.1f}秒"
                    if self._tactics.cfg.lane_pick_m > 0.0 else "")
+                + (f" | 床外し {self._tactics.floor_skip_sec:.1f}秒"
+                   f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"
+                   if self._tactics.cfg.stalled_lead_floor_skip > 0.0 else "")
                    + (f" | 能動影 並走{self._tactics.probe_sec:.1f}秒/"
                       f"**有効{self._tactics.probe_eff_sec:.1f}秒**/"
                       f"余裕内{self._tactics.probe_room_sec:.1f}秒/"

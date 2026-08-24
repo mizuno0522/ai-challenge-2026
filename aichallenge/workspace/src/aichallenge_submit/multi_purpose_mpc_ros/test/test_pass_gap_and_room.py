@@ -112,6 +112,7 @@ def test_released_defaults():
     assert cfg.lane_room_aware is True        # 側は「相手の向こうに残る幅」で判定する
     assert cfg.lane_pick_m == 10.0            # 両側塞がれていたら寄せない
     assert cfg.overlap_active_m == 3.0        # 並走中は空ける側へ目標を書く
+    assert cfg.stalled_lead_floor_skip == 1.2  # 前が這っているなら低速でも着手する
 
 
 def test_keep_branch_refuses_to_hold_onto_the_rival():
@@ -126,3 +127,18 @@ def test_keep_branch_refuses_to_hold_onto_the_rival():
     assert t._slack_at(ref, 3, 0.35, 1.0) < 0.0     # 左は保てない
     # 右は 3.64m あるので同じ相手でも通れる
     assert t._slack_at(ref, 3, 0.35, -1.0) > 0.0
+
+
+def test_stalled_lead_releases_the_speed_floor():
+    """前が這っているとき、自車が遅いだけで着手を止めない（run58 のデッドロック）。
+
+    `min_speed_floor` は自車の実速度を見るので、前が這う → ACC が cap を下げる →
+    自車が床を割る → 「停止中」で拒否 → 前が退かない、という自己強化の輪になる。
+    """
+    from multi_purpose_mpc_ros.core.race_tactics import TacticsConfig
+    cfg = TacticsConfig()
+    v_ego, lead_speed = 0.68, 0.8          # run58 t=100 の実測
+    assert v_ego < cfg.min_speed_floor      # 従来ならここで「停止中」
+    assert lead_speed <= cfg.stalled_lead_floor_skip   # 前が這っている→床を外す
+    # 前が普通に走っているなら床は生きたまま（壁で停止/スピン中に仕掛けない本来の意図）
+    assert not (3.0 <= cfg.stalled_lead_floor_skip)

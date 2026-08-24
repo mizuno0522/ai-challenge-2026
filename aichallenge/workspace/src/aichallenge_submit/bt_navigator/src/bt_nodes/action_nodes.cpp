@@ -404,13 +404,20 @@ double start_dash_target(const BT::Blackboard::Ptr & bb)
 //    （[[overlap_hold_holds_a_zero_target]] と同じ「無処置で合格」型）。
 // ⚠️ NPC は V2X に載らないので**この判定には現れない**。だから側と振幅は触らない
 //    （真正面の NPC を外すという本来の目的は無条件の寄せが担う）。
-bool start_dash_side_held(const BT::Blackboard::Ptr & bb, double sd)
+bool start_dash_side_blocked(const BT::Blackboard::Ptr & bb, double sd)
 {
-  if (get_bb_double(bb, "param_start_dash_hold_box_m", 0.0) <= 1e-3) { return false; }
   bool left = false, right = false;
   bb->get("start_dash_block_left", left);
   bb->get("start_dash_block_right", right);
   return sd >= 0.0 ? left : right;
+}
+
+bool start_dash_side_held(const BT::Blackboard::Ptr & bb, double sd)
+{
+  // 箱の判定そのものは常時走っている（node 側・計測）。ここで param を見るのは
+  // **指令を変えるか**の一点だけ。0 の腕でも下の影計測の行は出るので、被覆率が取れる。
+  if (get_bb_double(bb, "param_start_dash_hold_box_m", 0.0) <= 1e-3) { return false; }
+  return start_dash_side_blocked(bb, sd);
 }
 
 double low_speed_corner_target(
@@ -1797,6 +1804,17 @@ BT::NodeStatus FollowBaseTrajectoryAction::tick()
                              get_bb_double(config().blackboard, "start_dash_block_lat", 0.0),
                              ls_target);
       } else {
+        // 影計測: 処置が OFF でも「据え置きが効くはずだった」秒を数えられるようにする。
+        // ⚠️ 指令は一切変えない。被覆率（＝希釈率）の分母を両腕で同じ定義で取るため。
+        if (start_dash_side_blocked(config().blackboard, sd)) {
+          static rclcpp::Clock ss_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ss_clock, 1000,
+                               "📏影 発進の寄せ先(%s)に相手 (縦%+.2fm 横%+.2fm)。"
+                               "据え置きは OFF なのでこのまま育てる",
+                               sd >= 0.0 ? "左" : "右",
+                               get_bb_double(config().blackboard, "start_dash_block_long", 0.0),
+                               get_bb_double(config().blackboard, "start_dash_block_lat", 0.0));
+        }
         static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
         RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
                              "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"
@@ -2100,6 +2118,17 @@ BT::NodeStatus FollowVehicleAction::tick()
                              get_bb_double(config().blackboard, "start_dash_block_lat", 0.0),
                              ls_target);
       } else {
+        // 影計測: 処置が OFF でも「据え置きが効くはずだった」秒を数えられるようにする。
+        // ⚠️ 指令は一切変えない。被覆率（＝希釈率）の分母を両腕で同じ定義で取るため。
+        if (start_dash_side_blocked(config().blackboard, sd)) {
+          static rclcpp::Clock ss_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), ss_clock, 1000,
+                               "📏影 発進の寄せ先(%s)に相手 (縦%+.2fm 横%+.2fm)。"
+                               "据え置きは OFF なのでこのまま育てる",
+                               sd >= 0.0 ? "左" : "右",
+                               get_bb_double(config().blackboard, "start_dash_block_long", 0.0),
+                               get_bb_double(config().blackboard, "start_dash_block_lat", 0.0));
+        }
         static rclcpp::Clock sd_clock(RCL_STEADY_TIME);
         RCLCPP_INFO_THROTTLE(rclcpp::get_logger("bt_navigator"), sd_clock, 1000,
                              "🏁 スタートダッシュ: 横へ %.2fm 出して前車を外す"

@@ -898,6 +898,10 @@ void BtNavigatorNode::init_behavior_tree()
   //        （相手がラインへ合流する）。相手が動くので固定の幾何では守れない。
   // この箱[m]（|縦| と |横| の両方）に相手が居るあいだ寄せを**据え置く**。
   // 0.0 で無効（既定＝挙動不変）。側も振幅も変えない。
+  boost_front_slow_gap_m_ =
+    this->declare_parameter<double>("boost_front_slow_gap_m", 15.0);
+  boost_front_slow_speed_mps_ =
+    this->declare_parameter<double>("boost_front_slow_speed_mps", 3.0);
   blackboard_->set("param_start_dash_hold_box_m",
                    this->declare_parameter<double>("start_dash_hold_box_m", 0.0));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
@@ -1406,8 +1410,13 @@ void BtNavigatorNode::update_front_vehicle(const v2x_msgs::msg::V2XVehiclePositi
   double nearest_rival_lat = 0.0;
   // ③ 発進の寄せの据え置き判定（詳細は param_start_dash_hold_box_m のコメント）
   // ⚠️ bb_double はこの位置より後で定義されるので使えない（同種の註釈が :1917 にもある）
+  // 【集計は常時・2026-08-24】箱の判定は**指令を変えない計測**なので param で囲わない。
+  // 囲うと BASE 腕で「箱に相手が何秒居たのか」＝**被覆率が取れず**、A/B の希釈率を
+  // 見積もれない（[[dilution_kills_the_ab]]: 被覆率を掛けずに必要本数を22→469本と
+  // 誤ったことがある）。指令を変えるかどうかは action_nodes 側が param で決める。
   double sd_hold_box = 0.0;
   blackboard_->get("param_start_dash_hold_box_m", sd_hold_box);
+  if (sd_hold_box <= 0.0) { sd_hold_box = 2.5; }   // 影計測の既定の箱
   bool sd_block_left = false, sd_block_right = false;
   double sd_block_long = 0.0, sd_block_lat = 0.0;
   // 【前方だけの最寄り・2026-08-12 race104 で追加】pin は「前進を絞る」機構なので、
@@ -4078,8 +4087,32 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
     }
   }
 
+  // 【前方に低速車が居るあいだは撃たない・2026-08-24 利用者の指示】
+  // ブーストの是非ではなく**撃つ時機**の問題。実測（クラウド run50-55）:
+  //     6/6 が s=32m・v=0.5m/s の**同一地点で発火**＝走行間の差を作っていない
+  //     （[[boost_has_no_measured_effect]]: 56レース112発火で lap>=1 は基準率と一致）
+  // その時点の前方は d3 が 4.01m（グリッド）で、`start_boost_min_gap_m`(3.0m) は
+  // **通ってしまう**。距離は足りていても**相手が這っている**ので、加速しても行き場がなく
+  // 追突するだけになる（race104: t=6.5 発火 → t=9.2 TTC=0.89s → t=9.7 緊急停止）。
+  // ＝ 距離だけでなく**前車の速度**を見る。0 で無効（従来動作）。
+  // 前車速度は closing の定義（`closing_speed = ego_speed - veh_tangential`）から復元する。
+  bool front_slow = false;
+  if (boost_front_slow_gap_m_ > 1e-3 && front_valid && front_gap <= boost_front_slow_gap_m_) {
+    double closing = 0.0, ego_speed_now = 0.0;
+    blackboard_->get("front_vehicle_closing_speed", closing);
+    blackboard_->get("ego_speed", ego_speed_now);
+    const double front_speed = ego_speed_now - closing;
+    front_slow = (front_speed < boost_front_slow_speed_mps_);
+    if (front_slow) {
+      static rclcpp::Clock bs_clock(RCL_STEADY_TIME);
+      RCLCPP_INFO_THROTTLE(this->get_logger(), bs_clock, 2000,
+                           "🚀 ブーストを保留: 前方 %.2fm に %.2fm/s の低速車（<%.2f）",
+                           front_gap, front_speed, boost_front_slow_speed_mps_);
+    }
+  }
+
   std_msgs::msg::Bool msg;
-  msg.data = !emergency_stop_active && !stuck_active && !start_dash_pending &&
+  msg.data = !emergency_stop_active && !stuck_active && !start_dash_pending && !front_slow &&
              (start_boost_ok || !front_valid || front_gap > boost_clearance_m_);
   pub_boost_permitted_->publish(msg);
 }

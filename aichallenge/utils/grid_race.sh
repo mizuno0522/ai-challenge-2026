@@ -30,6 +30,13 @@ cd "$(dirname "$0")/../.." || exit 1
 bash aichallenge/utils/run_preflight.sh || exit 1
 
 RACES=${RACES:-4}
+# 【2つの env を同時に振る・2026-08-25】閾値のように**片方だけ動かすと効かない**
+# （もう片方が止める）組がある。AB_VAR2 を指定すると腕ごとに2つ同時に切り替える。
+# 例: AB_VAR=MPPI_R_SAFE_LAT AB_OFF=1.8 AB_ON=1.45 \
+#     AB_VAR2=MPPI_PASS_CLEAR AB_OFF2=1.7 AB_ON2=1.45
+AB_VAR2=${AB_VAR2:-}
+AB_OFF2=${AB_OFF2:-}
+AB_ON2=${AB_ON2:-}
 AB_VAR=${AB_VAR:-MPPI_SIDE_SWAP_RESPECTS_RIVAL}
 AB_OFF=${AB_OFF:-false}
 AB_ON=${AB_ON:-true}
@@ -40,6 +47,11 @@ echo "manifest: $MAN  (RACES=$RACES $AB_VAR: $AB_OFF vs $AB_ON)"
 
 race() {
     local SW=$1 LBL=$2
+    # 2つ目の env。腕は1つ目と必ず対応させる（BASE なら OFF2 / 処置なら ON2）。
+    local SW2=""
+    if [ -n "$AB_VAR2" ]; then
+        if [ "$SW" = "$AB_ON" ]; then SW2="$AB_VAR2=$AB_ON2"; else SW2="$AB_VAR2=$AB_OFF2"; fi
+    fi
     docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
     make down >/dev/null 2>&1
     sleep 4
@@ -49,7 +61,7 @@ race() {
     sleep 5
     # P1 = MPPI（我々）／P2 = MPC（対戦相手役）／P3 = 低速ゴースト（本番と同じ）
     LOG_DIR="$LD" ROS_DOMAIN_ID=1 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
-        CONTROL_STACK=mppi env -u GHOST_RACELINE "$AB_VAR=$SW" \
+        CONTROL_STACK=mppi env -u GHOST_RACELINE "$AB_VAR=$SW" ${SW2:+"$SW2"} \
         docker compose -p 1 up -d autoware >/dev/null 2>&1
     LOG_DIR="$LD" ROS_DOMAIN_ID=2 RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
         CONTROL_STACK=mpc env -u GHOST_RACELINE \

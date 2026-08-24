@@ -200,7 +200,7 @@ class MPPIConfig:
     bound_floor: float = 0.30             # 狭所でこれ以下には縮めない
     wall_influence: float = 1.5           # [m] 壁バリアが立ち上がる距離
     r_safe_lon: float = 2.6               # 他車の楕円安全域（進行方向）
-    r_safe_lat: float = 1.8               # 同（横方向）
+    r_safe_lat: float = 1.8               # 同（横方向）⚠️1.45 は A/B 不採用（2026-08-25）
     obs_pred_lat_tau: float = 0.5         # [s] 他車横速度を予測に残す時定数
 
     seed: int = 0
