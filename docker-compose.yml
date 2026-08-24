@@ -44,7 +44,7 @@ x-autoware-base: &autoware-base
     # 能動版の被覆率を影で測るだけ（指令は変えない）。既定 false ＝ 挙動不変
     - MPPI_OVERLAP_PROBE=${MPPI_OVERLAP_PROBE:-false}
     # 能動版（並走中は空ける側へ目標を書く）。既定 0.0 ＝ 挙動不変
-    - MPPI_OVERLAP_ACTIVE=${MPPI_OVERLAP_ACTIVE:-0.0}
+    - MPPI_OVERLAP_ACTIVE=${MPPI_OVERLAP_ACTIVE:-3.0}
     - MPPI_KAPPA_MAX=${MPPI_KAPPA_MAX:-0.20}
     - MPPI_KAPPA_HARD=${MPPI_KAPPA_HARD:-0.28}
     - MPPI_W_PROG=${MPPI_W_PROG:-1.0}
@@ -52,12 +52,12 @@ x-autoware-base: &autoware-base
     - MPPI_STEER_TAU=${MPPI_STEER_TAU:-0.25}
     - MPPI_STEER_RATE_MAX=${MPPI_STEER_RATE_MAX:-0.0}
     # 寄せる側を「相手の体」で決める距離[m]。0.0=無効（既定・挙動不変）
-    - MPPI_LANE_PICK_M=${MPPI_LANE_PICK_M:-0.0}
+    - MPPI_LANE_PICK_M=${MPPI_LANE_PICK_M:-10.0}
     # 追い越し中に横が寄り切る前は縦をこの車間までしか詰めない[m]。0.0=無効（既定）
     - MPPI_PASS_MIN_GAP=${MPPI_PASS_MIN_GAP:-0.0}
     # 側の判定に走路幅を使う（相手の向こうに残る幅で見る）。false=従来（既定）
-    - MPPI_LANE_ROOM_AWARE=${MPPI_LANE_ROOM_AWARE:-false}
-    - ESCAPE_FWD_GATE=${ESCAPE_FWD_GATE:-2.0}
+    - MPPI_LANE_ROOM_AWARE=${MPPI_LANE_ROOM_AWARE:-true}
+    - ESCAPE_FWD_GATE=${ESCAPE_FWD_GATE:-0.9}
     - ESCAPE_REV_SKIP=${ESCAPE_REV_SKIP:-1.0}
     # MPPI の戦術判断: true=bt_navigator に一本化（既定） / false=自前 RaceTactics
     - MPPI_USE_BT_TACTICS=${MPPI_USE_BT_TACTICS:-false}

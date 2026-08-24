@@ -1141,6 +1141,26 @@ BT::NodeStatus EscapeManeuverAction::tick()
         forward_was_blocked_ && !reverse_was_blocked_ &&
         (suppress_max_deg <= 0.0 ||
          std::abs(e_psi_now) <= suppress_max_deg * M_PI / 180.0);
+      // 【打ち切りは「前進が出せる」ときだけ・2026-08-24 ピアの解析 run50-55】
+      // 🧭打ち切り（後退をやめて前進で向きを直す）と 🚧前進ゲート（前方が空いていない
+      // ので前進の速度を 0 にする）が**同一tickで両方立つ**と、後退は🧭に、前進は🚧に
+      // 禁じられて**動ける方向がゼロ**になる。run53 は同一タイムスタンプ
+      // 1787531531.691 に両方が出て、t=10〜24s に v=0.00 で **14秒凍結**した。
+      // このとき最寄り他車は 20〜31m 先、ego_lat -4.07m はコリドー下限 -5.36m の内側＝
+      // **物理的には塞がっていない**。
+      // ⚠️ 上の `suppress_allowed` は同じ事故を狙った既存の抑止だが、
+      //    `forward_was_blocked_` がエピソード**初回tickでは false** なので構造的に
+      //    効かない（実測 打ち切り1回/抑止4回＝通るのは最初の1回、その1回が14秒を作る）。
+      //    だから履歴ではなく**いまの前方の空き**で判定する。
+      // ⚠️ 前が本当に塞がっている楔では、打ち切らずに後退を続けるのが正しい
+      //    （[[escape_reverse_must_not_fix_heading]]: 動かない後退の反復で向きが崩れる
+      //     のが問題であって、後退そのものは唯一動ける方向）。
+      const double abort_fwd_gate =
+        get_bb_double(config().blackboard, "param_escape_forward_clear_gate_m", 0.0);
+      const double abort_fwd_clear =
+        get_bb_double(config().blackboard, "escape_forward_clear_m", 99.0);
+      const bool forward_usable =
+        (abort_fwd_gate <= 0.0) || (abort_fwd_clear >= abort_fwd_gate);
       if (abort_deg > 0.0 && std::abs(e_psi_now) > abort_deg * M_PI / 180.0) {
         if (suppress_allowed) {
           static rclcpp::Clock hb_clock(RCL_STEADY_TIME);
@@ -1148,6 +1168,12 @@ BT::NodeStatus EscapeManeuverAction::tick()
                                "🧭 コース向きから%.0f度ずれているが、直前の前進が塞がっていたので"
                                "後退は打ち切らない（前進で向きは直せない、上限%.0f度）",
                                std::abs(e_psi_now) * 180.0 / M_PI, suppress_max_deg);
+        } else if (!forward_usable) {
+          static rclcpp::Clock hf_clock(RCL_STEADY_TIME);
+          RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), hf_clock, 1000,
+                               "🧭🚧 向きは%.0f度ずれているが前方 %.2fm (<%.2fm) で前進も出せない。"
+                               "打ち切ると動ける方向が無くなるので後退を続ける",
+                               std::abs(e_psi_now) * 180.0 / M_PI, abort_fwd_clear, abort_fwd_gate);
         } else {
           heading_abort = true;
           static rclcpp::Clock ha_clock(RCL_STEADY_TIME);
@@ -1642,7 +1668,14 @@ BT::NodeStatus EscapeManeuverAction::tick()
   }
 
   // 再衝突を避けるため低速に制限する。後退はMPC側がv_min=0固定のため非対応。
-  // 【前方が塞がっているなら前進の速度を出さない・2026-08-23】既定 0 ＝無効。
+  // 【前方が塞がっているなら前進の速度を出さない・2026-08-23】
+  // ⚠️【2026-08-24 訂正】「既定 0 ＝無効」と書いてあったが**事実と違う**。
+  //    reference.launch.xml:264 が `$(env ESCAPE_FWD_GATE 2.0)` を無条件に渡すので
+  //    **既定 2.0m で有効**。この註釈を信じて「死んでいる」と誤読していた。
+  // 【2.0 → 0.9 へ・ピアの解析 run50-55】6走行17発火の前方空きは
+  //    0.00 0.00 0.00 0.15 0.50 0.55 0.85 | 1.05 1.35 1.45 1.60 1.60 1.65 1.65 1.90 1.95 1.95
+  //    ＝ **10件(59%) は 1.0m 以上空いているのに 0指令**。前バンパー基準なので
+  //    1.9m あれば前進できる。本当に詰まっている 0.0-0.85m だけを止める。
   // ⚠️ 実測（クラウド run32・219秒の復帰）: `🛣️ 前方の空き 0.60m` を**自分で測って
   //    publish している**のに、前進相は指令 +2.000m/s・舵 -0.450rad を出し続けていた
   //    （実速は 0.000〜0.003）。壁へ全開で押し付けるだけの時間になっていた。

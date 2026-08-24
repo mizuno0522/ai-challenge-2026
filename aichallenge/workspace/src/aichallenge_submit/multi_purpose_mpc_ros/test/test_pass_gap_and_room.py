@@ -102,7 +102,27 @@ def test_no_blocker_at_all_is_not_blocked():
     assert t._side_blocked(ref, 1.0, 10.0) is False
 
 
-def test_defaults_are_unchanged():
+def test_released_defaults():
+    """★2026-08-24 リリース: 側判定の room 版と能動版を既定 ON にした。
+
+    ⚠️ `pass_min_gap_m` は**不採用のまま 0.0**（40秒地点 -40.9m・最速ラップ 4/4 悪化）。
+    """
     cfg = TacticsConfig()
-    assert cfg.pass_min_gap_m == 0.0
-    assert cfg.lane_room_aware is False
+    assert cfg.pass_min_gap_m == 0.0          # 不採用（既定 OFF のまま）
+    assert cfg.lane_room_aware is True        # 側は「相手の向こうに残る幅」で判定する
+    assert cfg.lane_pick_m == 10.0            # 両側塞がれていたら寄せない
+    assert cfg.overlap_active_m == 3.0        # 並走中は空ける側へ目標を書く
+
+
+def test_keep_branch_refuses_to_hold_onto_the_rival():
+    """能動版の `keep` 枝は、相手の所に残り幅が無ければ保たない。
+
+    旧実装は `_side_room`（走路境界のみ）で判定していたので、相手の占有を引かず
+    **相手の居る側に目標を書けた**（run49 で 384.7m 失った側入れ替えと同型）。
+    """
+    t = _tac(lane_room_aware=True, overlap_active_m=3.0)
+    # 左に 2.24m しか無い走路で、相手が e_y=+0.35 に居る → 左の残りは 1.25m < 1.30m
+    ref = _ref([2.24] * 8, [-3.64] * 8)
+    assert t._slack_at(ref, 3, 0.35, 1.0) < 0.0     # 左は保てない
+    # 右は 3.64m あるので同じ相手でも通れる
+    assert t._slack_at(ref, 3, 0.35, -1.0) > 0.0

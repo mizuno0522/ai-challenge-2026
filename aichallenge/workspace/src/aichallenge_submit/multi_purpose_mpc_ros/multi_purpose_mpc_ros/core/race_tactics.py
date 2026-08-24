@@ -105,11 +105,11 @@ class TacticsConfig:
     overlap_probe: bool = False
     # 【並走中は相手を空ける側へ**目標を書く**（能動版）・2026-08-24】
     # 並走とみなす縦距離[m]。0.0 で無効（既定＝挙動不変）。詳細は update() の該当箇所。
-    overlap_active_m: float = 0.0
+    overlap_active_m: float = 3.0
     side_swap_respects_rival: bool = False
     # 【寄せる側は「相手の体」で決める・2026-08-24】この距離[m]以内に居る相手だけを
     # 「その側を塞いでいる」とみなす。0.0 で無効（既定＝挙動不変）。詳細は update()。
-    lane_pick_m: float = 0.0
+    lane_pick_m: float = 10.0
     # 【A: 追い越し中の縦の保護・2026-08-24】横が寄り切っていないのに縦を詰めるのを止める。
     # ⚠️ 既存の `ramped_min_gap_m` は `overtake_acc_until_clear`(恒久 False・env 無し)の
     #    **中に閉じ込められていて一度も実行されていない**。ここは**外側**に置く。
@@ -129,7 +129,7 @@ class TacticsConfig:
     #    ＝ 相手の体を引いた残り幅で判定しないと、通れる側を捨てる。
     # ⚠️ 幅は **相手の居る地点**で見ること。自車の足元で見ると符号が変わる
     #    （同じ曝露で 左 +0.38m 対 -0.51m）。通るのは相手の横なので相手の所が正しい。
-    lane_room_aware: bool = False
+    lane_room_aware: bool = True
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
     side_hysteresis_m: float = 0.0
@@ -325,8 +325,6 @@ class RaceTactics:
         **相手が居る地点の走路幅**から相手の体ぶんを引く。塞ぐ相手が居なければ None。
         ⚠️ 評価地点は**相手の所**。自車の足元で見ると符号が変わる（実測 +0.38 対 -0.51）。
         """
-        cfg = self.cfg
-        n = len(ref.ub)
         worst = None
         for ds, lat, _sp, wp in self._blockers:
             # ⚠️ **側で相手を絞ってはいけない**。左へ出るときも、右寄りに居る相手から
@@ -335,16 +333,25 @@ class RaceTactics:
             #    ここは塞ぐ相手**全部**に対して残り幅を取る（解析側 `wasright.py` と同じ式）。
             if not (0.0 < ds <= dist_m):
                 continue
-            k = int(cfg.lane_span_pts)
-            idx = [(int(wp) + j) % n for j in range(-k, k + 1)]
-            if side > 0:
-                slack = ((float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
-                         - (lat + cfg.lane_min_clearance))
-            else:
-                slack = ((lat - cfg.lane_min_clearance)
-                         - (float(np.max(ref.lb[idx])) + cfg.side_room_clearance))
+            slack = self._slack_at(ref, wp, lat, side)
             worst = slack if worst is None else min(worst, slack)
         return worst
+
+    def _slack_at(self, ref, wp, lat, side):
+        """**相手が居る地点**で、その側へ出たとき相手の体を避けてなお残る幅[m]。
+
+        負なら通れない。区間（前後 `lane_span_pts` 点）の**最狭点**で取る。
+        ⚠️ 自車の足元で測ってはいけない（同じ曝露で +0.38 対 -0.51 と符号が変わる）。
+        """
+        cfg = self.cfg
+        n = len(ref.ub)
+        k = int(cfg.lane_span_pts)
+        idx = [(int(wp) + j) % n for j in range(-k, k + 1)]
+        if side > 0:
+            return ((float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
+                    - (lat + cfg.lane_min_clearance))
+        return ((lat - cfg.lane_min_clearance)
+                - (float(np.max(ref.lb[idx])) + cfg.side_room_clearance))
 
     def _side_blocked(self, ref, side, dist_m):
         """その側が使えないか。room 版なら幅で、従来版なら相手の有無で判定する。"""
@@ -388,11 +395,14 @@ class RaceTactics:
     def _overlap_probe(self, ref, ego_wp, ego_s, ego_lat, rivals, total_s, span=3.0):
         """能動版なら**何を指令するか**を計算して返す。指令には一切使わない。
 
-        返り値 (want, need, room):
+        返り値 (want, need, room, lat, wp):
             want … 能動版の目標オフセット[m]（走路の余裕でクランプ済み）
             need … `required_offset` が要求する大きさ[m]
             room … その側に出せる量[m]（`_side_room`＝走路境界のみ）
+            lat  … 相手の横位置[m]（左が正）／ wp … 相手の居る waypoint 番号
         並走している相手が居なければ None。
+        ⚠️ lat/wp は `keep` 枝（＝相手の側へ寄ったまま保つ）の占有判定に要る。
+           `_side_room` は相手を引かないので、これ無しでは相手の上に目標を書ける。
 
         側は `_pick_side` と同じ「相手の逆」。⚠️ `_side_room` は**相手の占有を引かない**
         （[[side_swap_overrides_onto_rival]]）ので、ここでも幾何の余裕でしかない。
@@ -411,14 +421,14 @@ class RaceTactics:
             if abs(lat) > cfg.lane_halfwidth + abs(ego_lat):
                 continue
             if best is None or abs(ds) < abs(best[0]):
-                best = (ds, lat)
+                best = (ds, lat, wp)
         if best is None:
             return None
-        lat = best[1]
+        lat, wp_r = best[1], best[2]
         side = 1.0 if lat <= 0.0 else -1.0
         need = required_offset(lat, side, cfg)
         room = self._side_room(ref, ego_wp, side)
-        return side * min(need, room), need, room
+        return side * min(need, room), need, room, lat, wp_r
 
     @staticmethod
     def _window(ref, wp, dist_m):
@@ -563,12 +573,20 @@ class RaceTactics:
                 pr = self._overlap_probe(ref, ego_wp, ego_s, ego_lat, rivals, total_s,
                                          span=cfg.overlap_active_m)
                 if pr is not None:
-                    want, need, room = pr
+                    want, need, room, r_lat, r_wp = pr
                     if abs(self.offset) > 0.1 and self.offset * want < 0.0:
                         # いま寄っている側が相手の側でも、そちらに出せる余裕があるなら保つ
+                        # ⚠️【2026-08-24 修正】旧実装はここを `_side_room`（走路境界のみ）で
+                        #    判定していた。相手の占有を引かないので、**相手の居る側に
+                        #    目標を書ける**＝ run49 で 384.7m 失った
+                        #    [[side_swap_overrides_onto_rival]] と同型の穴だった。
+                        #    room 版では**相手の所の残り幅**が非負のときだけ保つ。
                         keep = math.copysign(1.0, self.offset)
                         r2 = self._side_room(ref, ego_wp, keep)
-                        if r2 >= need:
+                        ok = r2 >= need
+                        if ok and cfg.lane_room_aware:
+                            ok = self._slack_at(ref, r_wp, r_lat, keep) >= 0.0
+                        if ok:
                             want, room = keep * min(need, r2), r2
                     side_now = math.copysign(1.0, want) if abs(want) > 0.05 else 0.0
                     if side_now != 0.0 and self._active_side != 0.0 \
@@ -593,7 +611,7 @@ class RaceTactics:
             if cfg.overlap_probe and rivals:
                 pr = self._overlap_probe(ref, ego_wp, ego_s, ego_lat, rivals, total_s)
                 if pr is not None:
-                    want, need, room = pr
+                    want, need, room, _r_lat, _r_wp = pr
                     self.probe_sec += dt
                     if abs(want) > 0.05:
                         self.probe_eff_sec += dt
