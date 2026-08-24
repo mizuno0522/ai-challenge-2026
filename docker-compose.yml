@@ -52,6 +52,10 @@ x-autoware-base: &autoware-base
     # 寄せる側を「相手の体」で決める距離[m]。0.0=無効（既定・挙動不変）
     - MPPI_LANE_PICK_M=${MPPI_LANE_PICK_M:-10.0}
     - MPPI_R_SAFE_LAT=${MPPI_R_SAFE_LAT:-1.8}
+    - MPPI_R_LAT_BESIDE=${MPPI_R_LAT_BESIDE:-0.0}
+    - ESCAPE_FWD_STALL=${ESCAPE_FWD_STALL:-0.0}
+    - ESCAPE_FWD_STALL_M=${ESCAPE_FWD_STALL_M:-0.10}
+    - MPPI_BESIDE_LON=${MPPI_BESIDE_LON:-1.0}
     - MPPI_PASS_CLEAR=${MPPI_PASS_CLEAR:-1.7}
     - MPPI_STALLED_LEAD=${MPPI_STALLED_LEAD:-1.2}
     # 追い越し中に横が寄り切る前は縦をこの車間までしか詰めない[m]。0.0=無効（既定）

@@ -201,6 +201,20 @@ class MPPIConfig:
     wall_influence: float = 1.5           # [m] 壁バリアが立ち上がる距離
     r_safe_lon: float = 2.6               # 他車の楕円安全域（進行方向）
     r_safe_lat: float = 1.8               # 同（横方向）⚠️1.45 は A/B 不採用（2026-08-25）
+    # 【真横だけ緩める・2026-08-25】楕円は縦2.6×横1.8の**対称形**なので、
+    # 「相手の真横に並ぶ」ことに最大の罰がかかる。数値で見ると:
+    #     横1.2m・縦0（真横）  罰 3333/点        ← 抜き切ろうとすると高い
+    #     縦2.6m 後方へ下がる   罰 **0**          ← 這って下がるのがタダ
+    #   進行報酬は満速2.64秒で **18**（w_prog=1）／100 にしても 1848 で、罰より3桁小さい。
+    #   ＝ `w_prog` は梃子にならない（[[iso_seeds1_cannot_judge_pass_count]] の w_prog=100 否決の説明）。
+    # ⚠️ 一律に横を縮めるのは **2026-08-25 に A/B で不採用**（1.45 で crash が全部
+    #    「後方斜め」型＝縦1.5m/横1.17m で d=0.99 とほぼ罰なしになった）。
+    #    そこで**縦位置の関数**にして、真横のときだけ緩め、後方斜めは従来のまま守る:
+    #       r_lat_eff(lon) = r_safe_lat - (r_safe_lat - r_safe_lat_beside)*exp(-(lon/beside_lon_m)^2)
+    #       |lon|=0 → 1.45 ／ |lon|=1.5 → 1.72（ほぼ従来）／ |lon|>2.6 → 罰ゼロ（従来と同じ）
+    # 0.0 で無効（＝ r_safe_lat と完全に同一の挙動）。
+    r_safe_lat_beside: float = 0.0
+    beside_lon_m: float = 1.0             # 真横とみなす縦距離のスケール[m]
     obs_pred_lat_tau: float = 0.5         # [s] 他車横速度を予測に残す時定数
 
     seed: int = 0
@@ -511,7 +525,14 @@ class MPPI:
                 c, s_ = np.cos(rpsi), np.sin(rpsi)
                 lon = c * ddx + s_ * ddy
                 lat = -s_ * ddx + c * ddy
-                d = np.sqrt((lon / cfg.r_safe_lon) ** 2 + (lat / cfg.r_safe_lat) ** 2)
+                # 真横だけ横半径を縮める（詳細は r_safe_lat_beside のコメント）。
+                # 0.0 または r_safe_lat 以上なら従来と完全に同一。
+                if 0.0 < cfg.r_safe_lat_beside < cfg.r_safe_lat:
+                    r_lat_eff = cfg.r_safe_lat - (cfg.r_safe_lat - cfg.r_safe_lat_beside) * \
+                        np.exp(-(lon / max(cfg.beside_lon_m, 1e-3)) ** 2)
+                else:
+                    r_lat_eff = cfg.r_safe_lat
+                d = np.sqrt((lon / cfg.r_safe_lon) ** 2 + (lat / r_lat_eff) ** 2)
                 cost += cfg.w_obs * np.sum(np.maximum(0.0, 1.0 - d) ** 2, axis=1)
 
         # 入力の正則化。直線で舵を 0 に引き戻し、低速でコストが操舵に平坦になって

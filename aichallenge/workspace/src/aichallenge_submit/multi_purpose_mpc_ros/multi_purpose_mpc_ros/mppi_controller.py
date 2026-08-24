@@ -165,6 +165,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             #    ＝「1.30 で通れるのに 1.8 で止めている」という**診断は生きている**が、
             #      「閾値を1本に揃える」という**処方は否決**。出荷値へ戻す。
             r_safe_lat=self.declare_parameter("r_safe_lat", 1.8).value,
+            # 【真横だけ緩める・2026-08-25】0.0 で無効（＝従来と完全に同一）。
+            # 一律に下げる案は同日に A/B 不採用（crash が全部「後方斜め」型）。
+            # ここは**縦位置の関数**なので、真横だけ緩めて後方斜めは守る。
+            r_safe_lat_beside=self.declare_parameter("r_safe_lat_beside", 0.0).value,
+            beside_lon_m=self.declare_parameter("beside_lon_m", 1.0).value,
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
             # 【アクチュエータの較正・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)。
             # ワイヤへは gain(1.639) を掛けるので、内部δに対する実現率は 0.515*1.639。
@@ -333,6 +338,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._gear_pub = self.create_publisher(GearCommand, "/control/command/gear_cmd", 1)
         self._suppress_gear = False
         self._init_escape()
+        # 【空振りの前進相を待たずに後退へ返す・2026-08-25】0.0 で無効（従来動作）。
+        # 詳細は core/escape_executor.py の ESCAPE_FWD_STALL_SEC のコメント。
+        self.ESCAPE_FWD_STALL_SEC = self.declare_parameter(
+            "escape_fwd_stall_sec", 0.0).value
+        self.ESCAPE_FWD_STALL_M = self.declare_parameter(
+            "escape_fwd_stall_m", 0.10).value
         self.create_subscription(
             Float32MultiArray, "/control/mpc/escape_command",
             self._escape_command_callback, 1)

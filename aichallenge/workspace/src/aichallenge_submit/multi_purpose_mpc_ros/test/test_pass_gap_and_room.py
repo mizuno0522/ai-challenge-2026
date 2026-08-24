@@ -142,3 +142,52 @@ def test_stalled_lead_releases_the_speed_floor():
     assert lead_speed <= cfg.stalled_lead_floor_skip   # 前が這っている→床を外す
     # 前が普通に走っているなら床は生きたまま（壁で停止/スピン中に仕掛けない本来の意図）
     assert not (3.0 <= cfg.stalled_lead_floor_skip)
+
+
+# ---------- C: 真横だけ緩める楕円（2026-08-25） ----------
+
+def _r_lat_eff(lon, r_lat=1.8, r_beside=1.45, scale=1.0):
+    """core/mppi.py の実装と同じ式。ここは形の検証だけを行う。"""
+    import math
+    if not (0.0 < r_beside < r_lat):
+        return r_lat
+    return r_lat - (r_lat - r_beside) * math.exp(-(lon / scale) ** 2)
+
+
+def test_beside_relax_only_applies_beside():
+    """真横では緩み、後方斜めでは従来のまま。昨夜の crash 型を許さないこと。"""
+    assert abs(_r_lat_eff(0.0) - 1.45) < 1e-9        # 真横 → 緩む
+    assert _r_lat_eff(1.5) > 1.70                    # 後方斜め → ほぼ従来（1.8）
+    assert _r_lat_eff(2.6) > 1.79                    # 十分後ろ → 従来
+
+
+def test_beside_relax_is_off_by_default():
+    """既定 0.0 では従来と完全に同一（挙動不変）。"""
+    assert _r_lat_eff(0.0, r_beside=0.0) == 1.8
+    assert _r_lat_eff(1.5, r_beside=0.0) == 1.8
+
+
+def test_beside_relax_changes_the_cost_where_it_matters():
+    """真横の罰は下がり、**昨夜 crash が出た後方斜めは守られる**こと。
+
+    2026-08-25 の A/B（一律 1.45）は crash 4件が全部「後方斜め」型だった:
+        050254 t=8.0 横0.97 縦+1.99 ／ t=23.4 横1.31 縦+1.51 ／ 051357 t=279.5 横1.17 縦+1.01
+    一律 1.45 だとこの位置の罰がほぼ消える（d=0.99）。縦位置の関数ならそこは守られる。
+    """
+    import math
+    w_obs, r_lon = 30000.0, 2.6
+
+    def pen(lat, lon, r_beside, uniform=None):
+        r = uniform if uniform else _r_lat_eff(lon, r_beside=r_beside)
+        d = math.sqrt((lon / r_lon) ** 2 + (lat / r) ** 2)
+        return w_obs * max(0.0, 1.0 - d) ** 2
+
+    # ① 真横で並ぶ: 罰が 1/3 以下に下がる（＝抜き切れる）
+    assert pen(1.2, 0.0, 1.45) < pen(1.2, 0.0, 0.0) / 3.0
+
+    # ② 昨夜 crash が出た後方斜め: **一律 1.45 は罰をほぼ消す**が、こちらは守る
+    base = pen(1.17, 1.5, 0.0)                      # 従来(1.8) = 514
+    uniform_145 = pen(1.17, 1.5, 0.0, uniform=1.45)  # 一律1.45  ≒ 2（危険）
+    beside_only = pen(1.17, 1.5, 1.45)               # 縦の関数  = 437
+    assert uniform_145 < base / 100.0                # 一律だと罰が消える
+    assert beside_only > base * 0.8                  # 縦の関数なら 8割以上残る

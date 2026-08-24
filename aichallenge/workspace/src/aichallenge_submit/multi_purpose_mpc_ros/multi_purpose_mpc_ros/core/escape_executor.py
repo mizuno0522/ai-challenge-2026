@@ -123,6 +123,22 @@ class EscapeExecutorMixin:
     # 教訓ごと残す。再挑戦するなら待ち時間を短く(<=0.7s)して同じ2指標で測ること。
     ESCAPE_FWD_LAUNCH_MAX_SEC = 0.0   # s。0 で無効。1.5 は退行したので既定に戻さないこと
     ESCAPE_FWD_LAUNCH_MPS = 0.05      # m/s。これを超えたら「前へ出た」
+    # 【空振りの前進相は待たずに後退へ返す・2026-08-25】
+    # 実測（クラウド run60・レース中の失点はこの1回で 13.2秒）:
+    #     REV 2.9秒 **2.95m 動く**（正常）→ **FWD 2.5秒 0.24m（空振り）** → 解放
+    #   run53 は FWD 2.5秒 **0.05m** ＋ 冷却で要求破棄 ＋ 2巡目で **14秒**、run56 は空振り2回 5.0秒。
+    #   前進の空きが 0.00 → 1.95 → 2.80 と上がっても FWD は 2.5秒で 0.08m しか動かない。
+    #   ＝「まっすぐ前に壁が無い」≠「前へ動ける」。**動ける方向は毎回 後退**だった
+    #     （run60 の REV 相は 2.95/2.86/2.53/1.03m 対 FWD 相 0.24/0.08m）。
+    # ⚠️ [[escape_forward_launch_wait_rejected]] の前科は「**待ちを足して**切り返し回数が
+    #    減り退行した」もの。ここは逆に**待たずに切り上げる**ので切り返しは増える方向。
+    #    それでも陽性対照に **エピソード当たりの切り返し回数が減っていないこと**を必ず置く。
+    # ⚠️ 切り上げた前進相は「相の消費」にしない（脱出を終わらせない・冷却も置かない）。
+    #    終わらせると次の後退要求が冷却で捨てられ、run53 の2巡目と同じ形になる。
+    # 0.0 で無効（従来動作）。
+    ESCAPE_FWD_STALL_SEC = 0.0        # s。前進相がこの秒数で
+    ESCAPE_FWD_STALL_M = 0.10         # m 未満しか動いていなければ即 後退へ返す
+    ESCAPE_FWD_STALL_REV_SEC = 1.5    # s。返した後、この間は BT が前進を要求しても後退を保つ
     # 【失敗を重ねたら遠くまで下がる・2026-08-05】
     # bt_navigator 側は失敗回数で後退時間を最大2.5倍に伸ばしているが、こちらの上限が
     # 固定(3.0m/3.5s)なので **エスカレーションが1回目から潰されていた**。実測でも
@@ -203,6 +219,12 @@ class EscapeExecutorMixin:
         self._reverse_started_at: Optional[rclpy.time.Time] = None
         self._reverse_start_xy: Optional[Tuple[float, float]] = None
         self._reverse_cooldown_until: Optional[rclpy.time.Time] = None
+        # 空振りの前進相を後退へ返している窓（BT の要求より優先する）
+        self._fwd_stall_rev_until: Optional[rclpy.time.Time] = None
+        self._fwd_stall_aborts = 0        # 陽性対照: 空振りで切り上げた回数
+        self._fwd_stall_saved_sec = 0.0   # 同: 待たずに済んだ秒
+        self._last_rev_travelled = 0.0    # 直前の**後退**相が動いた距離[m]（冷却の判断に使う）
+        self._reverse_start_yaw = 0.0     # 相の起点のヨー（前進量を符号つきで測るため）
         self._reverse_peak_speed = 0.0
         # 前進相で「実際に前へ出る」のを待つ猶予の期限（ESCAPE_FWD_LAUNCH_* 参照）。
         self._fwd_launch_until: Optional[rclpy.time.Time] = None
@@ -221,6 +243,30 @@ class EscapeExecutorMixin:
         self._escape_streak = 0
         self._escape_last_end = None
 
+    def _fwd_stall_should_abort(self, active_dir: float,
+                                elapsed: float, fwd_progress: float) -> bool:
+        """前進相が空振りしているか。**実測値で発火することを単体試験で固定してある。**
+
+        ⚠️ 判定に使うのは**符号つきの前進量**であって、`travelled`（起点からの距離）では
+           ない。後退から前進へ切り替えた直後、車はまだ -1.38m/s で下がっており
+           （a_max=1.37 では速度が 0 になるまで約1.0秒。上の ESCAPE_FWD_LAUNCH の
+           コメント参照）、その**後ろへの転がりが `travelled` を増やす**ので、
+           距離で見ると「動いている」と誤判定する。
+           実際 run60 の空振りは 2.5秒で **正味 0.24m** だが、その内訳は
+           「後ろへ転がってから少し前」であり、0.8秒時点の**前進量は負**である。
+
+        クラウドの実測（この判定式が拾うべき場面）:
+            run53 FWD 2.5秒 正味 **0.05m** → 冷却で要求破棄 → 2巡目で 14秒
+            run60 FWD 2.5秒 正味 **0.24m**（レース中の失点13.2秒の中身）
+            run56 空振り2回 計 5.0秒
+        ⚠️ 後退相には**掛けない**。後退は実測で 2.95/2.86/2.53/1.03m 動けている
+           （動ける方向は毎回 後退）。両方向に掛けると閊えた車が動けなくなる。
+        """
+        return (self.ESCAPE_FWD_STALL_SEC > 0.0
+                and active_dir > 0
+                and elapsed >= self.ESCAPE_FWD_STALL_SEC
+                and fwd_progress < self.ESCAPE_FWD_STALL_M)
+
     def _escape_command_callback(self, msg: Float32MultiArray) -> None:
         # Receiving a message at all is the request (bt_navigator only publishes while it
         # wants to reverse); the payload is the steering angle to hold, chosen by
@@ -231,6 +277,11 @@ class EscapeExecutorMixin:
             return
         self._reverse_request_time = self.get_clock().now()
         self._escape_direction = 1.0 if float(msg.data[0]) >= 0.0 else -1.0
+        # 空振りで後退へ返した直後は、BT が前進を要求しても**窓のあいだは後退を保つ**。
+        # ここで戻さないと、次の escape_command で即座に前進へ引き戻されて空振りが続く。
+        if (self._fwd_stall_rev_until is not None
+                and self.get_clock().now() < self._fwd_stall_rev_until):
+            self._escape_direction = -1.0
         self._reverse_steer = float(msg.data[1])
 
     def _publish_gear(self, command: int) -> None:
@@ -357,6 +408,7 @@ class EscapeExecutorMixin:
                 self._escape_active_direction = self._escape_direction
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
+                self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
                 self._reverse_peak_speed = 0.0
                 # 前進へ移ったら、実際に前へ出るまで待つ猶予の期限を置く（絶対時刻なので
                 # 起点を送り続けても待ち時間は伸びない）。
@@ -375,6 +427,7 @@ class EscapeExecutorMixin:
                     and float(self._odom.twist.twist.linear.x) <= self.ESCAPE_FWD_LAUNCH_MPS):
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
+                self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
                 self.get_logger().warn(
                     "Escape forward launch: まだ前へ出ていないので前進相の計測を待つ "
                     f"(v={float(self._odom.twist.twist.linear.x):+.2f}m/s)",
@@ -389,6 +442,31 @@ class EscapeExecutorMixin:
                 self._reverse_peak_speed = max(
                     self._reverse_peak_speed,
                     abs(float(self._odom.twist.twist.linear.x)))
+            # 【空振りの前進相を待たずに後退へ返す・2026-08-25】相は終わらせない
+            # （終わらせると冷却が置かれ、次の後退要求が捨てられる＝run53 の2巡目）。
+            fwd_prog = (math.cos(self._reverse_start_yaw) * (pose.x - self._reverse_start_xy[0])
+                        + math.sin(self._reverse_start_yaw) * (pose.y - self._reverse_start_xy[1]))
+            if self._fwd_stall_should_abort(
+                    self._escape_active_direction, elapsed, fwd_prog):
+                self._fwd_stall_aborts += 1
+                self._fwd_stall_saved_sec += max(
+                    0.0, self.ESCAPE_FWD_MAX_DURATION - elapsed)
+                self._fwd_stall_rev_until = now + rclpy.time.Duration(
+                    seconds=self.ESCAPE_FWD_STALL_REV_SEC)
+                self._escape_direction = -1.0
+                self._escape_active_direction = -1.0
+                self._reverse_started_at = now
+                self._reverse_start_xy = (pose.x, pose.y)
+                self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
+                self._reverse_peak_speed = 0.0
+                self._fwd_launch_until = None
+                self._publish_gear(GearCommand.REVERSE)
+                self.get_logger().warn(
+                    f"🔁 前進が空振り（{elapsed:.1f}s で 前進 {fwd_prog:+.2f}m < "
+                    f"{self.ESCAPE_FWD_STALL_M}m）。相は消費せずに後退へ返す")
+                self._publish_reverse_command()
+                return True
+
             reason = None
             if not request_fresh:
                 reason = "request released"
@@ -408,6 +486,8 @@ class EscapeExecutorMixin:
                     reason = f"distance limit ({max_d}m)"
 
             if reason is not None:
+                if self._escape_active_direction < 0:
+                    self._last_rev_travelled = travelled
                 self._reverse_active = False
                 self._escape_last_end = now
                 self._reverse_cooldown_until = now + rclpy.time.Duration(
@@ -449,6 +529,16 @@ class EscapeExecutorMixin:
 
         in_cooldown = (self._reverse_cooldown_until is not None and
                        now < self._reverse_cooldown_until)
+        # 【動けた後退の直後は冷却で捨てない・2026-08-25】冷却は「本当に閊えている車が
+        # 後退を延々と繰り返す」ための歯止めだが、**直前の後退がちゃんと動けていた**なら
+        # その心配は当たらない。run53 は 動けた後退(2.9m) → 空振りの前進 → 後退要求が
+        # `still in cooldown; ignoring` で捨てられ、2巡目で 14秒になった。
+        if (in_cooldown and self.ESCAPE_FWD_STALL_SEC > 0.0
+                and self._last_rev_travelled >= self.ESCAPE_MIN_PHASE_M):
+            self.get_logger().warn(
+                f"冷却中だが直前の後退は {self._last_rev_travelled:.2f}m 動けていたので"
+                f"要求を捨てない", throttle_duration_sec=2.0)
+            in_cooldown = False
         if in_cooldown:
             self.get_logger().warn(
                 "Reverse requested but still in cooldown; ignoring.",
@@ -465,6 +555,7 @@ class EscapeExecutorMixin:
         self._escape_active_direction = self._escape_direction
         self._reverse_started_at = now
         self._reverse_start_xy = (pose.x, pose.y)
+        self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
         self._reverse_peak_speed = 0.0
         # 前進から始まる脱出も同じ扱いにする（相の切替と入口を揃える）。
         self._fwd_launch_until = (

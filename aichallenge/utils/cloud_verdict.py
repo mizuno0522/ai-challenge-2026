@@ -384,6 +384,71 @@ def analyse(run_dir, n):
     r["fwd_dead_sec"] = sum(float(el) for d, el, tr in seg if d == "FWD->REV" and float(tr) < 0.10)
     r["cooldown_drop"] = len(re.findall("still in cooldown; ignoring", txt))
     r["escape_fin"] = len(re.findall("Reverse escape finished", txt))
+
+    # 【クラウドの継続評価・2026-08-25 利用者判断】1本ごとに判定しない。ビルドごとに積む列。
+    # 時刻つきで拾い、**レース時間内か**で層別する（run60 の ①発火は +390s＝総秒314の外だった）。
+    t_bag0 = ego[0, 0]
+    t_end = t_bag0 + float(t[-1])
+    def stamped(pattern):
+        out = []
+        for m in re.finditer(r"\[(1[0-9]{9}\.[0-9]+)\] \[[a-z_.]+\]: (" + pattern + ")", txt):
+            out.append((float(m.group(1)), m.group(2)))
+        return out
+    def in_race(ts):
+        return t_bag0 - 5.0 <= ts <= t_end
+    # 脱出エピソード: Escape started → Reverse escape finished。切り返し回数 = 間の phase switched。
+    ev = (stamped(r"Escape started \(dir=[A-Z]+\)") +
+          stamped(r"Escape phase switched [A-Z]+->[A-Z]+ \(segment elapsed=[0-9.]+s, travelled=[0-9.]+m[^)]*\)") +
+          stamped(r"Reverse escape finished: [^(]*\([^)]*\)"))
+    ev.sort()
+    episodes = []          # (t_start, t_fin, n_switch)
+    cur = None
+    for ts, msg in ev:
+        if msg.startswith("Escape started"):
+            if cur is not None:
+                episodes.append((cur[0], ts, cur[1]))
+            cur = [ts, 0]
+        elif msg.startswith("Escape phase switched"):
+            if cur is not None:
+                cur[1] += 1
+        elif msg.startswith("Reverse escape finished"):
+            if cur is not None:
+                episodes.append((cur[0], ts, cur[1]))
+                cur = None
+    episodes = [e for e in episodes if in_race(e[0])]
+    r["ep_n"] = len(episodes)
+    r["ep_switch_mean"] = (sum(e[2] for e in episodes) / len(episodes)) if episodes else None
+    # エピソードごとの v<1 継続秒（開始-1s〜終了+2s）。run53 型の凍結が出るか
+    v1 = []
+    for t0_, t1_, _ in episodes:
+        w = (ego[:, 0] >= t0_ - 1.0) & (ego[:, 0] <= t1_ + 2.0)
+        v1.append(float(dt[w][v[w] < 1.0].sum()))
+    r["ep_v1_max"] = max(v1) if v1 else None
+    r["ep_v1_sum"] = sum(v1) if v1 else 0.0
+    # executor の新しい行（既定 OFF・ON で出す場合のみ）
+    r["fwd_stall_cut"] = sum(1 for ts, _ in stamped(r"🔁 前進が空振り[^\n]*") if in_race(ts))
+    r["cool_keep"] = sum(1 for ts, _ in stamped(r"冷却中だが直前の後退は[^\n]*") if in_race(ts))
+    # ① の発火をレース内/外で分ける
+    sup = stamped(r"🧭🚧 向きは[0-9]+度ずれているが前方 [0-9.]+m[^\n]*")
+    abt = stamped(r"🧭 コース向きから[0-9]+度ずれ（上限[^\n]*")
+    r["sup_in"] = sum(1 for ts, _ in sup if in_race(ts)); r["sup_out"] = len(sup) - r["sup_in"]
+    r["abt_in"] = sum(1 for ts, _ in abt if in_race(ts)); r["abt_out"] = len(abt) - r["abt_in"]
+    # ② ブースト
+    hold = stamped(r"🚀 ブーストを保留: 前方 [0-9.]+m に [0-9.]+m/s[^\n]*")
+    r["boost_hold"] = sum(1 for ts, _ in hold if in_race(ts))
+    r["boost_fire"] = [float(x) for x in re.findall(r"Boost triggered at [^v]*v=([0-9.]+)m/s", txt)]
+    # solve 行の累積（最終行）
+    last = None
+    for m in re.finditer(r"\[mppi\] solve [^\n]*", txt):
+        last = m.group(0)
+    def grab(pat):
+        if not last: return None
+        m = re.search(pat, last)
+        return float(m.group(1)) if m else None
+    r["solve_floor"] = grab(r"床外し ([0-9.]+)秒"); r["solve_floor_w"] = grab(r"幅も不足 ?([0-9.]+)秒")
+    r["solve_wid_ok"] = grab(r"幅不足 通れた([0-9.]+)秒"); r["solve_wid_ng"] = grab(r"通れず([0-9.]+)")
+    r["solve_ovl"] = grab(r"並走回避 ([0-9.]+)秒"); r["solve_ovl_room"] = grab(r"余裕内([0-9.]+)")
+    r["solve_flip"] = grab(r"反転([0-9]+)"); r["solve_side"] = grab(r"側選択 ([0-9.]+)秒")
     return r
 
 
@@ -415,6 +480,22 @@ def show(rs):
     for r in rs:
         print(f"{str(r['run']):>16} {r['abort']:9d} {r['suppress_new']:6d} {r['suppress_old']:6d} "
               f"{r['escape']:10d} {r['escape_fin']:7d} {r['fwd_dead']:10d} {r['fwd_dead_sec']:6.1f} {r['cooldown_drop']:9d}")
+    print("\n  --- 継続評価（ビルドごとに積む。1本では判定しない）---")
+    print(f"  {'run':>16} {'脱出n':>5} {'切返/回':>7} {'v<1最大s':>8} {'v<1合計s':>8} {'🔁空振り切':>9} {'冷却保持':>7} "
+          f"{'①抑止 内/外':>11} {'①打切 内/外':>11} {'②保留':>5} {'boost v':>14}")
+    for r in rs:
+        sw = "—" if r["ep_switch_mean"] is None else f"{r['ep_switch_mean']:.1f}"
+        v1m = "—" if r["ep_v1_max"] is None else f"{r['ep_v1_max']:.1f}"
+        bf = " ".join(f"{x:.1f}" for x in r["boost_fire"]) or "—"
+        print(f"  {str(r['run']):>16} {r['ep_n']:5d} {sw:>7} {v1m:>8} {r['ep_v1_sum']:8.1f} {r['fwd_stall_cut']:9d} {r['cool_keep']:7d} "
+              f"{r['sup_in']:5d}/{r['sup_out']:<5d} {r['abt_in']:5d}/{r['abt_out']:<5d} {r['boost_hold']:5d} {bf:>14}")
+    print("  ★ 切返/回 が**減っていたら**前科（escape_forward_launch_wait_rejected）の再演＝他が良くても不合格。")
+    print("  ①の「外」はレース終了後の発火（run60 の3回はこれ）。判定に使わない。")
+    fm = lambda x: "—" if x is None else f"{x:.1f}"
+    print(f"\n  {'run':>16} {'床外し':>6} {'幅も不足':>8} {'幅不足通れた':>10} {'通れず':>6} {'並走回避':>8} {'余裕内':>6} {'側反転':>6} {'側選択':>6}   （solve 最終行の累積秒）")
+    for r in rs:
+        print(f"  {str(r['run']):>16} {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
+              f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6}")
     print("  ①（🧭×前方空き）: BT が要求する**方向**を変える＝生きている。合格は 打ち切り が 0 に近づくこと（脱出相に入らなければ未測定）。")
     print("  ⚠️ 旧版にあった「🧭と🚧が同一秒」「🚧発火の空き」は**影の統計**（🚧は BT 軌道の速度を 0 にするだけで車に届かない）。削除した。")
     print("  FWD空振り = executor が FWD 相を travelled<0.10m で切り替えた回数と、その待ち秒（run53 は 2.5秒で 0.05m）。")
