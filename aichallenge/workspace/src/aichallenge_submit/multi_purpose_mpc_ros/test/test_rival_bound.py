@@ -194,3 +194,32 @@ def test_gate_still_refuses_when_not_passable():
     cap, off, diag = _drive(t, ref, rivals)
     assert t.state == t.FOLLOW and "幅不足" in diag
     assert t.bound_gate_sec == 0.0
+
+
+# ---------- (4) 真横（FREE・並走回避）でも lane を保つ ----------
+
+def test_beside_lane_when_already_clear_and_passable():
+    t = _tac(rival_bound_m=1.45)
+    ref = _straight_ref(ub=3.0, lb=-3.0)
+    total_s = float(ref.s[-1] + 1.0)
+    rivals = [(19.5, -0.3, 2.0, 0.0)]                 # 自車 s=20 の 0.5m 後ろ・右寄り 0.3m
+    lane = t._beside_lane(ref, ego_s=20.0, ego_lat=+1.5, rivals=rivals, total_s=total_s, span=3.0, dt=0.1)
+    assert lane is not None
+    assert lane["side"] == 1.0 and math.isclose(lane["bound"], -0.3 + 1.45)
+    assert lane["skip_obstacle"] == 0                 # 出切っているので楕円を外す
+    assert lane["mask"][19] and lane["mask"][16]      # 手前3点から
+    assert t.bound_skip_sec > 0.0
+
+
+def test_beside_lane_none_when_not_yet_clear():
+    t = _tac(rival_bound_m=1.45)
+    ref = _straight_ref()
+    rivals = [(19.5, -0.3, 2.0, 0.0)]
+    assert t._beside_lane(ref, 20.0, +0.8, rivals, float(ref.s[-1] + 1.0), 3.0, 0.1) is None
+
+
+def test_beside_lane_none_when_rival_far_along():
+    t = _tac(rival_bound_m=1.45)
+    ref = _straight_ref()
+    rivals = [(30.0, -0.3, 2.0, 0.0)]                 # 10m 先＝真横ではない
+    assert t._beside_lane(ref, 20.0, +1.5, rivals, float(ref.s[-1] + 1.0), 3.0, 0.1) is None

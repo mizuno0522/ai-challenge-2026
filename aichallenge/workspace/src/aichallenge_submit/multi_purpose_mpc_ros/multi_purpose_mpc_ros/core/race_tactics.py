@@ -574,6 +574,15 @@ class RaceTactics:
                                          span=cfg.overlap_active_m)
                 if pr is not None:
                     want, need, room, r_lat, r_wp = pr
+                    # 【真横でも lane を保つ・2026-08-25 A/B(v1) の穴】
+                    # v1 は OVERTAKE 中しか lane を作らなかった。並んだ瞬間に `_find_lead` が
+                    # 相手を落として FREE（並走回避）になり、lane が消えて楕円(1.8m)が戻る。
+                    # 実測（ABBA 4対4）: 相手が前に居る間の膠着 5.7→5.5秒（不変）、
+                    # **真横の膠着 4.9→12.1秒**（横差 1.5-1.9m＝楕円の内側で這う）。
+                    # 既に横に出切っていて相手の所に幅があるなら、真横でも lane を張り楕円を外す。
+                    if cfg.rival_bound_m > 0.0:
+                        self.lane = self._beside_lane(ref, ego_s, ego_lat, rivals, total_s,
+                                                      span=cfg.overlap_active_m, dt=dt)
                     if abs(self.offset) > 0.1 and self.offset * want < 0.0:
                         # いま寄っている側が相手の側でも、そちらに出せる余裕があるなら保つ
                         # ⚠️【2026-08-24 修正】旧実装はここを `_side_room`（走路境界のみ）で
@@ -806,6 +815,46 @@ class RaceTactics:
         return dict(mask=mask, side=side, bound=lat + side * cfg.rival_bound_m,
                     skip_obstacle=self._blocker_idx[k] if beside else None,
                     rival_lat=lat, rival_wp=int(wp))
+
+    def _beside_lane(self, ref, ego_s, ego_lat, rivals, total_s, span, dt):
+        """真横（|Δs|<=span）の相手のうち、自分が既に横に出切っている側に lane を張る。
+
+        条件: 横差 |ego_lat − lat_r| >= rival_bound_m（出切っている）かつ、自分の側で
+        相手の所の残り幅 slack >= 0（通れる）。満たす相手が居なければ None。
+        楕円はその相手だけ外す（skip_obstacle）。真後ろ/真前の相手は対象外（|Δs| で切る）。
+        """
+        cfg = self.cfg
+        best = None
+        for ri, (rx, ry, rvx, rvy) in enumerate(rivals):
+            wp, s_, lat = self._project(ref, rx, ry)
+            ds = s_ - ego_s
+            if ds < -total_s / 2.0:
+                ds += total_s
+            elif ds > total_s / 2.0:
+                ds -= total_s
+            if abs(ds) > span:
+                continue
+            sep = ego_lat - lat
+            if abs(sep) < cfg.rival_bound_m:
+                continue                                  # まだ出切っていない＝楕円に任せる
+            side = math.copysign(1.0, sep)
+            if self._slack_at(ref, wp, lat, side) < 0.0:
+                continue                                  # 自分の側に幅が無い
+            if best is None or abs(ds) < abs(best[0]):
+                best = (ds, lat, wp, ri, side, math.hypot(rvx, rvy))
+        if best is None:
+            return None
+        ds, lat, wp, ri, side, lspd = best
+        n = len(ref.x)
+        spacing = max(1e-3, float(ref.s[1] - ref.s[0]))
+        ahead = int(math.ceil((lspd * cfg.rival_bound_span_s + 3.0) / spacing))
+        mask = np.zeros(n, dtype=bool)
+        for j in range(-3, ahead + 1):
+            mask[(int(wp) + j) % n] = True
+        self.bound_sec += dt
+        self.bound_skip_sec += dt
+        return dict(mask=mask, side=side, bound=lat + side * cfg.rival_bound_m,
+                    skip_obstacle=ri, rival_lat=lat, rival_wp=int(wp))
 
     def _enter(self, s):
         if s != self.state:
