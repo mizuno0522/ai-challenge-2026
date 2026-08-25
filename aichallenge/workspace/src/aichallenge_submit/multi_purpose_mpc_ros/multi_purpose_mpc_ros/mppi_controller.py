@@ -218,6 +218,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
             pass_ttc_shadow_sec=self.declare_parameter("pass_ttc_shadow_sec", 0.0).value,
             pass_ttc_sec=self.declare_parameter("pass_ttc_sec", 0.0).value,
+            pass_len_shadow=self.declare_parameter("pass_len_shadow", False).value,
+            gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
@@ -848,6 +850,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.pass_ttc_shadow_sec > 0.0 else "")
                    + (f" | 縦保護 {self._tactics.ttc_hold_sec:.1f}秒"
                       if self._tactics.cfg.pass_ttc_sec > 0.0 else "")
+                   + ((f" | 先読み長 平均{self._tactics.pass_len_sum/max(self._tactics.pass_len_sec,1e-6):.1f}m"
+                       f" 緩む{self._tactics.pass_len_relax_sec:.1f}秒"
+                       f"/締まる{self._tactics.pass_len_tighten_sec:.1f}秒")
+                      if self._tactics.cfg.pass_len_shadow else "")
+                   + ((f" | 統合ゲート 拒否{self._tactics.gate_block_sec:.1f}秒"
+                       f"(発進窓{self._tactics.gate_block_start_sec:.1f}秒)"
+                       f"/開放{self._tactics.gate_open_sec:.1f}秒 {self._tactics._gate_log}")
+                      if self._tactics.cfg.gate_shadow_need > 0.0 else "")
                    if self._tactics.cfg.lane_pick_m > 0.0 else "")
                 + (f" | 床外し {self._tactics.floor_skip_sec:.1f}秒"
                    f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"

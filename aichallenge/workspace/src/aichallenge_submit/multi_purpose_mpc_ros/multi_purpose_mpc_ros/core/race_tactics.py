@@ -169,7 +169,15 @@ class TacticsConfig:
     # 追い越し中に相手より遅い速度を指令しない（車間は開かないが縮みもしない）。
     # False で従来どおり。詳細は update() の該当箇所。
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
-    side_room_m: float = 15.0      # [m] 幅を確認する先読み距離
+    side_room_m: float = 15.0      # [m] 幅を確認する先読み距離（固定長・従来）
+    # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
+    pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
+    pass_len_min_m: float = 8.0
+    pass_len_max_m: float = 15.0   # ⚠️ 上限を切らないと同速の相手で 40m に張り付く
+    pass_rel_min_mps: float = 1.0  # ⚠️ 発進の同時加速で L が爆発するのを防ぐ下限
+    pass_len_shadow: bool = False  # 影計測: 固定長と相対速度長で判定が食い違う秒を数える
+    # 【統合ゲートの影計測】要求幅[m]。0.0 で無効。2.50 = 接触1.85 + 自車半幅0.65。
+    gate_shadow_need: float = 0.0
     # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
     # 点間隔は約1mで、25m先までの最大曲率を取ると「このコースのどこにいても
     # 25m以内にコーナーがある」ため条件が常に不成立になった（実測 0.22〜0.29 に対し
@@ -225,6 +233,24 @@ class TacticsConfig:
     abort_speed: float = 1.0       # [m/s] 追い越し中にこれ未満へ失速したら…
     abort_time: float = 1.5        # [s]   …これだけ続いたら中断
     abort_head_err: float = 1.0    # [rad] 方位がこれ超なら即中断
+
+
+def pass_length(v_ego: float, v_rival: float, cfg: TacticsConfig) -> float:
+    """追い越しを終えるまでに自車が進む距離[m]。**相対速度で決まる**。
+
+    追い越しに要る相対変位を `pass_rel_disp_m`（車長+余白）とすると
+        所要時間 T = rel_disp / (v_ego - v_rival)
+        そのあいだに自車が進む距離 L = v_ego * T
+    ＝ **相手が遅いほど短く、同速に近いほど発散する**。
+        d3 相手 (5 対 2m/s) → T=2.0s **L=10m**   ／ d2 相手 (7 対 6) → T=6.0s **L=42m**
+    ⚠️ 固定 15m は、低速車相手には**2倍近い過大**で、同速の相手には**過小**。
+       地図の実測: 2.50m を保てる区間は L=8m なら全周の **91%**、L=15m なら **64%**、L=25m なら **33%**。
+       ＝ 固定長は「d3 は通れるのに拒否し、d2 は通れないのに許可する」向きに誤る。
+    """
+    # ⚠️ 相対速度の**下限**が要る。発進は自車も相手も加速中で v−v_rival が一瞬 0 に近づき、
+    #    下限が無いと L が爆発して**発進の着手が消える**（TTC 版が -73m を払ったのと同じ罠）。
+    rel = max(v_ego - v_rival, cfg.pass_rel_min_mps)
+    return min(max(cfg.pass_rel_disp_m * v_ego / rel, cfg.pass_len_min_m), cfg.pass_len_max_m)
 
 
 def required_offset(lat: float, side: float, cfg: TacticsConfig) -> float:
@@ -298,6 +324,14 @@ class RaceTactics:
         self.ttc_diff_sec = 0.0           # 影計測: TTC 版の縦の保護が発火する秒
         self.ttc_start_sec = 0.0          # 同・発進窓(40秒)以内の分（否決の代償が消えたかの検査）
         self.ttc_hold_sec = 0.0           # ★処置が実際に cap を掛けた秒（陽性対照）
+        self.pass_len_relax_sec = 0.0     # 影計測: 固定は拒否・相対長は許可（取り分）
+        self.pass_len_tighten_sec = 0.0   # 影計測: 固定は許可・相対長は拒否（代償）
+        self.pass_len_sum = 0.0           # 影計測: 相対長の時間平均を出すため
+        self.pass_len_sec = 0.0
+        self.gate_block_sec = 0.0         # 影計測: 現行は通すが統合ゲートは拒否する秒
+        self.gate_block_start_sec = 0.0   # 同・発進窓(40秒)の分（★第一の検査）
+        self.gate_open_sec = 0.0          # 影計測: 現行は拒否だが統合ゲートは通す秒
+        self._gate_log = ""
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -483,10 +517,13 @@ class RaceTactics:
         k = max(2, int(dist_m / spacing))
         return [(wp + i) % n for i in range(k)]
 
-    def _side_room(self, ref, wp, side):
-        """シフト先に何m出せるか。先読み窓の最も狭い1点で決める。"""
+    def _side_room(self, ref, wp, side, span=None):
+        """シフト先に何m出せるか。先読み窓の最も狭い1点で決める。
+
+        span を渡すと先読み距離を差し替えられる（影計測用。既定は cfg の固定値＝挙動不変）。
+        """
         cfg = self.cfg
-        idx = self._window(ref, wp, cfg.side_room_m)
+        idx = self._window(ref, wp, cfg.side_room_m if span is None else span)
         if side > 0:
             return max(0.0, float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
         return max(0.0, -float(np.max(ref.lb[idx])) - cfg.side_room_clearance)
@@ -558,6 +595,46 @@ class RaceTactics:
             #     run63 自車7-9 / 相手1.8（**急減速**）→ 接近 5-7m/s
             # ＝ 両者を分けるのは**接近速度（TTC）**。ここでは発火する秒だけを数える。
             #    発進窓（走行40秒以内）で 0 に近ければ、否決の代償は消えている見込み。
+                # 【影計測: 先読みを相対速度長にすると判定がどう変わるか・2026-08-25】指令は変えない。
+            # ⚠️ 「固定15mが発進の着手を拒否する」は**地図で否定**した（s=45-57 の着手は 15m 窓でも
+            #    右が 3.46-5.20m あり通る）。効くのは逆で、**s=58 以降の短い追い越しを固定長が捨てている**
+            #    （s=58.8: L15 は 1.90 ❌ / L8 は 4.42 ✅）。＝ この処置は着手が**増える**方向。
+            # 【統合ゲートの影計測・2026-08-25】指令は一切変えない。
+            # 「**マニューバ長のあいだ 2.50m を保つ側があるときだけ着手する**」を影で評価する。
+            #   2.50 = 接触1.85（実測）+ 自車半幅0.65 ／ 長さ = 相対速度長（固定15mではない）
+            # ⚠️ 第一の目的は「**発進の d3 着手が生き残るか**」。run63（最良308.4秒）は
+            #    s=55 で d3 を抜き切っており、そこが消えると TTC 版と同じ代償を払う。
+            #    だから発進窓（走行40秒以内）を分けて数える。
+            if cfg.gate_shadow_need > 0.0 and lead is not None and not (abort or done):
+                g_g, llat_g, lspd_g = lead
+                L_g = pass_length(v, lspd_g, cfg)
+                side_g = 1.0 if llat_g <= 0.0 else -1.0
+                need_g = required_offset(llat_g, side_g, cfg)
+                room_fix = self._side_room(ref, ego_wp, side_g)
+                room_rel = self._side_room(ref, ego_wp, side_g, span=L_g)
+                ok_now = room_fix >= need_g                     # 現行のゲート
+                ok_new = room_rel >= cfg.gate_shadow_need       # 統合ゲート
+                if ok_now and not ok_new:
+                    self.gate_block_sec += dt
+                    if self._clock < 40.0:
+                        self.gate_block_start_sec += dt
+                    self._gate_log = (f"s={ego_s:.0f} v={v:.1f} 相手={lspd_g:.1f} "
+                                      f"L={L_g:.1f}m 幅={room_rel:.2f}<{cfg.gate_shadow_need:.2f}")
+                elif (not ok_now) and ok_new:
+                    self.gate_open_sec += dt
+            if cfg.pass_len_shadow and lead is not None and not (abort or done):
+                g_l, llat_l, lspd_l = lead
+                L_rel = pass_length(v, lspd_l, cfg)
+                self.pass_len_sum += L_rel * dt
+                self.pass_len_sec += dt
+                side_l = 1.0 if llat_l <= 0.0 else -1.0
+                need_l = required_offset(llat_l, side_l, cfg)
+                r_fix = self._side_room(ref, ego_wp, side_l)
+                r_rel = self._side_room(ref, ego_wp, side_l, span=L_rel)
+                if (r_fix < need_l) and (r_rel >= need_l):
+                    self.pass_len_relax_sec += dt      # 固定は拒否・相対は許可（取り分）
+                elif (r_fix >= need_l) and (r_rel < need_l):
+                    self.pass_len_tighten_sec += dt    # 固定は許可・相対は拒否（代償）
             if cfg.pass_ttc_shadow_sec > 0.0 and lead is not None and not (abort or done):
                 g_s, llat_s, lspd_s = lead
                 closing = v - lspd_s

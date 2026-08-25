@@ -606,6 +606,8 @@ def show(rs):
     print("  膠着秒 = v<1.5 かつ 最寄り他車<3.0m（脱出とグリッド待ちを除く）。rival_bound の主指標。境界化/楕円解除 は発火の対照。")
     if any(r.get("shadow_by_s") for r in rs):
         print("\n  --- 影計測の s 帯分解（solve 行の累積差分を行時刻の s に帰属・±1帯の誤差あり）---")
+        print("  ⚠️ 影計測は「到達性の必要条件」であって「代償の予測」ではない（TTC版: 影 発進窓0.9秒 → 実測 40秒地点 −73.2m）。")
+        print("     処置が効くと力学が変わり発火は増える＝影の秒は下界。代償は事前登録した結果線でしか測れない。")
         for r in rs:
             for key, acc in r.get("shadow_by_s", {}).items():
                 tot = sum(acc.values())
