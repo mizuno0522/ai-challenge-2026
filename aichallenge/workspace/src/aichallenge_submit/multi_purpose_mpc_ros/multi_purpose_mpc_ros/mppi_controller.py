@@ -344,6 +344,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             "escape_fwd_stall_sec", 0.0).value
         self.ESCAPE_FWD_STALL_M = self.declare_parameter(
             "escape_fwd_stall_m", 0.10).value
+        # 【後退距離のエスカレーションを止められるようにする・2026-08-25】既定 0.6 ＝従来。
+        # `streak` は「前回の脱出終了から一定秒以内に次が始まった」だけで +1 されるので
+        # （失敗の判定ではない）、楔が連発すると**無条件に後退が伸びる**。
+        # 実測: 空振りした前進相の直前の後退は 2.11-3.86m、成功した前進相の直前は 0.24-0.69m。
+        # ＝ 長い後退が次の前進を殺している疑い。0.0 で上限 3.0m 固定。
+        self.REVERSE_DIST_ESCALATE = self.declare_parameter(
+            "reverse_dist_escalate", 0.6).value
         self.create_subscription(
             Float32MultiArray, "/control/mpc/escape_command",
             self._escape_command_callback, 1)

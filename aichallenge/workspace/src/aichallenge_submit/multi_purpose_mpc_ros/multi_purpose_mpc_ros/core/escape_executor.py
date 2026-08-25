@@ -225,6 +225,12 @@ class EscapeExecutorMixin:
         self._fwd_stall_saved_sec = 0.0   # 同: 待たずに済んだ秒
         self._last_rev_travelled = 0.0    # 直前の**後退**相が動いた距離[m]（冷却の判断に使う）
         self._reverse_start_yaw = 0.0     # 相の起点のヨー（前進量を符号つきで測るため）
+        self._episode_start_xy = None     # 影計測: このエピソードの開始位置（戻りすぎの検出）
+        self._fwd_shadow_marks = set()    # 影計測: この相で出した目盛り
+        self._fwd_tz = None               # 影計測: 実車速が正へ転じた時刻
+        self._fwd_tz_xy = None            # 同: そのときの位置
+        self._fwd_shadow_n = 0            # 影計測: 前進相の数
+        self._fwd_shadow_stall = 0        # 影計測: そのうち空振りだった数
         self._reverse_peak_speed = 0.0
         # 前進相で「実際に前へ出る」のを待つ猶予の期限（ESCAPE_FWD_LAUNCH_* 参照）。
         self._fwd_launch_until: Optional[rclpy.time.Time] = None
@@ -399,6 +405,29 @@ class EscapeExecutorMixin:
                     f"（最低 {self.ESCAPE_MIN_PHASE_SEC}s または {self.ESCAPE_MIN_PHASE_M}m）",
                     throttle_duration_sec=1.0)
             elif self._escape_direction != self._escape_active_direction:
+                # 【ラベルを独立に取る・2026-08-25】相の**終了時点の符号つき前進量**を出す。
+                # ⚠️ 既存の `travelled` は符号なしなので、後ろへ転がってから前へ出た相を
+                #    「動いた」と誤ラベルする。分離点の計算に使うラベルはこちらで取る。
+                #    直前の後退相の移動量も並べる（「返して正解」の根拠になる場所か）。
+                seg_fwd = (math.cos(self._reverse_start_yaw) * (pose.x - self._reverse_start_xy[0])
+                           + math.sin(self._reverse_start_yaw) * (pose.y - self._reverse_start_xy[1]))
+                if self._escape_active_direction > 0:
+                    self.get_logger().warn(
+                        f"📏影 前進相 終了: 符号つき前進量 {seg_fwd:+.2f}m "
+                        f"（直前の後退相 {self._last_rev_travelled:.2f}m 舵 {self._reverse_steer:+.3f}）")
+                else:
+                    self._last_rev_travelled = seg_d
+                    # 【戻りすぎの検出・2026-08-25 ピアの提案】後退 3.8m は直前の前進 +2.5m を
+                    # **取り消して余る**距離で、車はエピソード開始位置より後ろへ戻る。そこから
+                    # 前進すると**同じ楔へ同じ角度で入る**。開始位置からの距離を並べて確かめる。
+                    back = 0.0
+                    if self._episode_start_xy is not None:
+                        back = float(np.hypot(pose.x - self._episode_start_xy[0],
+                                              pose.y - self._episode_start_xy[1]))
+                    self.get_logger().warn(
+                        f"📏影 後退相 終了: 移動 {seg_d:.2f}m 起点から {back:.2f}m "
+                        f"ヨー {float(getattr(pose, 'theta', 0.0)):+.2f} "
+                        f"舵 {self._reverse_steer:+.3f} streak={self._escape_streak}")
                 self.get_logger().warn(
                     f"Escape phase switched "
                     f"{'REV' if self._escape_active_direction < 0 else 'FWD'}"
@@ -409,6 +438,7 @@ class EscapeExecutorMixin:
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
                 self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
+                self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
                 self._reverse_peak_speed = 0.0
                 # 前進へ移ったら、実際に前へ出るまで待つ猶予の期限を置く（絶対時刻なので
                 # 起点を送り続けても待ち時間は伸びない）。
@@ -428,6 +458,7 @@ class EscapeExecutorMixin:
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
                 self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
+                self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
                 self.get_logger().warn(
                     "Escape forward launch: まだ前へ出ていないので前進相の計測を待つ "
                     f"(v={float(self._odom.twist.twist.linear.x):+.2f}m/s)",
@@ -446,6 +477,41 @@ class EscapeExecutorMixin:
             # （終わらせると冷却が置かれ、次の後退要求が捨てられる＝run53 の2巡目）。
             fwd_prog = (math.cos(self._reverse_start_yaw) * (pose.x - self._reverse_start_xy[0])
                         + math.sin(self._reverse_start_yaw) * (pose.y - self._reverse_start_xy[1]))
+            # 【影計測・2026-08-25】処置が OFF でも「ONなら発火したか」を数える。
+            # ⚠️ ログの `travelled` は**相の終了時点の符号なし距離**で、判定式の入力
+            #    （0.8秒時点の**符号つき前進量**）とは別物。後退→前進の切替直後は
+            #    後ろへ転がるので、終了時 0.37m でも 0.8秒時点は負でありうる。
+            #    ＝ 既存ログからは発火機会を数えられないので、ここで直接出す。
+            #    指令は一切変えない（この if の中では何もしない）。
+            if self._escape_active_direction > 0:
+                # 符号が正へ転じた時刻 t_z（＝後ろへの転がりが終わった瞬間）を捕まえる。
+                # ⚠️ 0.8秒などの**固定時刻**は転がりの長さ（約1.0秒・地点と速度で変わる）に
+                #    依存するので、空振りでなく**方向転換の物理**を測ってしまう。実測で
+                #    0.8秒版は正常相にも 86% 発火した。t_z はその依存を切り離す量。
+                v_now = float(self._odom.twist.twist.linear.x) if self._odom else 0.0
+                if self._fwd_tz is None and v_now > 0.05:
+                    self._fwd_tz = now
+                    self._fwd_tz_xy = (pose.x, pose.y)
+                for mark in (0.8, 1.5, 2.0):
+                    if elapsed >= mark and mark not in self._fwd_shadow_marks:
+                        self._fwd_shadow_marks.add(mark)
+                        self.get_logger().warn(
+                            f"📏影 前進相 {mark:.1f}s: 前進量 {fwd_prog:+.2f}m")
+                if (self._fwd_tz is not None and self._fwd_tz_xy is not None
+                        and "tz" not in self._fwd_shadow_marks
+                        and (now - self._fwd_tz).nanoseconds / 1e9 >= 0.7):
+                    self._fwd_shadow_marks.add("tz")
+                    tz_el = (self._fwd_tz - self._reverse_started_at).nanoseconds / 1e9
+                    prog_tz = (math.cos(self._reverse_start_yaw)
+                               * (pose.x - self._fwd_tz_xy[0])
+                               + math.sin(self._reverse_start_yaw)
+                               * (pose.y - self._fwd_tz_xy[1]))
+                    self._fwd_shadow_n += 1
+                    if prog_tz < 0.10:
+                        self._fwd_shadow_stall += 1
+                    self.get_logger().warn(
+                        f"📏影 前進相 t_z={tz_el:.2f}s から0.7秒の前進量 {prog_tz:+.2f}m "
+                        f"（累計 {self._fwd_shadow_stall}/{self._fwd_shadow_n}）")
             if self._fwd_stall_should_abort(
                     self._escape_active_direction, elapsed, fwd_prog):
                 self._fwd_stall_aborts += 1
@@ -458,6 +524,7 @@ class EscapeExecutorMixin:
                 self._reverse_started_at = now
                 self._reverse_start_xy = (pose.x, pose.y)
                 self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
+                self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
                 self._reverse_peak_speed = 0.0
                 self._fwd_launch_until = None
                 self._publish_gear(GearCommand.REVERSE)
@@ -556,14 +623,17 @@ class EscapeExecutorMixin:
         self._reverse_started_at = now
         self._reverse_start_xy = (pose.x, pose.y)
         self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
+        self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
         self._reverse_peak_speed = 0.0
         # 前進から始まる脱出も同じ扱いにする（相の切替と入口を揃える）。
         self._fwd_launch_until = (
             now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)
             if (self._escape_direction > 0 and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0)
             else None)
+        self._episode_start_xy = (pose.x, pose.y)
         self.get_logger().warn(
-            f"Escape started (dir={'FWD' if self._escape_direction > 0 else 'REV'})")
+            f"Escape started (dir={'FWD' if self._escape_direction > 0 else 'REV'}, "
+            f"streak={self._escape_streak})")
         self._publish_gear(
             GearCommand.DRIVE if self._escape_direction > 0 else GearCommand.REVERSE)
         self._publish_reverse_command()

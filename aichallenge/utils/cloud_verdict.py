@@ -449,6 +449,79 @@ def analyse(run_dir, n):
     r["solve_wid_ok"] = grab(r"幅不足 通れた([0-9.]+)秒"); r["solve_wid_ng"] = grab(r"通れず([0-9.]+)")
     r["solve_ovl"] = grab(r"並走回避 ([0-9.]+)秒"); r["solve_ovl_room"] = grab(r"余裕内([0-9.]+)")
     r["solve_flip"] = grab(r"反転([0-9]+)"); r["solve_side"] = grab(r"側選択 ([0-9.]+)秒")
+
+    # 【脱出の前進相のラベルを mcap から独立に出す・2026-08-25】
+    # 判定式（ログの 📏影 0.8/1.5/2.0/t_z）と**別の情報源**でラベルを付ける。
+    # 相の区間はログのタイムスタンプ（REV->FWD → 次の switched/finished）、
+    # 前進量は mcap の ego 姿勢を**相の起点のヨーへ射影した符号つき**距離。
+    # ラベル（事前固定）: 正常 >=1.0m ／ 空振り <0.3m ／ 灰色 0.3-1.0（分離点の計算から外す）。
+    # ⚠️ ログと bag はどちらも ROS 時刻＝オフセット無し（penalty_events の 4.4秒とは別の話）。
+    def signed_progress(ta, tb):
+        ia = int(np.searchsorted(ego[:, 0], ta)); ib = int(np.searchsorted(ego[:, 0], tb))
+        ia = min(max(ia, 0), len(ego) - 1); ib = min(max(ib, 0), len(ego) - 1)
+        if ib <= ia:
+            return 0.0
+        psi0 = ego[ia, 4]
+        return float((ego[ib, 1] - ego[ia, 1]) * math.cos(psi0) + (ego[ib, 2] - ego[ia, 2]) * math.sin(psi0))
+    sw = sorted(stamped(r"Escape started \(dir=[A-Z]+\)|Escape phase switched [A-Z]+->[A-Z]+[^\n]*|Reverse escape finished[^\n]*"))
+    phases = []   # (dir, t0, t1)
+    cur_dir, cur_t = None, None
+    for ts, msg in sw:
+        m = re.match(r"Escape started \(dir=([A-Z]+)\)", msg)
+        if m:
+            cur_dir, cur_t = m.group(1), ts
+            continue
+        m = re.match(r"Escape phase switched ([A-Z]+)->([A-Z]+)", msg)
+        if m:
+            if cur_dir is not None:
+                phases.append((cur_dir, cur_t, ts))
+            cur_dir, cur_t = m.group(2), ts
+            continue
+        if msg.startswith("Reverse escape finished") and cur_dir is not None:
+            phases.append((cur_dir, cur_t, ts))
+            cur_dir, cur_t = None, None
+    # 📏影 行（判定式側）: 相ごとに時刻で結びつける
+    shadow = stamped(r"📏影[^\n]*")
+    fwd_rows = []
+    for i, (d, ta, tb) in enumerate(phases):
+        if d != "FWD" or not in_race(ta):
+            continue
+        prog = signed_progress(ta, tb)
+        prev_rev = None
+        if i > 0 and phases[i - 1][0] == "REV":
+            prev_rev = abs(signed_progress(phases[i - 1][1], phases[i - 1][2]))
+        label = "正常" if prog >= 1.0 else ("空振り" if prog < 0.3 else "灰色")
+        sh = {}
+        for ts, msg in shadow:
+            if ta - 0.2 <= ts <= tb + 0.5:
+                mm = re.search(r"([0-9.]+)s.*?前進量\s*([+-]?[0-9.]+)", msg)
+                if "t_z" in msg:
+                    mz = re.search(r"t_z=([0-9.]+)", msg)
+                    mp = re.search(r"前進量\s*([+-]?[0-9.]+)", msg)
+                    if mz: sh["t_z"] = float(mz.group(1))
+                    if mp: sh["tz+0.7"] = float(mp.group(1))
+                elif mm:
+                    sh[mm.group(1) + "s"] = float(mm.group(2))
+        fwd_rows.append(dict(t0=ta - t_bag0, dur=tb - ta, prog=prog, prev_rev=prev_rev, label=label, shadow=sh))
+    r["fwd_rows"] = fwd_rows
+    # 【後退相の影ログ・2026-08-25 A/B(REVERSE_ESCALATE)用】
+    #   📏影 後退相 終了: 移動 3.80m 起点から 2.15m ヨー +1.23 舵 -0.450 streak=2
+    rev_rows = []
+    for ts, msg in stamped(r"📏影 後退相 終了[^\n]*"):
+        if not in_race(ts):
+            continue
+        g = lambda pat: (lambda m: float(m.group(1)) if m else None)(re.search(pat, msg))
+        rev_rows.append(dict(t=ts - t_bag0, move=g(r"移動 ([0-9.]+)m"), from0=g(r"起点から ([0-9.]+)m"),
+                             yaw=g(r"ヨー ([+-]?[0-9.]+)"), steer=g(r"舵 ([+-]?[0-9.]+)"), streak=g(r"streak=([0-9]+)")))
+    r["rev_rows"] = rev_rows
+    mv = [x["move"] for x in rev_rows if x["move"] is not None]
+    r["rev_max"] = max(mv) if mv else None
+    r["rev_over3"] = sum(1 for x in mv if x > 3.0 + 1e-6)
+    # 各前進相に「直前の後退相の 起点から / streak」を結びつける（時刻で最寄りの直前）
+    for f in fwd_rows:
+        prev = [x for x in rev_rows if x["t"] <= f["t0"] + 0.3]
+        f["rev_from0"] = prev[-1]["from0"] if prev else None
+        f["rev_streak"] = prev[-1]["streak"] if prev else None
     return r
 
 
@@ -496,6 +569,32 @@ def show(rs):
     for r in rs:
         print(f"  {str(r['run']):>16} {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
               f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6}")
+    if any(r.get("fwd_rows") for r in rs):
+        print("\n  --- 脱出の前進相: ラベル（mcap の符号つき前進量・判定式と独立）と 📏影 の値 ---")
+        print(f"  {'run':>16} {'t0':>6} {'相秒':>4} {'前進m':>6} {'直前REV m':>9} {'ラベル':>4} | {'0.8s':>6} {'1.5s':>6} {'2.0s':>6} {'t_z':>5} {'tz+0.7':>6}")
+        for r in rs:
+            for f in r.get("fwd_rows", []):
+                sh = f["shadow"]; g = lambda k: ("%+.2f" % sh[k]) if k in sh else "—"
+                pr = "—" if f["prev_rev"] is None else f"{f['prev_rev']:.2f}"
+                tz = ("%.2f" % sh["t_z"]) if "t_z" in sh else "—"
+                ex = ""
+                if f.get("rev_from0") is not None:
+                    ex = f"  起点から{f['rev_from0']:.1f}m streak={int(f['rev_streak']) if f.get('rev_streak') is not None else '?'}"
+                print(f"  {str(r['run']):>16} {f['t0']:6.1f} {f['dur']:4.1f} {f['prog']:+6.2f} {pr:>9} {f['label']:>4} | "
+                      f"{g('0.8s'):>6} {g('1.5s'):>6} {g('2.0s'):>6} {tz:>5} {g('tz+0.7'):>6}{ex}")
+        if any(r.get("rev_rows") for r in rs):
+            print("\n  --- 後退相（📏影 後退相 終了）: 陽性対照 = 腕B で最大 <=3.0 / 腕A で 3.0 超えが出る ---")
+            print(f"  {'run':>16} {'後退n':>5} {'最大m':>6} {'3.0超':>5}   相ごと: 移動m(起点から m, streak)")
+            for r in rs:
+                rows = r.get("rev_rows", [])
+                seq = " ".join(f"{x['move']:.2f}({x['from0']:.1f},{int(x['streak']) if x['streak'] is not None else '?'})"
+                               for x in rows if x["move"] is not None)
+                mx = "—" if r["rev_max"] is None else f"{r['rev_max']:.2f}"
+                print(f"  {str(r['run']):>16} {len(rows):5d} {mx:>6} {r['rev_over3']:5d}   {seq}")
+            print("  前進相の行の『直前REV』に加え、起点からの距離が単調に増えていれば「戻りすぎ」仮説の側。")
+        allf = [f for r in rs for f in r.get("fwd_rows", [])]
+        n_ok = sum(1 for f in allf if f["label"] == "正常"); n_ng = sum(1 for f in allf if f["label"] == "空振り"); n_g = len(allf) - n_ok - n_ng
+        print(f"  正常 {n_ok} / 空振り {n_ng} / 灰色 {n_g}（灰色は分離点の計算から外す）。誤発火率<10% を示すには正常が10本以上要る。")
     print("  ①（🧭×前方空き）: BT が要求する**方向**を変える＝生きている。合格は 打ち切り が 0 に近づくこと（脱出相に入らなければ未測定）。")
     print("  ⚠️ 旧版にあった「🧭と🚧が同一秒」「🚧発火の空き」は**影の統計**（🚧は BT 軌道の速度を 0 にするだけで車に届かない）。削除した。")
     print("  FWD空振り = executor が FWD 相を travelled<0.10m で切り替えた回数と、その待ち秒（run53 は 2.5秒で 0.05m）。")
