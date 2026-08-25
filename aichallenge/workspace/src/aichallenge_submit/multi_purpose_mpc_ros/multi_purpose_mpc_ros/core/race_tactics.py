@@ -335,6 +335,7 @@ class RaceTactics:
         self.gate_open_sec = 0.0          # 影計測: 現行は拒否だが統合ゲートは通す秒
         self._gate_log = ""
         self.commit_log = ""          # 🎯着手の1行（遷移の瞬間だけ更新）
+        self.gate_block_log = ""      # 🚫拒否の1行（per-tick・ON 腕でも出す）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -904,9 +905,17 @@ class RaceTactics:
         #    待ちの実コストは約10秒（2m/s へ落ちた後の再加速 +3秒/10m を含む）。
         if cfg.pass_gate_need > 0.0:
             L_gate = pass_length(v, rival_speed, cfg)
-            if self._side_room(ref, ego_wp, side, span=L_gate) < cfg.pass_gate_need:
+            room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
+            if room_gate < cfg.pass_gate_need:
                 reasons.append(f"通れない({L_gate:.0f}m先まで)")
                 self.gate_block_sec += dt
+                # ⚠️ ON 腕でも **per-tick** の拒否行を出す（ピアの要求・2026-08-26）。
+                #    solve 行は約6.7秒に1行なので、20m 幅の帯に帰属させるには粗すぎる。
+                #    影計測のときだけ出していたので、A/B の ON 腕で「拒否の 89% が帯」を
+                #    再確認できなかった。
+                self.gate_block_log = (f"🚫通れない s={ego_s:.0f} side={side:+.0f} "
+                                       f"L={L_gate:.1f}m 幅={room_gate:.2f}<{cfg.pass_gate_need:.2f} "
+                                       f"相手={rival_speed:.1f}m/s")
         if room < need:
             # 【slack を添える・2026-08-25 ピアの指摘】「幅不足→0」を合格線にするとき、
             # **物理的に通れない場面（slack<0）で拒否するのは正しい**ので、そこまで

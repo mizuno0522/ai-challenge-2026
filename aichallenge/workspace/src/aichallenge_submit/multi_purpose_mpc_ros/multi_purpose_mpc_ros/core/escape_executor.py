@@ -147,7 +147,7 @@ class EscapeExecutorMixin:
     # reverse_steer_max を 0.45→0.15 に絞った）、向きではなく距離で稼ぐ。
     # 連続して脱出に入るたびに上限を伸ばし、間が空いたらリセットする。
     # ⚠️ REVERSE_DIST_ESCALATE = 0 なら従来と完全に同一（既定は有効）。
-    REVERSE_DIST_ESCALATE = 0.0       # ★2026-08-25 既定 0.0（上限3.0m固定）。理由は mppi_controller 側の註釈
+    REVERSE_DIST_ESCALATE = 0.6       # ⚠️2026-08-26 戻した（run70 で戻し条件が発動）。理由は mppi_controller 側
     # 【9.0 から 5.0 へ・2026-08-05】遠くまで下がるほど回頭が戻ってくる。
     # Δψ = s·tan(δ)/L なので、絞ったあとの舵 0.15rad でも
     #   3.0m→24度 / 4.8m→38度 / 6.6m→53度 / 9.0m→72度

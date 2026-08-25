@@ -374,8 +374,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # ⚠️ ローカルでは検証できなかった（3回試して全部空振り。詳細は下の「検証の記録」）。
         #    **継続評価**: クラウドで 脱出エピソード当たりの v<1 秒 / 同一エピソード内の脱出連発が
         #    伸びたら戻す（3.0m では足りない深い楔があった、ということになる）。
+        # ⚠️【★2026-08-26 戻した】0.0（上限3.0m固定）で出したが、**事前登録した戻し条件が発動**した。
+        #   run70（JST 04:18・382.3秒）: s=28-46 で **76.6秒**。3周目に d3 が s≈35 で停止（0.1-0.4m/s）、
+        #   その後ろ 1.0-2.0m で詰み、d2 も来て挟まれた。同一エピソード内で**脱出 8回・streak 6**、
+        #   後退は 1.0-2.5m（**上限 3.0 で頭打ち**）・前進は 0.4-2.0m。
+        #   比較: run53（エスカレーション有効）は同じ「停止車の後ろ」型を **後退 4.20m** で 14秒で抜けている。
+        #   ＝ **止まった車の楕円（縦 2.6m）の外へ出るには 3.0m では足りない場面が実在する。**
+        # ⚠️ 「設計目的（距離で回頭を稼ぐ）は消えている」という出したときの根拠は**今も正しい**が、
+        #    回頭とは別に「**楕円の外へ出るだけの距離**」が要る、という見落としがあった。
+        #    ＝ 根拠が間違っていたのではなく、**根拠が不完全**だった。
         self.REVERSE_DIST_ESCALATE = self.declare_parameter(
-            "reverse_dist_escalate", 0.0).value
+            "reverse_dist_escalate", 0.6).value
         self.create_subscription(
             Float32MultiArray, "/control/mpc/escape_command",
             self._escape_command_callback, 1)
@@ -802,6 +811,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
+        if getattr(self._tactics, "gate_block_log", ""):
+            # per-tick だと多すぎるので 1秒に1行へ間引く（帯の帰属には十分）
+            self.get_logger().warn(self._tactics.gate_block_log, throttle_duration_sec=1.0)
+            self._tactics.gate_block_log = ""
         if getattr(self._tactics, "commit_log", ""):
             # 🎯着手は throttle しない（遷移は1回きりで、落とすと主指標が数えられない）
             self.get_logger().warn(self._tactics.commit_log)
