@@ -405,7 +405,7 @@ class MPPI:
 
     def _cost(self, X, Y, PSI, V, u, obstacles,
               lateral_offset: float = 0.0, speed_cap: float = float("inf"),
-              rollout_dt: Optional[float] = None) -> np.ndarray:
+              rollout_dt: Optional[float] = None, lane=None) -> np.ndarray:
         cfg, ref = self.cfg, self.ref
         K, N = X.shape
 
@@ -497,6 +497,27 @@ class MPPI:
             room_c = None
         cost += cfg.w_bound * np.sum(over ** 2, axis=1)
 
+        # 【相手を「罰の楕円」でなく「走路境界」にする・2026-08-25】
+        # 膠着の正体: OVERTAKE で横目標は「相手の脇へ」なのに、他車楕円（縦2.6×横1.8）が
+        # 「脇を通る経路」も罰するので、**並んだまま這う**が最小コストになる
+        # （クラウド run61 t=165-250: OVERTAKE cap=∞ off=+1.0〜+2.5 を指令中に実車速 0-1.5 で 50秒）。
+        # 楕円の形を変える2案（一律 1.45 / 縦位置の関数）は両方外れた
+        # （[[lat145_rejected_closer_means_longer_alongside]] [[beside_ellipse_did_not_move_progress]]）。
+        # ここは罰を弱めるのではなく**通路を作る**: 戦術層が「この相手は側 side で通れる
+        # （相手の所の残り幅 slack>=0）」と判断した区間だけ、参照線座標の半平面
+        #     左を抜く: cte >= lat_r + clear   ／   右を抜く: cte <= lat_r - clear
+        # を w_bound の二次罰で課す。走路境界 ub/lb は触らない（bound_floor の丸めで
+        # 参照線をまたぐ境界が表現できないため。半平面なら制約無し）。
+        # 楕円は、横に出切る（|cte - lat_r| >= clear）まで残す＝真後ろからの追突は従来どおり守る。
+        # lane が None なら**一字一句従来どおり**。
+        if lane is not None:
+            lm = lane["mask"][wp].reshape(K, N)
+            if lane["side"] > 0.0:
+                viol = np.maximum(0.0, lane["bound"] - cte)
+            else:
+                viol = np.maximum(0.0, cte - lane["bound"])
+            cost += cfg.w_bound * np.sum((viol * lm) ** 2, axis=1)
+
         # 壁近接バリア。許容量を超える前から立ち上がるので、他車回避が狭い側へ
         # 寄るのを止められる。走路が広い区間では厳密に 0＝単独走行に無影響。
         if cfg.w_wall > 0.0:
@@ -515,7 +536,10 @@ class MPPI:
             # ⚠️ ロールアウト刻みを差し替えたときは他車の予測もその刻みに合わせる。
             #    静止した相手では影響しないが、動く相手でずれると幻の位置を避ける。
             t = (np.arange(N) + 1) * (rollout_dt or cfg.rollout_dt)
-            for ox, oy, ovx, ovy in obstacles:
+            skip = lane["skip_obstacle"] if lane is not None else None
+            for oi, (ox, oy, ovx, ovy) in enumerate(obstacles):
+                if skip is not None and oi == skip:
+                    continue   # 横に出切った相手。半平面が守るので楕円は外す（膠着の本体）
                 # 横速度は時定数で頭打ちにする（旋回中の他車が走路を斜めに横断する幻を防ぐ）
                 lat_scale = cfg.obs_pred_lat_tau * (1.0 - np.exp(-t / cfg.obs_pred_lat_tau))
                 px = ox + ovx * t
@@ -549,7 +573,7 @@ class MPPI:
     # ------------------------------------------------------------------
     def solve(self, state, obstacles=None, lateral_offset: float = 0.0,
               speed_cap: float = float("inf"),
-              steer0: Optional[float] = None) -> Tuple[float, float, np.ndarray]:
+              steer0: Optional[float] = None, lane=None) -> Tuple[float, float, np.ndarray]:
         """1周期ぶん解く。
 
         :param state: [x, y, psi, v]
@@ -583,7 +607,7 @@ class MPPI:
                 self._close_active = False
         u = self._sample(sig)
         X, Y, PSI, V = self._rollout(state, u, dt_c, steer0)
-        cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap, dt_c)
+        cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap, dt_c, lane)
 
         # 重み付き平均。最小コストを引いてから exp するのは数値安定のため。
         w = np.exp(-(cost - cost.min()) / cfg.temperature)

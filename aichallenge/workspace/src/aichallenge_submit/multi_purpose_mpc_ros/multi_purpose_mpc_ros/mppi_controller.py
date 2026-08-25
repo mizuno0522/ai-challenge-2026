@@ -213,6 +213,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "stalled_lead_floor_skip", 1.2).value,
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
+            # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
+            rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,
@@ -773,7 +775,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
-            lateral_offset=offset, speed_cap=cap, steer0=steer0)
+            lateral_offset=offset, speed_cap=cap, steer0=steer0,
+            lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
         d = getattr(self._mppi, "last_diag", None)
@@ -820,6 +823,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 + (f" | 床外し {self._tactics.floor_skip_sec:.1f}秒"
                    f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"
                    if self._tactics.cfg.stalled_lead_floor_skip > 0.0 else "")
+                + (f" | 境界化 {self._tactics.bound_sec:.1f}秒"
+                   f"(楕円解除{self._tactics.bound_skip_sec:.1f}秒)"
+                   if self._tactics.cfg.rival_bound_m > 0.0 else "")
                    + (f" | 能動影 並走{self._tactics.probe_sec:.1f}秒/"
                       f"**有効{self._tactics.probe_eff_sec:.1f}秒**/"
                       f"余裕内{self._tactics.probe_room_sec:.1f}秒/"

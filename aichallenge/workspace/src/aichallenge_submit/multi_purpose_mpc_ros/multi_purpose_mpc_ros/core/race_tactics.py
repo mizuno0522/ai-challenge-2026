@@ -130,6 +130,13 @@ class TacticsConfig:
     # ⚠️ 幅は **相手の居る地点**で見ること。自車の足元で見ると符号が変わる
     #    （同じ曝露で 左 +0.38m 対 -0.51m）。通るのは相手の横なので相手の所が正しい。
     lane_room_aware: bool = True
+    # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。
+    # OVERTAKE 中、選んだ側で相手の所の残り幅 slack>=0 なら、相手の弧長区間に
+    # 半平面 (左: cte >= lat_r + rival_bound_m / 右: cte <= lat_r - rival_bound_m) を課し、
+    # 横に出切ったら（|ego_lat - lat_r| >= rival_bound_m）その相手の楕円を外す。
+    # 値は物理の最小 1.30（半幅の和）+ 横追従誤差 p90 0.12 ≒ 1.45 を想定。
+    rival_bound_m: float = 0.0
+    rival_bound_span_s: float = 2.6    # [s] 相手の弧長区間を先読みで伸ばす秒数（MPPI の地平と同じ）
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
@@ -267,6 +274,9 @@ class RaceTactics:
         self._blockers = []        # 進路を塞いでいる相手すべて (ds, lat, speed)
         self.lane_pick_sec = 0.0   # lane_pick が側を変えた/寄せを止めた総秒（被覆率）
         self.floor_skip_sec = 0.0  # 「前が這っているので床を外した」総秒（陽性対照）
+        self.bound_sec = 0.0       # 相手を境界化した総秒（陽性対照）
+        self.bound_skip_sec = 0.0  # うち横に出切って楕円を外した秒（膠着解消の本体）
+        self.lane = None           # MPPI に渡す半平面。None なら従来どおり
         self.floor_skip_narrow_sec = 0.0  # そのうち「幅不足」も立っていた秒（取り分の上限を測る）
         self.narrow_passable_sec = 0.0    # 幅不足で拒否したが**物理的には通れた**秒（★主指標）
         self.narrow_blocked_sec = 0.0     # 幅不足で拒否し、実際に通れなかった秒（正しい拒否）
@@ -309,7 +319,8 @@ class RaceTactics:
         cfg = self.cfg
         best = None
         self._blockers = []
-        for rx, ry, rvx, rvy in rivals:
+        self._blocker_idx = []
+        for ri, (rx, ry, rvx, rvy) in enumerate(rivals):
             wp, s, lat = self._project(ref, rx, ry)
             ds = s - ego_s
             if ds < -total_s / 2.0:
@@ -327,6 +338,7 @@ class RaceTactics:
             speed = math.hypot(rvx, rvy)
             # ★ lead 以外も残す。側の決定には**全部**が要る（下の `_side_taken`）。
             self._blockers.append((ds, lat, speed, wp))
+            self._blocker_idx.append(ri)
             if best is None or ds < best[0]:
                 best = (ds, lat, speed)
         return best
@@ -478,6 +490,7 @@ class RaceTactics:
         self._since += dt
         self._clock += dt
 
+        self.lane = None
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
         if cfg.overlap_probe and rivals and lead is not None \
                 and self._overlapped(ref, ego_s, ego_lat, rivals, total_s,
@@ -521,7 +534,12 @@ class RaceTactics:
                     # ⚠️ `max(..., lspd)` が要: これが無いと相手より遅い指令になり
                     #    「下がってから横へ出る」往復になる（2026-08-13 の否決の原因）。
                     cap = min(cap, pass_gap_cap(g, lspd, cfg))
-            return cap, self.offset, self._diag(lead, cap)
+            extra = None
+            if cfg.rival_bound_m > 0.0 and lead is not None and not (abort or done):
+                self.lane = self._rival_lane(ref, ego_lat, lead, dt)
+                if self.lane is not None:
+                    extra = ["境界化" + ("・楕円解除" if self.lane["skip_obstacle"] is not None else "")]
+            return cap, self.offset, self._diag(lead, cap, extra)
 
         # ---- 前に誰も居ない ----
         if lead is None:
@@ -750,6 +768,35 @@ class RaceTactics:
         return cap, self.offset, self._diag(lead, cap, reasons)
 
     # ------------------------------------------------------------------
+    def _rival_lane(self, ref, ego_lat, lead, dt):
+        """OVERTAKE 中の先頭相手を半平面（走路境界）に落とす。通れない場面では None。
+
+        side は自分が出している横目標の符号（OVERTAKE では必ず非零）。
+        通れるか（slack>=0）は**相手の所**の残り幅で見る（[[free_width_depends_on_where_you_measure]]）。
+        楕円の解除は横に出切ってから（それまでは真後ろからの追突を楕円が守る）。
+        """
+        cfg = self.cfg
+        side = math.copysign(1.0, self._target_offset) if abs(self._target_offset) > 1e-6 else 0.0
+        if side == 0.0 or not self._blockers:
+            return None
+        k = int(np.argmin([b[0] for b in self._blockers]))
+        ds, lat, lspd, wp = self._blockers[k]
+        if self._slack_at(ref, wp, lat, side) < 0.0:
+            return None
+        n = len(ref.x)
+        spacing = max(1e-3, float(ref.s[1] - ref.s[0]))
+        ahead = int(math.ceil((lspd * cfg.rival_bound_span_s + 3.0) / spacing))
+        mask = np.zeros(n, dtype=bool)
+        for j in range(-2, ahead + 1):
+            mask[(int(wp) + j) % n] = True
+        beside = abs(ego_lat - lat) >= cfg.rival_bound_m
+        self.bound_sec += dt
+        if beside:
+            self.bound_skip_sec += dt
+        return dict(mask=mask, side=side, bound=lat + side * cfg.rival_bound_m,
+                    skip_obstacle=self._blocker_idx[k] if beside else None,
+                    rival_lat=lat, rival_wp=int(wp))
+
     def _enter(self, s):
         if s != self.state:
             self.state = s
