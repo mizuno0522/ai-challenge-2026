@@ -278,6 +278,9 @@
               左 -0.51m（確かに通れない）／右 **-0.21〜+0.19m できわどい**＝通れる側を捨てうる。
            ⚠️ 幅は**相手の居る地点**で見る。自車の足元だと符号が変わる（+0.38 対 -0.51）。 -->
       <param name="lane_room_aware" value="$(env MPPI_LANE_ROOM_AWARE true)" type="bool"/>
+      <!-- 影計測: 接触距離は 1.30 でなく ≈1.85。1.85 を入れると「1.30 と判定が食い違う秒」を数える。
+           **指令は変えない**。0.0 で無効。 -->
+      <param name="clearance_shadow_m" value="$(env MPPI_CLEAR_SHADOW 0.0)" type="float"/>
       <!-- 並走中とみなす縦距離[m]。**既定 0.0 ＝ 挙動不変**。
            ⚠️ `_find_lead` は `ds <= 0.0` で相手を落とすので、**並走した瞬間に lead が消え**
               FREE へ落ち `_target_offset = 0.0`（線へ戻れ）を指令する。線の上には相手が居るので

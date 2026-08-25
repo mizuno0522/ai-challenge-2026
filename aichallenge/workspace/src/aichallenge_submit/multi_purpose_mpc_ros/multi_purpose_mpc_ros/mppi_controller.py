@@ -213,6 +213,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "stalled_lead_floor_skip", 1.2).value,
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
+            # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
+            clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
@@ -834,6 +836,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 + (f" | 側選択 {self._tactics.lane_pick_sec:.1f}秒"
                    f" | 幅不足 通れた{self._tactics.narrow_passable_sec:.1f}秒"
                    f"/通れず{self._tactics.narrow_blocked_sec:.1f}秒"
+                   + (f" | 幅判定差 {self._tactics.clear_diff_sec:.1f}秒"
+                      if self._tactics.cfg.clearance_shadow_m > 0.0 else "")
                    if self._tactics.cfg.lane_pick_m > 0.0 else "")
                 + (f" | 床外し {self._tactics.floor_skip_sec:.1f}秒"
                    f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"

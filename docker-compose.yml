@@ -64,6 +64,7 @@ x-autoware-base: &autoware-base
     - MPPI_PASS_MIN_GAP=${MPPI_PASS_MIN_GAP:-0.0}
     # 側の判定に走路幅を使う（相手の向こうに残る幅で見る）。false=従来（既定）
     - MPPI_LANE_ROOM_AWARE=${MPPI_LANE_ROOM_AWARE:-true}
+    - MPPI_CLEAR_SHADOW=${MPPI_CLEAR_SHADOW:-0.0}
     - ESCAPE_FWD_GATE=${ESCAPE_FWD_GATE:-2.0}
     - START_DASH_HOLD=${START_DASH_HOLD:-0.0}
     - ESCAPE_REV_SKIP=${ESCAPE_REV_SKIP:-1.0}

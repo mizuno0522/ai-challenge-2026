@@ -138,6 +138,9 @@ class TacticsConfig:
     rival_bound_m: float = 0.0
     rival_bound_span_s: float = 2.6    # [s] 相手の弧長区間を先読みで伸ばす秒数（MPPI の地平と同じ）
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
+    # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
+    #    影計測用の比較値。0.0 で無効（＝計測しない）。指令には一切使わない。
+    clearance_shadow_m: float = 0.0
     lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
@@ -281,6 +284,7 @@ class RaceTactics:
         self.floor_skip_narrow_sec = 0.0  # そのうち「幅不足」も立っていた秒（取り分の上限を測る）
         self.narrow_passable_sec = 0.0    # 幅不足で拒否したが**物理的には通れた**秒（★主指標）
         self.narrow_blocked_sec = 0.0     # 幅不足で拒否し、実際に通れなかった秒（正しい拒否）
+        self.clear_diff_sec = 0.0         # 影計測: 1.30 と 1.85 で側の判定が食い違った秒
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -344,7 +348,7 @@ class RaceTactics:
                 best = (ds, lat, speed)
         return best
 
-    def _side_slack(self, ref, side, dist_m):
+    def _side_slack(self, ref, side, dist_m, clearance=None):
         """その側へ出たとき、相手の体を避けてなお残る幅[m]。負なら通れない。
 
         `_side_room` は走路境界(ref.ub/lb)しか見ず相手の占有を引かない。ここは
@@ -359,24 +363,26 @@ class RaceTactics:
             #    ここは塞ぐ相手**全部**に対して残り幅を取る（解析側 `wasright.py` と同じ式）。
             if not (0.0 < ds <= dist_m):
                 continue
-            slack = self._slack_at(ref, wp, lat, side)
+            slack = self._slack_at(ref, wp, lat, side, clearance)
             worst = slack if worst is None else min(worst, slack)
         return worst
 
-    def _slack_at(self, ref, wp, lat, side):
+    def _slack_at(self, ref, wp, lat, side, clearance=None):
         """**相手が居る地点**で、その側へ出たとき相手の体を避けてなお残る幅[m]。
 
         負なら通れない。区間（前後 `lane_span_pts` 点）の**最狭点**で取る。
         ⚠️ 自車の足元で測ってはいけない（同じ曝露で +0.38 対 -0.51 と符号が変わる）。
         """
         cfg = self.cfg
+        # clearance を差し替えられるようにする（影計測用。既定は cfg の値＝挙動不変）
+        cl = cfg.lane_min_clearance if clearance is None else clearance
         n = len(ref.ub)
         k = int(cfg.lane_span_pts)
         idx = [(int(wp) + j) % n for j in range(-k, k + 1)]
         if side > 0:
             return ((float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
-                    - (lat + cfg.lane_min_clearance))
-        return ((lat - cfg.lane_min_clearance)
+                    - (lat + cl))
+        return ((lat - cl)
                 - (float(np.max(ref.lb[idx])) + cfg.side_room_clearance))
 
     def _side_blocked(self, ref, side, dist_m):
@@ -700,6 +706,21 @@ class RaceTactics:
         #    寄せた先に相手が居るより、線上で ACC したほうが必ず安全。相手が退いた
         #    時点で片側が空くので、そこから改めて寄せ直す（run49 では t=250 に右が空く）。
         # 0.0 で無効（既定＝従来動作）。
+        # 【影計測: 接触距離は 1.30 でなく ≈1.85・2026-08-25】指令は一切変えない。
+        # 真横の膠着秒の 60-90% が罰帯 1.30-1.48m/s ＝ **接触して張り付いている**（v<0.5 はほぼ0）。
+        # 発進の実測も 中心間 1.74-1.80 で罰／1.86 で無罰。＝ `lane_min_clearance: 1.30`
+        # （半幅の和＝理論値）は物理より **0.55m 小さく**、`_slack_at` の「通れる」は過大評価。
+        # ここでは 1.30 と 1.85 の**両方**で判定し、**食い違う秒**を数える。これが取り分の上限で、
+        # ほぼ 0 なら A/B を走らせない（今日3回それで無情報を掴んでいる）。
+        if cfg.lane_pick_m > 0.0 and cfg.clearance_shadow_m > 0.0:
+            for sg in (side, -side):
+                b_now = self._side_blocked(ref, sg, cfg.lane_pick_m)
+                sl_shadow = self._side_slack(ref, sg, cfg.lane_pick_m,
+                                             clearance=cfg.clearance_shadow_m)
+                b_shadow = (sl_shadow is not None and sl_shadow < 0.0)
+                if b_now != b_shadow:
+                    self.clear_diff_sec += dt
+                    break
         if cfg.lane_pick_m > 0.0 and self._side_blocked(ref, side, cfg.lane_pick_m):
             if not self._side_blocked(ref, -side, cfg.lane_pick_m):
                 side, room = -side, self._side_room(ref, ego_wp, -side)
