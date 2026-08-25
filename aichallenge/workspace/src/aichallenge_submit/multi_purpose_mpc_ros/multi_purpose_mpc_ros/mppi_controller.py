@@ -215,6 +215,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
+            pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
+            pass_ttc_shadow_sec=self.declare_parameter("pass_ttc_shadow_sec", 0.0).value,
+            pass_ttc_sec=self.declare_parameter("pass_ttc_sec", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
@@ -838,6 +841,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                    f"/通れず{self._tactics.narrow_blocked_sec:.1f}秒"
                    + (f" | 幅判定差 {self._tactics.clear_diff_sec:.1f}秒"
                       if self._tactics.cfg.clearance_shadow_m > 0.0 else "")
+                   + (f" | 着手判定差 {self._tactics.pass_clear_diff_sec:.1f}秒"
+                      if self._tactics.cfg.pass_clear_shadow_m > 0.0 else "")
+                   + (f" | 縦保護TTC {self._tactics.ttc_diff_sec:.1f}秒"
+                      f"(発進窓{self._tactics.ttc_start_sec:.1f}秒)"
+                      if self._tactics.cfg.pass_ttc_shadow_sec > 0.0 else "")
+                   + (f" | 縦保護 {self._tactics.ttc_hold_sec:.1f}秒"
+                      if self._tactics.cfg.pass_ttc_sec > 0.0 else "")
                    if self._tactics.cfg.lane_pick_m > 0.0 else "")
                 + (f" | 床外し {self._tactics.floor_skip_sec:.1f}秒"
                    f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"

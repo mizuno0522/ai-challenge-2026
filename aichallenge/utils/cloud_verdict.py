@@ -516,6 +516,28 @@ def analyse(run_dir, n):
     r["stall_sec"] = float(dt[stall].sum())
     # solve 累積: 境界化 / 楕円解除（rival_bound_m>0 のときだけ出る）
     r["solve_bound"] = grab(r"境界化 ([0-9.]+)秒"); r["solve_bound_skip"] = grab(r"楕円解除([0-9.]+)秒")
+    r["solve_wgate"] = grab(r"幅判定差 ([0-9.]+)秒"); r["solve_pgate"] = grab(r"着手判定差 ([0-9.]+)秒")
+    # 【影計測の s 帯分解・2026-08-25】solve 行は累積秒しか持たない（約6.7秒に1行）。
+    # 連続する solve 行の差分を、その行の時刻の自車弧長 s の 20m 帯に帰属させる（粗いが場所は出る）。
+    # ⚠️ 帯の境界をまたぐ 6.7 秒の間の増分は「行の時刻の帯」に落ちる。±1帯の誤差は織り込むこと。
+    r["shadow_by_s"] = {}
+    for key, pat in (("幅判定差", r"幅判定差 ([0-9.]+)秒"), ("着手判定差", r"着手判定差 ([0-9.]+)秒"),
+                     ("幅不足通れた", r"幅不足 通れた([0-9.]+)秒"), ("縦保護", r"縦保護 ([0-9.]+)秒"),
+                     ("接触ピン", None)):
+        if pat is None:
+            continue
+        prev = None; acc = collections.Counter()
+        for ts, msg in stamped(r"\[mppi\] solve [^\n]*"):
+            m = re.search(pat, msg)
+            if not m:
+                continue
+            val = float(m.group(1))
+            if prev is not None and val > prev + 1e-6 and in_race(ts):
+                s_here = float(np.interp(ts, ego[:, 0], np.mod(es, L)))
+                acc[int(s_here // 20) * 20] += val - prev
+            prev = val
+        if acc:
+            r["shadow_by_s"][key] = acc
     # 【後退相の影ログ・2026-08-25 A/B(REVERSE_ESCALATE)用】
     #   📏影 後退相 終了: 移動 3.80m 起点から 2.15m ヨー +1.23 舵 -0.450 streak=2
     rev_rows = []
@@ -582,6 +604,17 @@ def show(rs):
         print(f"  {str(r['run']):>16} {r['stall_sec']:6.1f} | {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
               f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6} {fm(r['solve_bound']):>6} {fm(r['solve_bound_skip']):>8}")
     print("  膠着秒 = v<1.5 かつ 最寄り他車<3.0m（脱出とグリッド待ちを除く）。rival_bound の主指標。境界化/楕円解除 は発火の対照。")
+    if any(r.get("shadow_by_s") for r in rs):
+        print("\n  --- 影計測の s 帯分解（solve 行の累積差分を行時刻の s に帰属・±1帯の誤差あり）---")
+        for r in rs:
+            for key, acc in r.get("shadow_by_s", {}).items():
+                tot = sum(acc.values())
+                top = "  ".join(f"s{b}:{v:.1f}" for b, v in sorted(acc.items(), key=lambda x: -x[1])[:6])
+                print(f"  {str(r['run']):>16} {key:>8} 計{tot:5.1f}s  {top}")
+            if r.get("pin_by_s"):
+                tot = sum(r["pin_by_s"].values())
+                top = "  ".join(f"s{b}:{v:.1f}" for b, v in r["pin_by_s"].most_common(6))
+                print(f"  {str(r['run']):>16} {'1.39ピン':>8} 計{tot:5.1f}s  {top}   （mcap・接触/壁の区別なし）")
     if any(r.get("fwd_rows") for r in rs):
         print("\n  --- 脱出の前進相: ラベル（mcap の符号つき前進量・判定式と独立）と 📏影 の値 ---")
         print(f"  {'run':>16} {'t0':>6} {'相秒':>4} {'前進m':>6} {'直前REV m':>9} {'ラベル':>4} | {'0.8s':>6} {'1.5s':>6} {'2.0s':>6} {'t_z':>5} {'tz+0.7':>6}")

@@ -281,6 +281,11 @@
       <!-- 影計測: 接触距離は 1.30 でなく ≈1.85。1.85 を入れると「1.30 と判定が食い違う秒」を数える。
            **指令は変えない**。0.0 で無効。 -->
       <param name="clearance_shadow_m" value="$(env MPPI_CLEAR_SHADOW 0.0)" type="float"/>
+      <param name="pass_clear_shadow_m" value="$(env MPPI_PASSCLR_SHADOW 0.0)" type="float"/>
+      <param name="pass_ttc_shadow_sec" value="$(env MPPI_TTC_SHADOW 0.0)" type="float"/>
+      <!-- 【★処置】追い越し中の縦の保護。横が足りず TTC がこの秒数未満なら相手速度に合わせる。
+           距離版（pass_min_gap 4.0）は発進で -40.9m で否決。TTC 版は発進窓の発火 0.9秒。 -->
+      <param name="pass_ttc_sec" value="$(env MPPI_PASS_TTC 0.0)" type="float"/>
       <!-- 並走中とみなす縦距離[m]。**既定 0.0 ＝ 挙動不変**。
            ⚠️ `_find_lead` は `ds <= 0.0` で相手を落とすので、**並走した瞬間に lead が消え**
               FREE へ落ち `_target_offset = 0.0`（線へ戻れ）を指令する。線の上には相手が居るので

@@ -21,6 +21,7 @@ QP の実行可能性やコリドー中央目標との相殺で、経路をず�
                             └──── 中断 ────────────┘
 """
 
+import dataclasses
 import math
 from dataclasses import dataclass
 
@@ -141,6 +142,14 @@ class TacticsConfig:
     # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
     #    影計測用の比較値。0.0 で無効（＝計測しない）。指令には一切使わない。
     clearance_shadow_m: float = 0.0
+    # 影計測用の比較 pass_clearance。0.0 で無効。指令には一切使わない。
+    # ⚠️ `pass_clearance: 1.7` は中心間で、**実測の接触 ≈1.85 より小さい**。
+    pass_clear_shadow_m: float = 0.0
+    # 影計測: OVERTAKE 中に「横が足りない かつ TTC がこの秒数未満」の秒を数える。0.0 で無効。
+    # 指令には一切使わない。否決版（距離で切る）との違いを測るためのもの。
+    pass_ttc_shadow_sec: float = 0.0
+    # 【★処置】OVERTAKE 中、横が足りず TTC がこの秒数未満なら相手速度に合わせる。0.0 で無効。
+    pass_ttc_sec: float = 0.0
     lane_span_pts: int = 2             # 相手の前後この点数ぶんの最狭点で見る（点間隔≒1m）
     # ❌【OVERTAKE 中も寄り切るまで ACC を残す案は実装して否決・2026-08-13】
     # 早い仕掛け(20m)が退行した原因を「ACC が外れて突っ込む」と読んで入れたが、
@@ -285,6 +294,10 @@ class RaceTactics:
         self.narrow_passable_sec = 0.0    # 幅不足で拒否したが**物理的には通れた**秒（★主指標）
         self.narrow_blocked_sec = 0.0     # 幅不足で拒否し、実際に通れなかった秒（正しい拒否）
         self.clear_diff_sec = 0.0         # 影計測: 1.30 と 1.85 で側の判定が食い違った秒
+        self.pass_clear_diff_sec = 0.0    # 影計測: pass_clearance を上げると着手判定が変わる秒
+        self.ttc_diff_sec = 0.0           # 影計測: TTC 版の縦の保護が発火する秒
+        self.ttc_start_sec = 0.0          # 同・発進窓(40秒)以内の分（否決の代償が消えたかの検査）
+        self.ttc_hold_sec = 0.0           # ★処置が実際に cap を掛けた秒（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -534,6 +547,37 @@ class RaceTactics:
             # `overtake_acc_until_clear`（恒久 False・env 無し）に閉じ込められていて
             # **一度も実行されない**。ここは**その外**なので必ず評価される。
             # 既定 0.0 ＝ cap は inf のまま＝挙動不変。
+            # 【影計測: 縦の保護を TTC で切る・2026-08-25】指令は一切変えない。
+            # 今朝の `pass_min_gap_m=4.0` は **40秒地点 -40.9m** で否決したが、機構は正しかった。
+            # 実測 run63（測定史上最良 308.4秒）の唯一の削れる失点 = この形:
+            #     t=167 OVERTAKE lead 12.8m/**7.1**m/s cap=∞ off=+1.56（着手＝ACCが外れる）
+            #     t=173 OVERTAKE lead 12.4m/**1.8**m/s cap=∞（相手が急減速）
+            #     t=180 OVERTAKE lead  5.0m/3.5m/s     ＝ 12.4→5.0m まで詰めて接触罰 10秒
+            # 否決版が発進で高くついた理由は「距離」で切っていたから:
+            #     発進  自車3.0 / 相手3.0（**加速中**）→ 接近≈0 なのに gap が小さいので cap が張り付く
+            #     run63 自車7-9 / 相手1.8（**急減速**）→ 接近 5-7m/s
+            # ＝ 両者を分けるのは**接近速度（TTC）**。ここでは発火する秒だけを数える。
+            #    発進窓（走行40秒以内）で 0 に近ければ、否決の代償は消えている見込み。
+            if cfg.pass_ttc_shadow_sec > 0.0 and lead is not None and not (abort or done):
+                g_s, llat_s, lspd_s = lead
+                closing = v - lspd_s
+                if (abs(ego_lat - llat_s) < cfg.pass_clearance and closing > 0.5
+                        and g_s / max(closing, 1e-3) < cfg.pass_ttc_shadow_sec):
+                    self.ttc_diff_sec += dt
+                    if self._clock < 40.0:
+                        self.ttc_start_sec += dt
+            # 【★処置: 追い越し中の縦の保護を TTC で切る・2026-08-25】既定 0.0 ＝ 挙動不変。
+            # 影計測（3台グリッド2本）: 発火 **12.2 / 12.1秒**・うち発進窓 **0.9 / 0.9秒**。
+            # ＝ 今朝の距離版（`pass_min_gap_m=4.0`・40秒地点 **-40.9m** で否決）の代償が消えている。
+            # 相手より遅くはしない（cap = 相手速度）。詰めないが下がりもしない
+            # （2026-08-13 に「下がる」で否決された挙動には戻さない）。
+            if cfg.pass_ttc_sec > 0.0 and lead is not None and not (abort or done):
+                g_t, llat_t, lspd_t = lead
+                closing_t = v - lspd_t
+                if (abs(ego_lat - llat_t) < cfg.pass_clearance and closing_t > 0.5
+                        and g_t / max(closing_t, 1e-3) < cfg.pass_ttc_sec):
+                    cap = min(cap, max(lspd_t, 0.0))
+                    self.ttc_hold_sec += dt
             if cfg.pass_min_gap_m > 0.0 and lead is not None and not (abort or done):
                 g, llat, lspd = lead
                 if abs(ego_lat - llat) < cfg.pass_clearance:
@@ -739,6 +783,19 @@ class RaceTactics:
 
         # ---- 追い越しの始動条件 ----
         need = required_offset(lat, side, cfg)
+        # 【影計測: 追い越しの横目標が接触域の内側・2026-08-25】指令は一切変えない。
+        # `pass_clearance: 1.7` は「中心間 1.7m」の意味だが、**実測の接触は ≈1.85m**
+        # （真横の膠着秒の 60-90% が罰帯 1.30-1.48・発進は 1.74-1.80 で罰/1.86 で無罰）。
+        # ＝ 指令どおり完璧に実行すると接触する。実測 cloud53 t=149/174 は自車が
+        #    +1.21/+1.32m 寄って 1.18/1.26m まで詰めており、この逆算の結果と整合する。
+        # ここでは 1.7 と shadow 値（例 1.9）の**両方**で `room < need` を評価し、
+        # **判定が食い違う秒**を数える。これが「遠ざける」処置の取り分の上限。
+        # ⚠️ これは4連敗した「もっと近くを通す」路線とは**逆向き**（安全側へ動かす）。
+        if cfg.pass_clear_shadow_m > 0.0:
+            need_shadow = required_offset(
+                lat, side, dataclasses.replace(cfg, pass_clearance=cfg.pass_clear_shadow_m))
+            if (room < need) != (room < need_shadow):
+                self.pass_clear_diff_sec += dt
         gain = max(0.0, v_corner_limit - rival_speed)   # 抜いて稼げる速度差
         kappa_ahead = float(np.max(np.abs(
             ref.kappa[self._window(ref, ego_wp, cfg.kappa_window_m)])))
