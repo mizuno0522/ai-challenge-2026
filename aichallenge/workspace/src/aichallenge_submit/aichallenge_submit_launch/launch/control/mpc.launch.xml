@@ -254,7 +254,7 @@
       <param name="escape_fwd_stall_m" value="$(env ESCAPE_FWD_STALL_M 0.10)" type="float"/>
       <!-- 【後退のエスカレーション・2026-08-25】既定 0.6＝従来。0.0 で上限 3.0m 固定。
            streak は「間隔」だけで +1 されるので楔の連発で無条件に伸びる。 -->
-      <param name="reverse_dist_escalate" value="$(env REVERSE_ESCALATE 0.6)" type="float"/>
+      <param name="reverse_dist_escalate" value="$(env REVERSE_ESCALATE 0.0)" type="float"/>
       <param name="beside_lon_m" value="$(env MPPI_BESIDE_LON 1.0)" type="float"/>
       <param name="pass_clearance" value="$(env MPPI_PASS_CLEAR 1.7)" type="float"/>
       <!-- 【前が這っているなら自車の低速で着手を止めない・2026-08-24】lead 速度がこの値[m/s]

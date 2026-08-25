@@ -504,6 +504,18 @@ def analyse(run_dir, n):
                     sh[mm.group(1) + "s"] = float(mm.group(2))
         fwd_rows.append(dict(t0=ta - t_bag0, dur=tb - ta, prog=prog, prev_rev=prev_rev, label=label, shadow=sh))
     r["fwd_rows"] = fwd_rows
+    # 【膠着秒・2026-08-25】膠着解消（相手を走路境界にする・rival_bound_m）の主指標。
+    # 定義（mcap だけで出す）: v<1.5 かつ 最寄り他車の中心間 <3.0m、脱出エピソード（開始-1s〜終了+2s）の外、
+    # 発進のグリッド待ち（t<20s）の外。クラウド run61 の s=169-248 の這い（相手 1.6-1.9m・50秒）がこれ。
+    # ⚠️ 戦術層の状態（OVERTAKE）は solve 行が約6.7秒に1行しか出ないので条件に使えない。
+    #    代わりに「脱出でない・発進でない・相手が至近・動いていない」で切る。
+    esc_mask = np.zeros(len(t), dtype=bool)
+    for (ta_, tb_, _n) in episodes:
+        esc_mask |= (ego[:, 0] >= ta_ - 1.0) & (ego[:, 0] <= tb_ + 2.0)
+    stall = (v < 1.5) & (dmin < 3.0) & (~esc_mask) & (t >= 20.0)
+    r["stall_sec"] = float(dt[stall].sum())
+    # solve 累積: 境界化 / 楕円解除（rival_bound_m>0 のときだけ出る）
+    r["solve_bound"] = grab(r"境界化 ([0-9.]+)秒"); r["solve_bound_skip"] = grab(r"楕円解除([0-9.]+)秒")
     # 【後退相の影ログ・2026-08-25 A/B(REVERSE_ESCALATE)用】
     #   📏影 後退相 終了: 移動 3.80m 起点から 2.15m ヨー +1.23 舵 -0.450 streak=2
     rev_rows = []
@@ -565,10 +577,11 @@ def show(rs):
     print("  ★ 切返/回 が**減っていたら**前科（escape_forward_launch_wait_rejected）の再演＝他が良くても不合格。")
     print("  ①の「外」はレース終了後の発火（run60 の3回はこれ）。判定に使わない。")
     fm = lambda x: "—" if x is None else f"{x:.1f}"
-    print(f"\n  {'run':>16} {'床外し':>6} {'幅も不足':>8} {'幅不足通れた':>10} {'通れず':>6} {'並走回避':>8} {'余裕内':>6} {'側反転':>6} {'側選択':>6}   （solve 最終行の累積秒）")
+    print(f"\n  {'run':>16} {'膠着秒':>6} | {'床外し':>6} {'幅も不足':>8} {'幅不足通れた':>10} {'通れず':>6} {'並走回避':>8} {'余裕内':>6} {'側反転':>6} {'側選択':>6} {'境界化':>6} {'楕円解除':>8}   （膠着秒は mcap・他は solve 最終行の累積秒）")
     for r in rs:
-        print(f"  {str(r['run']):>16} {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
-              f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6}")
+        print(f"  {str(r['run']):>16} {r['stall_sec']:6.1f} | {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
+              f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6} {fm(r['solve_bound']):>6} {fm(r['solve_bound_skip']):>8}")
+    print("  膠着秒 = v<1.5 かつ 最寄り他車<3.0m（脱出とグリッド待ちを除く）。rival_bound の主指標。境界化/楕円解除 は発火の対照。")
     if any(r.get("fwd_rows") for r in rs):
         print("\n  --- 脱出の前進相: ラベル（mcap の符号つき前進量・判定式と独立）と 📏影 の値 ---")
         print(f"  {'run':>16} {'t0':>6} {'相秒':>4} {'前進m':>6} {'直前REV m':>9} {'ラベル':>4} | {'0.8s':>6} {'1.5s':>6} {'2.0s':>6} {'t_z':>5} {'tz+0.7':>6}")
