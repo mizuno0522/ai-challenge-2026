@@ -334,6 +334,8 @@ class RaceTactics:
         self.gate_block_start_sec = 0.0   # 同・発進窓(40秒)の分（★第一の検査）
         self.gate_open_sec = 0.0          # 影計測: 現行は拒否だが統合ゲートは通す秒
         self._gate_log = ""
+        self.commit_log = ""          # 🎯着手の1行（遷移の瞬間だけ更新）
+        self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
         #    標本間隔に支配されて使えない**（run44 で「停止中」1件＝実時間10.1秒）。
@@ -950,6 +952,17 @@ class RaceTactics:
             reasons.append("方位乱れ")
 
         if not reasons:
+            # 【🎯着手ログ・2026-08-26 ピアと仕様合意】遷移の瞬間に1回だけ・**両腕で出す**。
+            # ⚠️ これが無いと「帯の中で着手した本」を数えられない。`[mppi] solve` は約6.7秒に1行
+            #    （6m/s で 40m）で、20m 幅の帯の判定には粗すぎる。
+            # v と rlat を含めるのは、ログだけで L と帯の判定を**独立に再現**できるようにするため。
+            if self.state != self.OVERTAKE:
+                self.commit_log = (
+                    f"🎯着手 s={ego_s:.0f} side={side:+.0f} v={v:.1f} "
+                    f"lead={gap:.1f}m/{rival_speed:.1f}m/s rlat={lat:+.2f} "
+                    f"L={pass_length(v, rival_speed, cfg):.1f}m "
+                    f"room={room:.2f} need={need:.2f}")
+                self.commit_n += 1
             self._enter(self.OVERTAKE)
             self._target_offset = side * need
             self._slow_since = 0.0

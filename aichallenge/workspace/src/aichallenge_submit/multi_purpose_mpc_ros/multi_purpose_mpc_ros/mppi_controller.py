@@ -802,6 +802,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
+        if getattr(self._tactics, "commit_log", ""):
+            # 🎯着手は throttle しない（遷移は1回きりで、落とすと主指標が数えられない）
+            self.get_logger().warn(self._tactics.commit_log)
+            self._tactics.commit_log = ""
         d = getattr(self._mppi, "last_diag", None)
         if d and self._engaged:
             self._wall_diag.append((d["room_min"], d["tight"], d["bound_over"]))
