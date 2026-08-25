@@ -177,9 +177,13 @@ def test_gate_refuses_when_disabled_and_room_short():
 
 
 def test_gate_passes_with_bound_and_clamps_target_to_room():
+    # ⚠️ `pass_gate_need` を切る（2026-08-26 に既定 2.50 で ON にした）。
+    #    この試験は **rival_bound の挙動**を見るもので、走路 ub=2.2 は新ゲートの
+    #    要求（`_side_room` >= 2.50 ＝ 生の幅 3.35m）を満たさないため、
+    #    切らないと「新ゲートが拒否した」ことを測ってしまう。
     ref = _straight_ref(ub=2.2, lb=-2.2)
     rivals = [(18.0, -0.2, 3.0, 0.0)]
-    t = _tac(rival_bound_m=1.45)
+    t = _tac(rival_bound_m=1.45, pass_gate_need=0.0)
     cap, off, diag = _drive(t, ref, rivals)
     assert t.state == t.OVERTAKE
     assert t.bound_gate_sec > 0.0

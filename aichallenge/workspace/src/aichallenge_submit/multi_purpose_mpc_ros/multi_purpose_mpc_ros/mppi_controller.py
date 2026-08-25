@@ -220,7 +220,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_ttc_sec=self.declare_parameter("pass_ttc_sec", 0.0).value,
             pass_len_shadow=self.declare_parameter("pass_len_shadow", False).value,
             gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
-            pass_gate_need=self.declare_parameter("pass_gate_need", 0.0).value,
+            pass_gate_need=self.declare_parameter("pass_gate_need", 2.50).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
