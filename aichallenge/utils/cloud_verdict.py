@@ -504,6 +504,21 @@ def analyse(run_dir, n):
                     sh[mm.group(1) + "s"] = float(mm.group(2))
         fwd_rows.append(dict(t0=ta - t_bag0, dur=tb - ta, prog=prog, prev_rev=prev_rev, label=label, shadow=sh))
     r["fwd_rows"] = fwd_rows
+    # 【本物の着手行・c8dd813 以降】`🎯着手 s=.. side=.. v=.. lead=..m/..m/s rlat=.. L=..m room=.. need=..`
+    # と ON 腕の per-tick 拒否行 `🚫通れない ... s=..`。帯（地図の通れない帯 ±5m）で数える。
+    BANDS = [(58, 64), (70, 78), (91, 93), (102, 125), (148, 167), (184, 191), (230, 240),
+             (264, 272), (276, 284), (288, 293), (309, 317), (326, 332)]
+    def in_band(sv, m=5.0):
+        return any(a - m <= sv <= b + m for a, b in BANDS)
+    commits = [(ts, float(mm.group(1))) for ts, msg in stamped(r"🎯着手[^\n]*")
+               for mm in [re.search(r"s=([0-9.]+)", msg)] if mm and in_race(ts)]
+    r["commit_n"] = len(commits)
+    r["commit_band"] = sum(1 for _, sv in commits if in_band(sv))
+    r["commit_s"] = [int(sv) for _, sv in commits]
+    denies = [float(mm.group(1)) for ts, msg in stamped(r"🚫通れない[^\n]*")
+              for mm in [re.search(r"s=([0-9.]+)", msg)] if mm and in_race(ts)]
+    r["deny_n"] = len(denies)
+    r["deny_band"] = sum(1 for sv in denies if in_band(sv))
     # 【膠着秒・2026-08-25】膠着解消（相手を走路境界にする・rival_bound_m）の主指標。
     # 定義（mcap だけで出す）: v<1.5 かつ 最寄り他車の中心間 <3.0m、脱出エピソード（開始-1s〜終了+2s）の外、
     # 発進のグリッド待ち（t<20s）の外。クラウド run61 の s=169-248 の這い（相手 1.6-1.9m・50秒）がこれ。
@@ -606,6 +621,13 @@ def show(rs):
         print(f"  {str(r['run']):>16} {r['stall_sec']:6.1f} | {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
               f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6} {fm(r['solve_bound']):>6} {fm(r['solve_bound_skip']):>8}")
     print("  膠着秒 = v<1.5 かつ 最寄り他車<3.0m（脱出とグリッド待ちを除く）。rival_bound の主指標。境界化/楕円解除 は発火の対照。")
+    if any(r.get("commit_n") or r.get("deny_n") for r in rs):
+        print("\n  --- 着手（🎯・本物）と 拒否（🚫・per-tick）: 帯＝地図の通れない帯 ±5m ---")
+        for r in rs:
+            cs = " ".join(str(x) for x in r["commit_s"][:20])
+            print(f"  {str(r['run']):>16} 着手 {r['commit_n']:3d} うち帯内 {r['commit_band']:3d}   拒否行 {r['deny_n']:4d} うち帯内 {r['deny_band']:4d}"
+                  f"({100*r['deny_band']/max(1,r['deny_n']):.0f}%)   着手の s: {cs}")
+        print("  ゲートの戻し条件: 40秒地点の悪化 or ラップ1 d3 パス s>65 が2本続いたら OFF。帯内着手が 0 に近づくのが狙い。")
     if any(r.get("solve_gate_deny") is not None for r in rs):
         print("\n  --- 統合ゲート（影・指令不変）: 拒否/発進窓/開放 の累積秒 — ★発進窓が大きければ設計やり直し ---")
         for r in rs:

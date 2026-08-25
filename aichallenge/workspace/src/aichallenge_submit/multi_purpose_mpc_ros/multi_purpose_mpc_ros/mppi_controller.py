@@ -221,6 +221,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_len_shadow=self.declare_parameter("pass_len_shadow", False).value,
             gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
             pass_gate_need=self.declare_parameter("pass_gate_need", 2.50).value,
+            gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
@@ -811,6 +812,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
+        if getattr(self._tactics, "gate_strict_only_log", ""):
+            self.get_logger().warn(self._tactics.gate_strict_only_log, throttle_duration_sec=1.0)
+            self._tactics.gate_strict_only_log = ""
         if getattr(self._tactics, "gate_block_log", ""):
             # per-tick だと多すぎるので 1秒に1行へ間引く（帯の帰属には十分）
             self.get_logger().warn(self._tactics.gate_block_log, throttle_duration_sec=1.0)

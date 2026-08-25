@@ -193,6 +193,9 @@ class TacticsConfig:
     # ⚠️ 戻し条件: クラウドで **40秒地点が悪化** または **ラップ1で d3 の前に出る s > 65** が
     #    **2本続いたら戻す**（`MPPI_PASS_GATE=0.0`）。
     pass_gate_need: float = 2.50
+    # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
+    gate_loose_shadow: bool = False
+    contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
     # [m] 直線条件で見る先読み距離。幅チェックと同じ窓を使い回してはいけない。
     # 点間隔は約1mで、25m先までの最大曲率を取ると「このコースのどこにいても
     # 25m以内にコーナーがある」ため条件が常に不成立になった（実測 0.22〜0.29 に対し
@@ -349,6 +352,8 @@ class RaceTactics:
         self._gate_log = ""
         self.commit_log = ""          # 🎯着手の1行（遷移の瞬間だけ更新）
         self.gate_block_log = ""      # 🚫拒否の1行（per-tick・ON 腕でも出す）
+        self.gate_strict_only_sec = 0.0  # 影計測: 厳しい版だけが拒否した秒
+        self.gate_strict_only_log = ""
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -919,6 +924,19 @@ class RaceTactics:
         if cfg.pass_gate_need > 0.0:
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
+            # 【影計測: 緩い版なら通ったか・2026-08-26】指令は変えない。
+            # 出荷した 2.50 は `_side_room`（= ub − 0.85）に対する値なので、**生の幅 3.35m** 要求
+            # ＝ 設計意図（生の幅 2.50 = 接触1.85 + 自車半幅0.65）より **0.85m 厳しい**。
+            # 緩い版 = 「相手との分離が接触距離 1.85 を満たせるか」＝ room >= 1.85 − |相手lat|。
+            # ⚠️ 厳しすぎれば**本当は通れた追い越しまで拒否**して待ちに化ける。その秒を数える。
+            if cfg.gate_loose_shadow:
+                need_loose = max(cfg.contact_sep_m - abs(lat), 0.0)
+                if room_gate < cfg.pass_gate_need and room_gate >= need_loose:
+                    self.gate_strict_only_sec += dt
+                    self.gate_strict_only_log = (
+                        f"📏影 厳しすぎ s={ego_s:.0f} room={room_gate:.2f} "
+                        f"厳{cfg.pass_gate_need:.2f}/緩{need_loose:.2f} "
+                        f"相手lat={lat:+.2f} L={L_gate:.1f}m")
             if room_gate < cfg.pass_gate_need:
                 reasons.append(f"通れない({L_gate:.0f}m先まで)")
                 self.gate_block_sec += dt
