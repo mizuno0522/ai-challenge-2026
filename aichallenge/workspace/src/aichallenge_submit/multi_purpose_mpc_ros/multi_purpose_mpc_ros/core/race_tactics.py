@@ -276,6 +276,7 @@ class RaceTactics:
         self.floor_skip_sec = 0.0  # 「前が這っているので床を外した」総秒（陽性対照）
         self.bound_sec = 0.0       # 相手を境界化した総秒（陽性対照）
         self.bound_skip_sec = 0.0  # うち横に出切って楕円を外した秒（膠着解消の本体）
+        self.bound_gate_sec = 0.0  # 幅不足を slack>=0 で通した秒（着手側の躊躇の解消）
         self.lane = None           # MPPI に渡す半平面。None なら従来どおり
         self.floor_skip_narrow_sec = 0.0  # そのうち「幅不足」も立っていた秒（取り分の上限を測る）
         self.narrow_passable_sec = 0.0    # 幅不足で拒否したが**物理的には通れた**秒（★主指標）
@@ -731,6 +732,15 @@ class RaceTactics:
                 if cfg.lane_pick_m > 0.0 else None
             if sl is None:
                 reasons.append(f"幅不足{room:.2f}/{need:.2f}")
+            elif cfg.rival_bound_m > 0.0 and sl >= 0.0:
+                # 【通れるなら着手し、横目標は壁の余裕に収める・2026-08-25】
+                # `need` は pass_clearance(1.7) から逆算した横シフト量で、相手の所の
+                # 残り幅 slack が正でも `room < need` で拒否していた
+                # （クラウド run61 6.5秒／run62 7.0秒＝「幅不足 通れた」）。
+                # 境界化が有効なら横の間隔は半平面（rival_bound_m）が守るので、
+                # 目標は room に収めて着手してよい。slack<0 は従来どおり拒否。
+                need = min(need, room)
+                self.bound_gate_sec += dt
             else:
                 reasons.append(f"幅不足{room:.2f}/{need:.2f}(slack{sl:+.2f})")
                 if sl >= 0.0:

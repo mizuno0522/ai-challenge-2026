@@ -824,7 +824,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                    f"(幅も不足{self._tactics.floor_skip_narrow_sec:.1f}秒)"
                    if self._tactics.cfg.stalled_lead_floor_skip > 0.0 else "")
                 + (f" | 境界化 {self._tactics.bound_sec:.1f}秒"
-                   f"(楕円解除{self._tactics.bound_skip_sec:.1f}秒)"
+                   f"(楕円解除{self._tactics.bound_skip_sec:.1f}秒"
+                   f"/着手通し{self._tactics.bound_gate_sec:.1f}秒)"
                    if self._tactics.cfg.rival_bound_m > 0.0 else "")
                    + (f" | 能動影 並走{self._tactics.probe_sec:.1f}秒/"
                       f"**有効{self._tactics.probe_eff_sec:.1f}秒**/"

@@ -154,3 +154,43 @@ def test_default_off_is_bit_identical():
     a = m._cost(X, Y, PSI, V, u, rivals, lateral_offset=0.5)
     b = m._cost(X, Y, PSI, V, u, rivals, lateral_offset=0.5, lane=None)
     assert np.array_equal(a, b)
+
+
+# ---------- (3) 着手ゲート: 通れるなら room に収めて着手する ----------
+
+def _drive(t, ref, rivals, n=3, dt=0.7):
+    state = np.array([10.0, 0.0, 0.0, 5.0])      # x, y, psi, v
+    out = None
+    for _ in range(n):
+        out = t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
+    return out
+
+
+def test_gate_refuses_when_disabled_and_room_short():
+    """壁の余裕 1.35 < need でも相手の所は通れる（slack>=0）場面。既定は拒否。"""
+    ref = _straight_ref(ub=2.2, lb=-2.2)          # room(左) = 2.2-0.85 = 1.35
+    rivals = [(18.0, -0.2, 3.0, 0.0)]              # 8m 先・右寄り 0.2m → need 1.5 > room、左 slack +0.25
+    t = _tac(rival_bound_m=0.0)
+    cap, off, diag = _drive(t, ref, rivals)
+    assert t.state == t.FOLLOW and "幅不足" in diag
+    assert t.narrow_passable_sec > 0.0
+
+
+def test_gate_passes_with_bound_and_clamps_target_to_room():
+    ref = _straight_ref(ub=2.2, lb=-2.2)
+    rivals = [(18.0, -0.2, 3.0, 0.0)]
+    t = _tac(rival_bound_m=1.45)
+    cap, off, diag = _drive(t, ref, rivals)
+    assert t.state == t.OVERTAKE
+    assert t.bound_gate_sec > 0.0
+    assert abs(t._target_offset) <= 1.35 + 1e-9    # 壁の余裕に収める
+    assert t.lane is not None and t.lane["side"] == 1.0
+
+
+def test_gate_still_refuses_when_not_passable():
+    ref = _straight_ref(ub=1.4, lb=-1.4)          # 左 slack = (1.4-0.85)-( -0.2+1.30) < 0
+    rivals = [(18.0, -0.2, 3.0, 0.0)]
+    t = _tac(rival_bound_m=1.45)
+    cap, off, diag = _drive(t, ref, rivals)
+    assert t.state == t.FOLLOW and "幅不足" in diag
+    assert t.bound_gate_sec == 0.0
