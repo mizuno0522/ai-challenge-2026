@@ -517,12 +517,14 @@ def analyse(run_dir, n):
     # solve 累積: 境界化 / 楕円解除（rival_bound_m>0 のときだけ出る）
     r["solve_bound"] = grab(r"境界化 ([0-9.]+)秒"); r["solve_bound_skip"] = grab(r"楕円解除([0-9.]+)秒")
     r["solve_wgate"] = grab(r"幅判定差 ([0-9.]+)秒"); r["solve_pgate"] = grab(r"着手判定差 ([0-9.]+)秒")
+    r["solve_gate_deny"] = grab(r"統合ゲート 拒否([0-9.]+)秒"); r["solve_gate_start"] = grab(r"発進窓([0-9.]+)秒"); r["solve_gate_open"] = grab(r"開放([0-9.]+)秒")
     # 【影計測の s 帯分解・2026-08-25】solve 行は累積秒しか持たない（約6.7秒に1行）。
     # 連続する solve 行の差分を、その行の時刻の自車弧長 s の 20m 帯に帰属させる（粗いが場所は出る）。
     # ⚠️ 帯の境界をまたぐ 6.7 秒の間の増分は「行の時刻の帯」に落ちる。±1帯の誤差は織り込むこと。
     r["shadow_by_s"] = {}
     for key, pat in (("幅判定差", r"幅判定差 ([0-9.]+)秒"), ("着手判定差", r"着手判定差 ([0-9.]+)秒"),
                      ("幅不足通れた", r"幅不足 通れた([0-9.]+)秒"), ("縦保護", r"縦保護 ([0-9.]+)秒"),
+                     ("統合拒否", r"統合ゲート 拒否([0-9.]+)秒"), ("統合開放", r"開放([0-9.]+)秒"),
                      ("接触ピン", None)):
         if pat is None:
             continue
@@ -604,6 +606,11 @@ def show(rs):
         print(f"  {str(r['run']):>16} {r['stall_sec']:6.1f} | {fm(r['solve_floor']):>6} {fm(r['solve_floor_w']):>8} {fm(r['solve_wid_ok']):>10} {fm(r['solve_wid_ng']):>6} "
               f"{fm(r['solve_ovl']):>8} {fm(r['solve_ovl_room']):>6} {fm(r['solve_flip']):>6} {fm(r['solve_side']):>6} {fm(r['solve_bound']):>6} {fm(r['solve_bound_skip']):>8}")
     print("  膠着秒 = v<1.5 かつ 最寄り他車<3.0m（脱出とグリッド待ちを除く）。rival_bound の主指標。境界化/楕円解除 は発火の対照。")
+    if any(r.get("solve_gate_deny") is not None for r in rs):
+        print("\n  --- 統合ゲート（影・指令不変）: 拒否/発進窓/開放 の累積秒 — ★発進窓が大きければ設計やり直し ---")
+        for r in rs:
+            if r.get("solve_gate_deny") is None: continue
+            print(f"  {str(r['run']):>16} 拒否 {r['solve_gate_deny']:.1f}s  うち発進窓 {fm(r['solve_gate_start'])}s  開放 {fm(r['solve_gate_open'])}s")
     if any(r.get("shadow_by_s") for r in rs):
         print("\n  --- 影計測の s 帯分解（solve 行の累積差分を行時刻の s に帰属・±1帯の誤差あり）---")
         print("  ⚠️ 影計測は「到達性の必要条件」であって「代償の予測」ではない（TTC版: 影 発進窓0.9秒 → 実測 40秒地点 −73.2m）。")
