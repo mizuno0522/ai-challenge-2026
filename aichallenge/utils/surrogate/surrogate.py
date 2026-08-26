@@ -34,11 +34,13 @@ from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig  
 
 CONTACT_SEP = 1.85          # [m] 中心間の接触距離（実測 [[abeam_stall_is_contact_penalty]]）
 RIVAL_PENALTY_SEC = 10.0    # [s] 追突罰
-WALL_CLEAR_CONTACT = 0.05   # [m] 4隅の壁距離がこれ以下で壁接触
+WALL_CLEAR_CONTACT = 0.0    # [m] 4隅の壁距離がこれ以下（＝占有セルの中）…
+WALL_MIN_SEC = 0.6          # …が、これだけ続いたら壁接触。bag 3本で較正: 実際の壁罰 1-2 件/本に対し 3/2/1 件（0.05m/瞬時だと 3-6 件）
 STUCK_SEC = 3.0             # [s] v<0.3 がこれだけ続いたら詰み
 WALL_RESET_SEC = 12.0       # [s] 詰みの固定コスト（脱出の代役。実測の脱出 1 回は 5-30 秒）
 PLANT_A_MAX = 0.5           # [m/s^2] AWSIM 実測の加速（[[stopping_costs_15_seconds]]）
 DT = 1.0 / 30.0
+WARMUP_SEC = 3.0            # [s] 途中から始めるときの開ループ・ウォームアップ
 
 
 # ノードが declare_parameter で上書きしている値（Explore の調査 2026-08-26）
@@ -96,11 +98,23 @@ class RivalReplay:
         return out
 
 
-def _ego_start(d):
-    """bag の「動き出し」: |v|>0.5 になった最初のサンプル。"""
+def _ego_start(d, start_t=None):
+    """bag の「動き出し」: |v|>0.5 になった最初のサンプル。start_t を渡すとその時刻の bag 状態から始める
+    （陽性対照: 失点の直前の状態から再生して同じ場所で失点するか）。"""
     v = d["ego_v"]
-    k = int(np.argmax(np.abs(v) > 0.5))
-    return float(d["ego_t"][k]), float(d["ego_x"][k]), float(d["ego_y"][k]), float(d["ego_yaw"][k])
+    if start_t is None:
+        k = int(np.argmax(np.abs(v) > 0.5))
+        return float(d["ego_t"][k]), float(d["ego_x"][k]), float(d["ego_y"][k]), float(d["ego_yaw"][k]), 0.0, 0.0
+    T = d["ego_t"]
+    yaw_u = np.unwrap(d["ego_yaw"])
+    yaw = float(np.interp(start_t, T, yaw_u))
+    # 初期タイヤ角: ノードと同じくヨーレートから atan(wz*L/v)（コーナー途中から始めるとき 0 だと即壁）
+    k = int(np.searchsorted(T, start_t)); k = min(max(k, 3), len(T) - 4)
+    wz = (yaw_u[k + 3] - yaw_u[k - 3]) / max(T[k + 3] - T[k - 3], 1e-3)
+    v0 = float(np.interp(start_t, T, v))
+    d0 = math.atan(wz * 1.087 / v0) if v0 > 1.0 else 0.0
+    return (float(start_t), float(np.interp(start_t, T, d["ego_x"])), float(np.interp(start_t, T, d["ego_y"])),
+            yaw, v0, d0)
 
 
 def build(tset, mset, seed):
@@ -110,7 +124,7 @@ def build(tset, mset, seed):
     return ref, tcfg, mcfg
 
 
-def race(npz, t_max, tset, mset, seed, laps_goal=6):
+def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     d = np.load(npz)
     ref, tcfg, mcfg = build(tset, mset, seed)
     mppi = MPPI(mcfg, ref)
@@ -118,19 +132,33 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6):
     rivals_src = RivalReplay(d)
     total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
 
-    t0, x, y, yaw = _ego_start(d)
-    state = np.array([x, y, yaw, 0.0])
-    d_real = 0.0
+    t0, x, y, yaw, v0, d0 = _ego_start(d, start_t)
+    state = np.array([x, y, yaw, v0])
+    d_real = d0
+    if start_t is not None:
+        # ウォームアップ: 開始前 WARMUP_SEC を bag の自車状態で開ループに solve し、u_nom（前 tick の解）を作る。
+        # ノードは常に前 tick の解を持つ。冷間でヘアピンの途中から始めると直進して地図に壁の無い内側を横切る（run79 で実測）。
+        T = d["ego_t"]; yaw_u = np.unwrap(d["ego_yaw"])
+        for tw in np.arange(start_t - WARMUP_SEC, start_t, DT):
+            sw = np.array([np.interp(tw, T, d["ego_x"]), np.interp(tw, T, d["ego_y"]),
+                           np.interp(tw, T, yaw_u), np.interp(tw, T, d["ego_v"])])
+            wpw, _, latw = _project(ref, sw[0], sw[1])
+            headw = (sw[2] - ref.psi[wpw] + math.pi) % (2 * math.pi) - math.pi
+            rw = rivals_src.at(tw)
+            capw, offw, _ = tac.update(ref, sw, latw, headw, rw, DT, float(mppi.v_target_ref[wpw]))
+            mppi.solve(sw, rw or None, lateral_offset=offw, speed_cap=capw, steer0=d_real, lane=tac.lane)
     t = t0
     s_prev = _project(ref, x, y)[1]
     s_unwrapped = 0.0
     laps = 0.0
     penalty_left = 0.0
     stuck_t = 0.0
+    wall_t = 0.0
     events = []          # (t_rel, s, kind, detail)
     ledger = dict(wall=0, rival=0, stuck=0, pin_sec=0.0, reset_sec=0.0)
     last_state = tac.state
     v_hist = []
+    lat_hist = []
     finish_t = None
 
     while t - t0 < t_max:
@@ -164,18 +192,33 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6):
         state = np.array([state[0] + v * math.cos(psi) * DT,
                           state[1] + v * math.sin(psi) * DT, psi, v])
         v_hist.append(v)
+        lat_hist.append((round(t - t0, 2), round(s_now, 1), round(lat, 2), tac.state))
         # ---- contacts ----
+        wall_t = wall_t + DT if corner_clearance(state[0], state[1], state[2]) <= WALL_CLEAR_CONTACT else 0.0
         if penalty_left <= 0.0:
-            if corner_clearance(state[0], state[1], state[2]) <= WALL_CLEAR_CONTACT:
+            if wall_t >= WALL_MIN_SEC:
                 ledger["wall"] += 1
                 penalty_left = PENALTY_SEC
+                wall_t = 0.0
                 events.append((round(t - t0, 2), round(s_now, 1), "wall", f"lat={lat:+.2f} v={v:.1f} state={tac.state}"))
             else:
-                for rx, ry, _, _ in rivals:
-                    if math.hypot(rx - state[0], ry - state[1]) < CONTACT_SEP:
-                        ledger["rival"] += 1
-                        penalty_left = RIVAL_PENALTY_SEC
-                        events.append((round(t - t0, 2), round(s_now, 1), "rival", f"lat={lat:+.2f} v={v:.1f} state={tac.state}"))
+                for rx, ry, rvx, rvy in rivals:
+                    dx, dy = rx - state[0], ry - state[1]
+                    dist = math.hypot(dx, dy)
+                    if dist < CONTACT_SEP:
+                        # 再生の相手は反応しない。**自車が詰めた接触だけ**を数える
+                        # （自車の相手方向速度 > 相手の自車方向速度）。相手が突っ込んだ分は記録だけ（罰なし）。
+                        ux, uy = dx / max(dist, 1e-6), dy / max(dist, 1e-6)
+                        ego_close = v * (math.cos(state[2]) * ux + math.sin(state[2]) * uy)
+                        riv_close = -(rvx * ux + rvy * uy)
+                        if ego_close >= riv_close:
+                            ledger["rival"] += 1
+                            penalty_left = RIVAL_PENALTY_SEC
+                            events.append((round(t - t0, 2), round(s_now, 1), "rival", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f}"))
+                        else:
+                            ledger["rival_hit_us"] = ledger.get("rival_hit_us", 0) + 1
+                            events.append((round(t - t0, 2), round(s_now, 1), "rival_hit_us", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f}"))
+                            penalty_left = 1.0    # 二重計上を避ける小さな不感時間
                         break
         # ---- stuck -> fixed-cost reset onto the line ----
         stuck_t = stuck_t + DT if (v < 0.3 and t - t0 > 5.0) else 0.0
@@ -208,7 +251,8 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6):
         progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
         v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),
         ledger=ledger, commits=[e for e in events if e[2] == "commit"],
-        events=events, tset=tset, mset=mset, seed=seed)
+        events=events, tset=tset, mset=mset, seed=seed, start_t=start_t,
+        lat_hist=lat_hist[::3])
 
 
 def replay(npz, tset):
@@ -245,13 +289,14 @@ def main():
     ap.add_argument("--tset", nargs="*")
     ap.add_argument("--mset", nargs="*")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--start-t", type=float, default=None, help="bag のこの時刻の自車状態から始める（陽性対照）")
     ap.add_argument("--json")
     a = ap.parse_args()
     if a.mode == "replay":
         for row in replay(a.npz, _kv(a.tset)):
             print(*row)
         return
-    r = race(a.npz, a.t_max, _kv(a.tset), _kv(a.mset), a.seed)
+    r = race(a.npz, a.t_max, _kv(a.tset), _kv(a.mset), a.seed, start_t=a.start_t)
     print(f"finish={r['finish_t']} laps={r['laps']} v_mean={r['v_mean']:.2f} v<4={r['v_lt4_sec']:.1f} "
           f"v<1={r['v_lt1_sec']:.1f} ledger={r['ledger']}")
     for e in r["events"]:
