@@ -404,7 +404,14 @@ def _drive_on(t, ref, rivals, n=5, dt=0.2):
 #    「`v_ego − v_rival < 1.0` が 1.0秒続いたときだけ畳む」なので、
 #    相手が遅い（抜ける）場面では**狭くても畳まない**のが正しい挙動。
 _RIVALS = [(22.0, 1.0, 5.0, 0.0)]
-_FAST_EGO_RIVALS = [(22.0, 1.0, 2.0, 0.0)]   # 相手 2.0m/s ＝ rel 3.0 で**抜ける相手**
+# ⚠️【2026-08-27 意味が変わった】判定量は `v_corner_limit − rival_speed`（＝出せる速度と
+#    相手の差）で、自車の**現在**速度ではない。試験は v_corner_limit=8.0 で回している。
+#    着手は `ot_gain_min 1.2` 以上で仕掛け、畳むのは 1.0 未満＝**対になったヒステリシス**。
+#    したがって「畳む」場面は「着手後に相手が速くなった／コーナーで上限が落ちた」ときだけ。
+#    これは run77 そのもの（着手 s=171 のあと d2 が 6.4→7.9m/s へ上がり s=342 で壁）。
+_NOPASS_RIVALS = [(22.0, 1.0, 7.5, 0.0)]     # 上限8.0 − 7.5 = 0.5 < 1.0 ＝ **もう抜けない**
+_BLIP2_RIVALS = [(22.0, 1.0, 6.9, 0.0)]      # 8.0 − 6.9 = 1.1（入り1.0の上・切り1.3の下）
+_FAST_EGO_RIVALS = [(22.0, 1.0, 2.0, 0.0)]   # 8.0 − 2.0 = 6.0 ＝ **確実に抜ける相手**
 
 
 def test_hold_gate_drops_when_the_side_collapses():
@@ -413,7 +420,7 @@ def test_hold_gate_drops_when_the_side_collapses():
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS), "前提: 着手できていること"
     assert t._target_offset < 0.0             # 右へ寄っている
-    _drive_on(t, both_narrow, _RIVALS)        # 崩れた帯へ入った
+    _drive_on(t, both_narrow, _NOPASS_RIVALS)        # 崩れた帯へ入った
     assert t.state == t.FOLLOW                # ★落ちたまま（両側不足なので再着手もしない）
     assert t.gate_hold_n >= 1 and t.gate_hold_sec > 0.0
     assert "🛑継続落ち" in t.gate_hold_log
@@ -432,7 +439,7 @@ def test_hold_gate_blocks_recommit_during_the_cooldown():
     wide, _, one_narrow = _refs()
     assert _in_overtake(t, wide, _RIVALS)
     assert t._target_offset < 0.0             # 右
-    _drive_on(t, one_narrow, _RIVALS, n=6)    # 1.2秒＜冷却 3.0秒
+    _drive_on(t, one_narrow, _NOPASS_RIVALS, n=6)    # 1.2秒＜冷却 3.0秒
     assert t.gate_hold_n >= 1                 # 一度は落ちた
     assert t.state == t.FOLLOW                # ★冷却中は着手し直さない
     assert t.gate_hold_block_sec > 0.0        # ★禁じた秒（陽性対照）
@@ -448,8 +455,11 @@ def test_hold_gate_recommits_after_the_cooldown_expires():
                                   gate_hold_cooldown_sec=0.4))
     wide, _, one_narrow = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _drive_on(t, one_narrow, _RIVALS, n=12)   # 2.4秒 ≫ 冷却 0.4秒
+    _drive_on(t, one_narrow, _NOPASS_RIVALS, n=8)    # 相手が速くなって畳む
     assert t.gate_hold_n >= 1
+    # ⚠️ 相手が 7.5m/s のままだと `ot_gain_min 1.2` で**着手ゲートが通らない**（正しい）。
+    #    再着手を見たいので、相手が元の速度に戻った場面にする。
+    _drive_on(t, one_narrow, _RIVALS, n=12)          # 2.4秒 ≫ 冷却 0.4秒
     assert t.state == t.OVERTAKE              # 反対側で着手し直した
     assert t._target_offset > 0.0             # ★左（通れる側）
 
@@ -461,11 +471,12 @@ def test_hold_cooldown_default_and_off():
                                   gate_hold_cooldown_sec=0.0))
     wide, _, one_narrow = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    # ⚠️ `gate_hold_rel_mps`(1.0) の判定に 1.0秒 かかるので、畳むまでに 5 tick 要る。
-    #    そのぶん長く回す（この試験が見たいのは「冷却 0 なら即再着手」だけ）。
-    _drive_on(t, one_narrow, _RIVALS, n=14)
+    # ⚠️ 判定に 1.0秒 かかるので畳むまでに 5 tick 要る。畳んだ後は相手が元の速度に
+    #    戻った場面にする（7.5m/s のままだと着手ゲートが `ot_gain_min` で止めるのが正しい）。
+    _drive_on(t, one_narrow, _NOPASS_RIVALS, n=8)
     assert t.gate_hold_n >= 1
     assert t.gate_hold_block_sec == 0.0
+    _drive_on(t, one_narrow, _RIVALS, n=8)
     assert t.state == t.OVERTAKE              # 冷却なし＝即再着手（初版）
 
 
@@ -492,7 +503,7 @@ def test_hold_gate_never_flips_side_during_overtake():
     for _ in range(50):                       # 上限つき（無限ループを作らない）
         if t.state != t.OVERTAKE:
             break
-        t.update(both_narrow, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+        t.update(both_narrow, state, 0.0, 0.0, _NOPASS_RIVALS, 0.2, 8.0)
         assert t.gate_flip_n == f0            # ★OVERTAKE 中は入替ゼロ
     else:
         raise AssertionError("OVERTAKE から抜けなかった＝継続ゲートが効いていない")
@@ -505,7 +516,7 @@ def test_hold_gate_off_is_behaviour_identical():
     t = RaceTactics(TacticsConfig(pass_gate_need=2.50))   # pass_gate_hold 既定 False
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _drive_on(t, both_narrow, _RIVALS, n=20)
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
     assert t.gate_hold_n == 0 and t.gate_hold_sec == 0.0
     assert t.state == t.OVERTAKE              # 幅が無くなっても畳まない＝run77
 
@@ -534,9 +545,9 @@ def test_hold_gate_drops_only_after_the_rival_is_slow_for_a_second():
                                   gate_hold_rel_mps=1.0))
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _drive_on(t, both_narrow, _RIVALS, n=2)             # 0.4秒 < 1.0秒
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=2)             # 0.4秒 < 1.0秒
     assert t.gate_hold_n == 0                 # ★まだ畳まない
-    _drive_on(t, both_narrow, _RIVALS, n=6)             # 合計 1.6秒 > 1.0秒
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=6)             # 合計 1.6秒 > 1.0秒
     assert t.gate_hold_n >= 1                 # ★畳んだ
     assert _GATE_HOLD_REL_SEC == 1.0
 
@@ -571,7 +582,7 @@ def test_hysteresis_survives_a_blip_above_the_entry_threshold():
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
     # 同速 0.6秒 → rel 1.1 に揺れる 0.2秒 → 同速 0.4秒（合計 1.2秒 ≥ 1.0秒）
-    _sequence(t, both_narrow, [(_RIVALS, 3), (_BLIP_RIVALS, 1), (_RIVALS, 2)])
+    _sequence(t, both_narrow, [(_NOPASS_RIVALS, 3), (_BLIP2_RIVALS, 1), (_NOPASS_RIVALS, 2)])
     assert t.gate_hold_n >= 1                 # ★揺れても畳めた
 
 
@@ -582,7 +593,7 @@ def test_without_hysteresis_the_same_blip_resets_the_timer():
                                   gate_hold_rel_hyst=0.0))
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _sequence(t, both_narrow, [(_RIVALS, 3), (_BLIP_RIVALS, 1), (_RIVALS, 2)])
+    _sequence(t, both_narrow, [(_NOPASS_RIVALS, 3), (_BLIP2_RIVALS, 1), (_NOPASS_RIVALS, 2)])
     assert t.gate_hold_n == 0                 # ★取り逃す
 
 
@@ -592,12 +603,12 @@ def test_shorter_rel_sec_drops_sooner():
                                   gate_hold_rel_mps=1.0, gate_hold_rel_sec=0.5))
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _drive_on(t, both_narrow, _RIVALS, n=3)   # 0.6秒 > 0.5秒（1.0秒版なら落ちない）
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=3)   # 0.6秒 > 0.5秒（1.0秒版なら落ちない）
     assert t.gate_hold_n >= 1
     t2 = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
                                    gate_hold_rel_mps=1.0, gate_hold_rel_sec=1.0))
     assert _in_overtake(t2, wide, _RIVALS)
-    _drive_on(t2, both_narrow, _RIVALS, n=3)
+    _drive_on(t2, both_narrow, _NOPASS_RIVALS, n=3)
     assert t2.gate_hold_n == 0                # ★同じ 0.6秒 では落ちない
 
 

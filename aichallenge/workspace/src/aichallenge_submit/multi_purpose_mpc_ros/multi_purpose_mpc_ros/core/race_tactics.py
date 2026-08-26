@@ -264,6 +264,18 @@ class TacticsConfig:
     #    一度「抜けない」と見たら +hyst を超えるまでその判定を保つ。
     gate_hold_rel_sec: float = 1.0   # [s] 「抜けない」が続くべき秒
     gate_hold_rel_hyst: float = 0.3  # [m/s] 切りの閾は gate_hold_rel_mps + これ
+    # 【★2026-08-27 実測で発覚: 「いま速いか」ではなく「速く走れるか」で見る】
+    # 楔ハーネス（相手 1.2-2.3m/s ＝ **確実に抜ける相手**）で `継続落ち 2回/5回`。
+    # 予測は 0回だった。🛑行の rel は **+0.9 / -0.7 / -0.1 / -1.5 / +0.2 / -0.4 / -1.6**:
+    #   ＝ 相手が速いのではなく、**自車が相手に合わせて減速していた**（lead 3.2-8.7m の真後ろ）。
+    # `v_ego − v_rival` は「詰まって同速になっている」状態でも 0 になるので、
+    # **抜くべき場面（遅い車の後ろで待たされている）を「抜けない相手」と誤判定する**。
+    # 実測の代償: 総秒 353.3/406.1 → **501.6/454.9**（落ち 2回で +148秒）。
+    #   s=117 の落ちは `lead=3.8m/1.5m/s` ＝ 1.5m/s の車の後ろで追い越しを畳んで ACC に戻った。
+    # ＝ 見るべきは **出せる速度**（`v_corner_limit`）と相手の速度の差。着手ゲートが
+    #   `gain = v_corner_limit − rival_speed` で見ているのと同じ量にそろえる。
+    # True で `v_corner_limit − rival_speed`／False で従来の `v − rival_speed`。
+    gate_hold_rel_use_limit: bool = True
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -733,7 +745,8 @@ class RaceTactics:
                 # ヒステリシス: 一度「抜けない」と見たら **入り閾 + hyst** を超えるまで保つ。
                 # 二値だと rel が閾の上下で揺れるたびに積算が 0 に戻り、run77 のように
                 # rel≈0.0 で揺れている相手でも「連続」が成立しない。
-                rel_now = v - spd_l
+                rel_now = ((v_corner_limit if cfg.gate_hold_rel_use_limit else v)
+                           - spd_l)
                 thr = cfg.gate_hold_rel_mps + (
                     cfg.gate_hold_rel_hyst if self._hold_slow_t > 0.0 else 0.0)
                 self._hold_slow_t = self._hold_slow_t + dt if rel_now < thr else 0.0
@@ -753,7 +766,7 @@ class RaceTactics:
                             f"🛑継続落ち s={ego_s:.0f} side={side_now:+.0f} "
                             f"L={L_hold:.1f}m 幅={room_hold:.2f}<{need_hold:.2f} "
                             f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f} "
-                            f"rel={v - spd_l:+.1f}m/s")
+                            f"rel={rel_now:+.1f}m/s(v={v:.1f} 上限={v_corner_limit:.1f})")
                 if hold_drop:
                     self._enter(self.FOLLOW)
                     self._target_offset = 0.0
