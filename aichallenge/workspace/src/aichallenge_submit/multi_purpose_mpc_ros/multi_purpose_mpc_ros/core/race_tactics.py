@@ -241,6 +241,20 @@ class TacticsConfig:
     # ＝ 畳んだ直後に同じ相手へ再着手できる限り、継続ゲートは**振動を足すだけ**。
     # ⚠️ 私は当初この発火率を「オフライン代理の artifact」と読んだが**誤り**で、実態だった。
     gate_hold_cooldown_sec: float = 3.0
+    # 【★畳むのは「抜けない相手」のときだけ・2026-08-27 ピアの案】0.0 で無効（幅だけで畳む＝従来）。
+    # `v_ego − v_rival < これ` が `_GATE_HOLD_REL_SEC` 続いているときだけ畳む。
+    #
+    # なぜ要るか（ピアの実軌跡再生・cooldown 3.0 でも残る問題）:
+    #   継続落ちは 11/7/5 回で **s=57-59・71・89・185・231・275・310 ＝ 通れない帯の全部**で起きる。
+    #   1回 ≈10秒の待ちなら **+70-110秒/本** で、楔ハーネスの +39/+58秒 と桁が合う。
+    #   ＝ **幅だけを条件にすると全周の 36% で畳む**（L=15 で 2.50 を保てるのは 35.3%）。
+    # 狙いの3件は全部「**抜けない相手**＋狭い帯」:
+    #   run77 s=171→342 は d2 と同速（6.2-7.9 対 8.0）／run79 s=50→70 も d2 と同速。
+    #   一方「抜ける相手が狭い帯を通過するだけ」は畳む必要が無い（すぐ前に出られる）。
+    # ⚠️ `pass_length` の `rel = max(v − v_rival, pass_rel_min_mps)` は下限で潰すので、
+    #    ここでは**生の差**を見る（潰した後だと同速の相手を判別できない）。
+    # 既定 1.0（= `pass_rel_min_mps` と同じ意味の「抜ける速度差」）。0.0 で無効＝幅だけで畳む。
+    gate_hold_rel_mps: float = 1.0
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -329,6 +343,10 @@ class TacticsConfig:
 # つまみにしない（内部のチャタリング除去で、外から回す量ではない。外側の上限は
 # `gate_latch_sec` が持っている）。
 _GATE_LATCH_GRACE_SEC = 1.0
+
+# 【「抜けない」の連続秒・2026-08-27】1 tick の速度雑音で畳まないための下限。
+# つまみにしない（判定の安定化であって、外から回す量ではない）。
+_GATE_HOLD_REL_SEC = 1.0
 
 
 def pass_length(v_ego: float, v_rival: float, cfg: TacticsConfig) -> float:
@@ -444,6 +462,7 @@ class RaceTactics:
         self.gate_hold_log = ""       # 🛑継続落ちの1行（per-tick・落ちた s を帯に帰属させる）
         self._hold_block_t = 0.0      # 畳んだ後に再着手を禁じる残り秒
         self._hold_block_idle = 0.0   # そのあいだ lead を失っている連続秒
+        self._hold_slow_t = 0.0       # 相対速度が足りていない連続秒（畳む条件）
         self.gate_hold_block_sec = 0.0  # ★再着手を禁じた秒（陽性対照）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
@@ -700,9 +719,16 @@ class RaceTactics:
             if cfg.pass_gate_hold and cfg.pass_gate_need > 0.0 \
                     and lead is not None and not (abort or done):
                 g_l, _l_lat, spd_l = lead
+                # 「抜けない相手か」を連続秒で判定（生の速度差・下限で潰さない）
+                if v - spd_l < cfg.gate_hold_rel_mps:
+                    self._hold_slow_t += dt
+                else:
+                    self._hold_slow_t = 0.0
+                rel_ok = (cfg.gate_hold_rel_mps <= 0.0
+                          or self._hold_slow_t >= _GATE_HOLD_REL_SEC)
                 side_now = math.copysign(1.0, self._target_offset) \
                     if abs(self._target_offset) > 0.05 else 0.0
-                if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m:
+                if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m and rel_ok:
                     L_hold = pass_length(v, spd_l, cfg)
                     room_hold = self._side_room(ref, ego_wp, side_now, span=L_hold)
                     need_hold = cfg.pass_gate_need - cfg.pass_gate_hold_hyst
@@ -713,7 +739,8 @@ class RaceTactics:
                         self.gate_hold_log = (
                             f"🛑継続落ち s={ego_s:.0f} side={side_now:+.0f} "
                             f"L={L_hold:.1f}m 幅={room_hold:.2f}<{need_hold:.2f} "
-                            f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f}")
+                            f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f} "
+                            f"rel={v - spd_l:+.1f}m/s")
                 if hold_drop:
                     self._enter(self.FOLLOW)
                     self._target_offset = 0.0

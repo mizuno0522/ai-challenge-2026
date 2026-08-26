@@ -399,7 +399,12 @@ def _drive_on(t, ref, rivals, n=5, dt=0.2):
         t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
 
 
-_RIVALS = [(22.0, 1.0, 4.0, 0.0)]        # 12m 先・線の左 +1.0 → side は右
+# 12m 先・線の左 +1.0 → side は右。**自車と同速(5.0)＝抜けない相手**。
+# ⚠️ 速度をここに書くのは意味がある: `gate_hold_rel_mps`(既定 1.0) は
+#    「`v_ego − v_rival < 1.0` が 1.0秒続いたときだけ畳む」なので、
+#    相手が遅い（抜ける）場面では**狭くても畳まない**のが正しい挙動。
+_RIVALS = [(22.0, 1.0, 5.0, 0.0)]
+_FAST_EGO_RIVALS = [(22.0, 1.0, 2.0, 0.0)]   # 相手 2.0m/s ＝ rel 3.0 で**抜ける相手**
 
 
 def test_hold_gate_drops_when_the_side_collapses():
@@ -456,7 +461,10 @@ def test_hold_cooldown_default_and_off():
                                   gate_hold_cooldown_sec=0.0))
     wide, _, one_narrow = _refs()
     assert _in_overtake(t, wide, _RIVALS)
-    _drive_on(t, one_narrow, _RIVALS, n=6)
+    # ⚠️ `gate_hold_rel_mps`(1.0) の判定に 1.0秒 かかるので、畳むまでに 5 tick 要る。
+    #    そのぶん長く回す（この試験が見たいのは「冷却 0 なら即再着手」だけ）。
+    _drive_on(t, one_narrow, _RIVALS, n=14)
+    assert t.gate_hold_n >= 1
     assert t.gate_hold_block_sec == 0.0
     assert t.state == t.OVERTAKE              # 冷却なし＝即再着手（初版）
 
@@ -500,3 +508,38 @@ def test_hold_gate_off_is_behaviour_identical():
     _drive_on(t, both_narrow, _RIVALS, n=20)
     assert t.gate_hold_n == 0 and t.gate_hold_sec == 0.0
     assert t.state == t.OVERTAKE              # 幅が無くなっても畳まない＝run77
+
+
+def test_hold_gate_does_not_drop_when_the_rival_is_slow_enough_to_pass():
+    """★抜ける相手（rel 3.0）なら、狭くても畳まない。
+
+    ピアの分類（冷却3.0 の落ち 23件）: **11件が「抜けない(rel<1.0)」・12件が「抜ける」**。
+    「抜ける」12件は v_lead 1.4-2.6 の遅い相手を帯で追い越している場面で、
+    実ログでもそこは通っている＝**畳む必要が無い**。幅だけを条件にすると
+    全周の 36%（L=15 で 2.50 を保てるのは 35.3%）で畳んでしまう。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rel_mps=1.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _FAST_EGO_RIVALS), "前提: 着手できていること"
+    _drive_on(t, both_narrow, _FAST_EGO_RIVALS, n=20)   # 4秒 ≫ 判定の 1.0秒
+    assert t.gate_hold_n == 0                 # ★一度も畳まない
+    assert t.state == t.OVERTAKE
+
+
+def test_hold_gate_drops_only_after_the_rival_is_slow_for_a_second():
+    """同速の相手では畳むが、**1 tick の雑音では畳まない**（連続秒の判定）。"""
+    from multi_purpose_mpc_ros.core.race_tactics import _GATE_HOLD_REL_SEC
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rel_mps=1.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, both_narrow, _RIVALS, n=2)             # 0.4秒 < 1.0秒
+    assert t.gate_hold_n == 0                 # ★まだ畳まない
+    _drive_on(t, both_narrow, _RIVALS, n=6)             # 合計 1.6秒 > 1.0秒
+    assert t.gate_hold_n >= 1                 # ★畳んだ
+    assert _GATE_HOLD_REL_SEC == 1.0
+
+
+def test_hold_rel_default_is_one():
+    assert TacticsConfig().gate_hold_rel_mps == 1.0
