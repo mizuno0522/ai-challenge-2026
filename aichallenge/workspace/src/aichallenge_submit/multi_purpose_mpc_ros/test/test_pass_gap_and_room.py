@@ -525,6 +525,8 @@ def test_hold_gate_off_is_behaviour_identical():
     _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
     assert t.gate_hold_n == 0 and t.gate_hold_sec == 0.0
     assert t.state == t.OVERTAKE              # 幅が無くなっても畳まない＝run77
+    # ⚠️ 影は既定 ON なので**数えてはいる**。指令が変わらないことが要件。
+    assert t.gate_hold_shadow_n >= 1
 
 
 def test_hold_gate_does_not_drop_when_the_rival_is_slow_enough_to_pass():
@@ -661,3 +663,75 @@ def test_hold_gate_drops_behind_a_fast_rival_it_cannot_catch():
 def test_hold_rival_min_defaults():
     assert TacticsConfig().gate_hold_rival_min == 4.0
     assert TacticsConfig().gate_hold_rel_use_limit is False
+
+
+# ---------- I: 影モード（判定だけ回して指令は変えない・2026-08-27） ----------
+
+
+def test_shadow_counts_but_never_changes_the_command():
+    """★影では `_target_offset` も `state` も一切変わらない。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50,
+                                  pass_gate_hold=False,          # 指令は変えない
+                                  pass_gate_hold_shadow=True,
+                                  gate_hold_rival_min=4.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    off_before, state_before = t._target_offset, t.state
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
+    assert t.gate_hold_shadow_n >= 1           # ★数えている
+    assert t.gate_hold_n == 0                  # ★実際には畳んでいない
+    assert t.state == state_before == t.OVERTAKE
+    assert t._target_offset == off_before      # ★目標が一字一句同じ
+    assert "🛑影 畳むはず" in t.gate_hold_log
+
+
+def test_shadow_and_real_fire_at_the_same_place():
+    """同じ場面で、影の回数 ≧ 実の回数（影は上界）。
+
+    ⚠️ 影は「畳んだ後は着手し直すまで評価されない」を真似ないので、実際に ON にすると
+       回数は減る。判定に使うのは **場所（s）と直後の速度**であって回数の絶対値ではない。
+    """
+    cfg = dict(pass_gate_need=2.50, gate_hold_rival_min=4.0)
+    wide, both_narrow, _ = _refs()
+    ts = RaceTactics(TacticsConfig(pass_gate_hold=False, pass_gate_hold_shadow=True, **cfg))
+    tr = RaceTactics(TacticsConfig(pass_gate_hold=True, **cfg))
+    for t in (ts, tr):
+        assert _in_overtake(t, wide, _RIVALS)
+        _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
+    assert ts.gate_hold_shadow_n >= tr.gate_hold_n >= 1
+
+
+def test_shadow_is_on_by_default_and_hold_is_off():
+    """影は**出荷する**（既定 True）。実際に畳むほうは既定 OFF のまま。"""
+    assert TacticsConfig().pass_gate_hold_shadow is True
+    assert TacticsConfig().pass_gate_hold is False
+
+
+def test_shadow_never_blocks_a_commit():
+    """★影は着手も止めない（冷却タイマを実と共用していた欠陥の再発防止）。
+
+    影が実の `_hold_block_t` を立てると、着手の見送り理由に `継続落ち直後` が入り、
+    **指令を変えないはずの影が着手を止める**。
+    ⚠️ この漏れが効くのは「影が発火したあと、**別の理由で** OVERTAKE を抜けたとき」だけ。
+       影自身は状態を変えないので、素朴に走らせても再現しない（最初の版はそれで
+       陽性対照に落ちた＝**欠陥を戻しても試験が通った**）。ここでは方位乱れで abort させる。
+       lead を消して FREE にする手も使えない（lead 不在 1.0秒 で冷却が解けるため）。
+    """
+    import numpy as np
+    cfg = dict(pass_gate_need=2.50, gate_hold_rival_min=4.0,
+               gate_hold_cooldown_sec=10.0)
+    wide, both_narrow, _ = _refs()
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    out = {}
+    for name, tac in (("base", RaceTactics(TacticsConfig(**cfg))),
+                      ("shadow", RaceTactics(TacticsConfig(pass_gate_hold_shadow=True,
+                                                           **cfg)))):
+        assert _in_overtake(tac, wide, _RIVALS)
+        _drive_on(tac, both_narrow, _NOPASS_RIVALS, n=20)   # 影はここで発火
+        tac.update(wide, state, 0.0, 1.5, _RIVALS, 0.2, 8.0)  # 方位乱れ → abort → FREE
+        assert tac.state == tac.FREE
+        for _ in range(20):                                  # 4秒 ≪ 冷却 10秒
+            tac.update(wide, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+        out[name] = (tac.commit_n, tac.state)
+    assert out["shadow"] == out["base"]        # ★着手回数も状態も一字一句同じ
+    assert out["base"][1] == "OVERTAKE"        # 前提: base は着手できている

@@ -289,6 +289,19 @@ class TacticsConfig:
     # ＝ 「速い相手に追いつけていない」ときだけ畳む。遅い相手（ゴースト・d3・止まった車）の
     #    後ろでは畳まない＝ ACC で待たされる誤判定（総秒 +148秒）が消える。
     gate_hold_rival_min: float = 4.0   # [m/s] 相手がこれ未満なら畳まない
+    # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
+    # なぜ要るか: この処置は一晩で設計を **5回** 作り直しており（幅だけ → 冷却 → rel →
+    #   出せる速度 → 相手の速度）、そのたびに前の版が実測で不合格になった。
+    #   現時点の根拠は**実軌跡の再生だけ**で、利得はクラウドでしか測れない。
+    #   一方 `pass_gate_hold=False` だと判定自体を回さないので、**OFF で出すと何も学べない**。
+    # ＝ 影で出せば、次のクラウド本から「**畳むはずだった場所と直後の速度**」が読め、
+    #   ON の採否を推測でなく実測で決められる（run75 の教訓と一貫）。
+    # ⚠️ 影の回数は **上界**。実際に ON にすると畳んだ後は FOLLOW になり、着手し直すまで
+    #   評価されないので減る。ここでは冷却だけ真似て、着手のやり直しは真似ない。
+    # ⚠️ 既定 **True**（＝出荷する）。クラウドは env を通さないので、既定でないと
+    #    次の本で何も学べない。指令は変えないので出荷しても挙動は一字一句同じ
+    #    （試験 test_shadow_never_blocks_a_commit が陽性対照つきで固定）。
+    pass_gate_hold_shadow: bool = True
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -499,6 +512,12 @@ class RaceTactics:
         self._hold_block_idle = 0.0   # そのあいだ lead を失っている連続秒
         self._hold_slow_t = 0.0       # 相対速度が足りていない連続秒（畳む条件）
         self.gate_hold_block_sec = 0.0  # ★再着手を禁じた秒（陽性対照）
+        self.gate_hold_shadow_n = 0   # ★影モードで「畳むはずだった」回数（指令は変えない）
+        # ⚠️ 影は **指令の経路が読む変数を一切触ってはいけない**。冷却を実の
+        #    `_hold_block_t` と共用していたら、着手の見送り理由に `継続落ち直後` が入り
+        #    **影なのに着手を止めていた**（試験は OVERTAKE を出ないので検出できなかった）。
+        #    影専用のタイマを分ける。
+        self._hold_shadow_block_t = 0.0
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -719,6 +738,8 @@ class RaceTactics:
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
         # 【側ラッチの寿命・2026-08-26】状態遷移ではなく **lead の連続不在**で切る。
         # ここで一括して管理するので、ゲートの枝（FOLLOW 側）に居ない tick でも進む。
+        if self._hold_shadow_block_t > 0.0:      # 影専用（指令には一切効かない）
+            self._hold_shadow_block_t = max(0.0, self._hold_shadow_block_t - dt)
         if self._hold_block_t > 0.0:
             self._hold_block_t = max(0.0, self._hold_block_t - dt)
             if lead is None:
@@ -751,7 +772,8 @@ class RaceTactics:
             #    33ms の猶予で、`_target_offset` は既存のランプに乗せて 0 へ戻す
             #    （即 0 書きにすると舵が跳ねる）。
             hold_drop = False
-            if cfg.pass_gate_hold and cfg.pass_gate_need > 0.0 \
+            if (cfg.pass_gate_hold or cfg.pass_gate_hold_shadow) \
+                    and cfg.pass_gate_need > 0.0 \
                     and lead is not None and not (abort or done):
                 g_l, _l_lat, spd_l = lead
                 # 「抜けない相手か」を連続秒で判定（生の速度差・下限で潰さない）。
@@ -772,12 +794,20 @@ class RaceTactics:
                     L_hold = pass_length(v, spd_l, cfg)
                     room_hold = self._side_room(ref, ego_wp, side_now, span=L_hold)
                     need_hold = cfg.pass_gate_need - cfg.pass_gate_hold_hyst
-                    if room_hold < need_hold:
-                        hold_drop = True
-                        self.gate_hold_n += 1
-                        self.gate_hold_sec += dt
+                    if room_hold < need_hold and not (
+                            cfg.pass_gate_hold_shadow and not cfg.pass_gate_hold
+                            and self._hold_shadow_block_t > 0.0):
+                        if cfg.pass_gate_hold:
+                            hold_drop = True
+                            self.gate_hold_n += 1
+                            self.gate_hold_sec += dt   # 実際に畳んだ秒だけ積む
+                        else:
+                            # 影: 数えて記録するだけ。状態も目標も一切触らない。
+                            self.gate_hold_shadow_n += 1
+                            self._hold_shadow_block_t = cfg.gate_hold_cooldown_sec
                         self.gate_hold_log = (
-                            f"🛑継続落ち s={ego_s:.0f} side={side_now:+.0f} "
+                            ("🛑継続落ち " if cfg.pass_gate_hold else "🛑影 畳むはず ") +
+                            f"s={ego_s:.0f} side={side_now:+.0f} "
                             f"L={L_hold:.1f}m 幅={room_hold:.2f}<{need_hold:.2f} "
                             f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f} "
                             f"rel={rel_now:+.1f}m/s(v={v:.1f} 上限={v_corner_limit:.1f})")
