@@ -521,6 +521,30 @@ def analyse(run_dir, n):
               for mm in [re.search(r"s=([0-9.]+)", msg)] if mm and in_race(ts)]
     r["deny_n"] = len(denies)
     r["deny_band"] = sum(1 for sv in denies if in_band(sv))
+    # 【継続ゲートの影・2026-08-27】`🛑影 畳むはず s=.. side=.. L=..m 幅=..<.. lead=..m/..m/s off=.. rel=..(v=.. 上限=..)`
+    # 出荷したのは **影だけ**（`pass_gate_hold=False` / `pass_gate_hold_shadow=True`）＝指令は変わらない。
+    # 見たいのは「畳むはずだった場所」と「そこで畳んでいたら得だったか」。
+    # 得の代理: **その後 12 秒の最低速度**。低ければ下流に失点があった＝畳む価値があった。
+    # ⚠️ 影の回数は**上界**（実際に ON にすると畳んだ後は着手し直すまで評価されないので減る）。
+    holds = []
+    for ts, msg in stamped(r"🛑影 畳むはず[^\n]*"):
+        if not in_race(ts):
+            continue
+        g = {k: re.search(p, msg) for k, p in
+             (("s", r"s=([0-9.]+)"), ("rel", r"rel=([-+0-9.]+)"),
+              ("lead", r"lead=([0-9.]+)m/([0-9.]+)m/s"))}
+        if not g["s"]:
+            continue
+        tt = ts - t_bag0
+        w = (t >= tt) & (t <= tt + 12.0)
+        holds.append(dict(
+            t=tt, s=float(g["s"].group(1)),
+            rel=float(g["rel"].group(1)) if g["rel"] else float("nan"),
+            lead=float(g["lead"].group(1)) if g["lead"] else float("nan"),
+            v_lead=float(g["lead"].group(2)) if g["lead"] else float("nan"),
+            vmin=float(v[w].min()) if w.any() else float("nan"),
+            slow=float(dt[w & (v < 3.0)].sum()) if w.any() else 0.0))
+    r["hold_shadow"] = holds
     # 【膠着秒・2026-08-25】膠着解消（相手を走路境界にする・rival_bound_m）の主指標。
     # 定義（mcap だけで出す）: v<1.5 かつ 最寄り他車の中心間 <3.0m、脱出エピソード（開始-1s〜終了+2s）の外、
     # 発進のグリッド待ち（t<20s）の外。クラウド run61 の s=169-248 の這い（相手 1.6-1.9m・50秒）がこれ。
@@ -578,6 +602,15 @@ def analyse(run_dir, n):
     return r
 
 
+_BANDS_G = [(58, 64), (70, 78), (91, 93), (102, 125), (148, 167), (184, 191), (230, 240),
+            (264, 272), (276, 284), (288, 293), (309, 317), (326, 332)]
+
+
+def in_band_global(sv, m=5.0):
+    """地図の通れない帯 ±m。analyse() 内の in_band と同じ定義（show から使う）。"""
+    return any(a - m <= sv <= b + m for a, b in _BANDS_G)
+
+
 def show(rs):
     print("=" * 100)
     print("1. スコアボード ＋ 制御周期")
@@ -630,6 +663,23 @@ def show(rs):
             print(f"  {str(r['run']):>16} 着手 {r['commit_n']:3d} うち帯内 {r['commit_band']:3d}   拒否行 {r['deny_n']:4d} うち帯内 {r['deny_band']:4d}"
                   f"({100*r['deny_band']/max(1,r['deny_n']):.0f}%)   着手の s: {cs}")
         print("  ゲートの戻し条件: 40秒地点の悪化 or ラップ1 d3 パス s>65 が2本続いたら OFF。帯内着手が 0 に近づくのが狙い。")
+    if any(r.get("hold_shadow") for r in rs):
+        print("\n  --- 継続ゲートの影（🛑影・指令は変えない）: 畳むはずだった場所と、その後12秒 ---")
+        print("  ⚠️ 影の回数は**上界**。実際に ON にすると畳んだ後は着手し直すまで評価されないので減る。")
+        print("  ★『畳む価値があったか』の代理 = 直後12秒の v<3.0 秒数。0 なら空振り（畳めば待ちを払うだけ）。")
+        for r in rs:
+            hs = r.get("hold_shadow") or []
+            if not hs:
+                print(f"  {str(r['run']):>16} 影の発火 **0回**（＝この本では畳む場面が無かった）")
+                continue
+            hit = sum(1 for h in hs if h["slow"] >= 2.0)
+            band = sum(1 for h in hs if in_band_global(h["s"]))
+            print(f"  {str(r['run']):>16} 影の発火 {len(hs):3d}回  うち帯内 {band:3d}  "
+                  f"うち直後に失点(v<3が2秒以上) **{hit}回** / 空振り {len(hs)-hit}回")
+            for h in sorted(hs, key=lambda x: -x["slow"])[:8]:
+                print(f"      t={h['t']:6.1f}s s={h['s']:3.0f} rel={h['rel']:+.1f} "
+                      f"lead={h['lead']:.1f}m/{h['v_lead']:.1f}m/s → 直後12秒 v_min {h['vmin']:.1f} "
+                      f"v<3 {h['slow']:.1f}s {'★失点' if h['slow']>=2.0 else ''}")
     if any(r.get("solve_gate_deny") is not None for r in rs):
         print("\n  --- 統合ゲート（影・指令不変）: 拒否/発進窓/開放 の累積秒 — ★発進窓が大きければ設計やり直し ---")
         for r in rs:
