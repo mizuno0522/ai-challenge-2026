@@ -32,7 +32,8 @@ from mppi_overtake_iso import (load_ref, corner_clearance,            # noqa: E4
 from multi_purpose_mpc_ros.core.mppi import MPPI, MPPIConfig            # noqa: E402
 from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig  # noqa: E402
 
-CONTACT_SEP = 1.85          # [m] 中心間の接触距離（実測 [[abeam_stall_is_contact_penalty]]）
+CONTACT_SEP = 1.85          # [m]（旧）中心間の接触距離。現在は車体長方形の重なりで判定
+CONTACT_MARGIN = 0.0        # [m] 車体長方形を膨らませる量（bag で較正する）
 RIVAL_PENALTY_SEC = 10.0    # [s] 追突罰
 WALL_CLEAR_CONTACT = 0.0    # [m] 4隅の壁距離がこれ以下（＝占有セルの中）…
 WALL_MIN_SEC = 0.6          # …が、これだけ続いたら壁接触。bag 3本で較正: 実際の壁罰 1-2 件/本に対し 3/2/1 件（0.05m/瞬時だと 3-6 件）
@@ -50,6 +51,30 @@ NODE_TACTICS = dict(overlap_active_m=3.0, lane_pick_m=10.0, lane_room_aware=True
                     max_offset=2.5, stalk_offset=0.8, kappa_max=0.20, kappa_hard_max=0.28)
 NODE_MPPI = dict(v_cmd_max=12.5, rollout_a_max=0.50,
                  steer_realize_gain=REALIZE_RATIO * WIRE_GAIN, steer_tau=STEER_TAU)
+
+
+BODY_FRONT, BODY_REAR, BODY_HALF_W = 1.554, -0.510, 0.650   # [m] MPPIConfig と同じ車体
+
+
+def _rect_corners(x, y, psi):
+    c, sn = math.cos(psi), math.sin(psi)
+    return [(x + dx * c - dy * sn, y + dx * sn + dy * c)
+            for dx, dy in ((BODY_FRONT, BODY_HALF_W), (BODY_FRONT, -BODY_HALF_W),
+                           (BODY_REAR, -BODY_HALF_W), (BODY_REAR, BODY_HALF_W))]
+
+
+def bodies_overlap(x1, y1, psi1, x2, y2, psi2, margin=0.0):
+    """2 台の車体（向き付き長方形）が重なるか（分離軸定理・4 軸）。margin>0 で膨らませる。"""
+    if math.hypot(x1 - x2, y1 - y2) > 2.4 + 2 * margin:
+        return False
+    A, B = _rect_corners(x1, y1, psi1), _rect_corners(x2, y2, psi2)
+    for psi in (psi1, psi2):
+        for ax, ay in ((math.cos(psi), math.sin(psi)), (-math.sin(psi), math.cos(psi))):
+            pa = [ax * px + ay * py for px, py in A]
+            pb = [ax * px + ay * py for px, py in B]
+            if max(pa) + margin < min(pb) or max(pb) + margin < min(pa):
+                return False
+    return True
 
 
 def _kv(pairs):
@@ -97,20 +122,22 @@ class RivalReplay:
                 v = np.array([(x - x0) / dtt, (y - y0) / dtt])
                 self._v[j] = 0.5 * self._v[j] + 0.5 * v
             vx, vy = float(self._v[j, 0]), float(self._v[j, 1])
-            # 【最小限の反応・2026-08-26】再生の相手は自車が bag と違う場所に居ても構わず走るので、
-            # 「後ろから自車に突っ込む」接触が 4-10 件/本 出て全周の指標を支配した。
-            # 相手が自車の**後ろ 0-5m・横 1.3m 以内**で自車へ近づいているときだけ、その相手の再生時計を止める
-            # （＝相手が減速して待つ）。前に居る相手には手を入れない（前車に詰めるのは自車の責任）。
+            # 【反応する相手 v2・2026-08-27】再生の相手は自車が bag と違う場所に居ても構わず走る。
+            # 相手**自身の進行方向**で前方 0-8m・横 1.5m 以内に自車が居るとき、相手は車間を保つ
+            # （再生時計を止める/遅らせる＝減速して付いてくる）。横に避ける動きは持たない。
+            # 自車が相手の後ろから詰める場合は手を入れない（前車に詰めるのは自車の責任＝接触は自車の罰）。
             if self.reactive and ego is not None and dt is not None:
-                c, sn = math.cos(ego[2]), math.sin(ego[2])
-                dx, dy = x - ego[0], y - ego[1]
-                along = c * dx + sn * dy
-                latr = -sn * dx + c * dy
-                if -5.0 < along < 0.0 and abs(latr) < 1.3 and (ego[3] - (vx * c + vy * sn)) < 0.0:
-                    self.lag[j] += dt
-                    self.lag_sec += dt
-                    # 止めた相手は速度 0 として渡す（MPPI/戦術層の予測が突っ込んで来ない）
-                    vx, vy = 0.0, 0.0
+                sp = math.hypot(vx, vy)
+                if sp > 0.3:
+                    c, sn = vx / sp, vy / sp
+                    dx, dy = ego[0] - x, ego[1] - y
+                    along = c * dx + sn * dy          # 相手から見て自車が前なら +
+                    latr = -sn * dx + c * dy
+                    if abs(latr) < 1.5 and 0.0 < along < 8.0:
+                        slow = 1.0 if along < 4.0 else (8.0 - along) / 4.0
+                        self.lag[j] += dt * slow
+                        self.lag_sec += dt * slow
+                        vx, vy = vx * (1.0 - slow), vy * (1.0 - slow)
             out.append((float(x), float(y), vx, vy))
         return out
 
@@ -222,7 +249,11 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
                 for rx, ry, rvx, rvy in rivals:
                     dx, dy = rx - state[0], ry - state[1]
                     dist = math.hypot(dx, dy)
-                    if dist < CONTACT_SEP:
+                    if dist > 3.0:
+                        continue
+                    rsp = math.hypot(rvx, rvy)
+                    rpsi = math.atan2(rvy, rvx) if rsp > 0.5 else float(ref.psi[_project(ref, rx, ry)[0]])
+                    if bodies_overlap(state[0], state[1], state[2], rx, ry, rpsi, margin=CONTACT_MARGIN):
                         # 再生の相手は反応しない。**自車が詰めた接触だけ**を数える
                         # （自車の相手方向速度 > 相手の自車方向速度）。相手が突っ込んだ分は記録だけ（罰なし）。
                         ux, uy = dx / max(dist, 1e-6), dy / max(dist, 1e-6)
@@ -231,10 +262,10 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
                         if ego_close >= riv_close:
                             ledger["rival"] += 1
                             penalty_left = RIVAL_PENALTY_SEC
-                            events.append((round(t - t0, 2), round(s_now, 1), "rival", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f}"))
+                            events.append((round(t - t0, 2), round(s_now, 1), "rival", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f} dist={dist:.2f}"))
                         else:
                             ledger["rival_hit_us"] = ledger.get("rival_hit_us", 0) + 1
-                            events.append((round(t - t0, 2), round(s_now, 1), "rival_hit_us", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f}"))
+                            events.append((round(t - t0, 2), round(s_now, 1), "rival_hit_us", f"lat={lat:+.2f} v={v:.1f} state={tac.state} close={ego_close:+.1f}/{riv_close:+.1f} dist={dist:.2f}"))
                             penalty_left = 1.0    # 二重計上を避ける小さな不感時間
                         break
         # ---- stuck -> fixed-cost reset onto the line ----
