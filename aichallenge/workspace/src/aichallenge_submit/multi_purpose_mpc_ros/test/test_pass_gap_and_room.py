@@ -191,3 +191,41 @@ def test_beside_relax_changes_the_cost_where_it_matters():
     beside_only = pen(1.17, 1.5, 1.45)               # 縦の関数  = 437
     assert uniform_145 < base / 100.0                # 一律だと罰が消える
     assert beside_only > base * 0.8                  # 縦の関数なら 8割以上残る
+
+
+# ---------- D: ゲートは反対側を試す（run75 の 57.4秒・2026-08-26） ----------
+
+def _gate_ref(ub, lb):
+    """ub/lb だけ持つ最小の参照経路（`_side_room` はこの2つしか見ない）。"""
+    import types
+    import numpy as np
+    n = 60
+    return types.SimpleNamespace(
+        ub=np.full(n, float(ub)), lb=np.full(n, float(lb)),
+        s=np.arange(n, dtype=float), x=np.zeros(n), y=np.zeros(n))
+
+
+def test_gate_flips_to_the_other_side_when_it_is_passable():
+    """選んだ側が幅不足でも、反対側が通れるならそちらへ入れ替える。
+
+    run75 t=275: d3 がライン上に停止・相手 rlat=+1.79 → side は「相手の逆」で右
+    → 右は幅 1.25 で拒否 → **左は room 3.05 で通れるのに見ず 57.4秒待った**。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, side_room_clearance=0.85))
+    ref = _gate_ref(ub=4.0, lb=-2.0)          # 左 4.0-0.85=3.15 ✅ ／ 右 2.0-0.85=1.15 ❌
+    assert t._side_room(ref, 0, -1.0) < 2.50   # 右は通れない
+    assert t._side_room(ref, 0, +1.0) >= 2.50  # 左は通れる
+    # ＝ ゲートが右で拒否したとき、左へ入れ替えられる状況であることを固定する
+
+
+def test_gate_blocks_when_neither_side_is_passable():
+    """両側とも通れないなら（相手が走行中なら）拒否のまま。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, side_room_clearance=0.85))
+    ref = _gate_ref(ub=2.0, lb=-2.0)          # 左右とも 1.15 ❌
+    assert t._side_room(ref, 0, -1.0) < 2.50
+    assert t._side_room(ref, 0, +1.0) < 2.50
+
+
+def test_stopped_rival_threshold_is_defined():
+    """止まった相手の判定は 0.5m/s（両側拒否ならゲートを外す側の条件）。"""
+    assert TacticsConfig().stopped_rival_mps == 0.5

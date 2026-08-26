@@ -373,6 +373,8 @@ class RaceTactics:
         self.gate_strict_only_sec = 0.0  # 影計測: 厳しい版だけが拒否した秒
         self.gate_strict_only_log = ""
         self.stopped_gap_sec = 0.0    # ★停止車の後ろで目標車間を広げた秒（陽性対照）
+        self.gate_flip_n = 0          # ★ゲートが拒否した側から反対側へ入れ替えた回数
+        self.gate_stopped_bypass_sec = 0.0  # ★止まった相手の後ろで両側拒否→ゲートを外した秒
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -970,8 +972,28 @@ class RaceTactics:
                         f"厳{cfg.pass_gate_need:.2f}/緩{need_loose:.2f} "
                         f"相手lat={lat:+.2f} L={L_gate:.1f}m")
             if room_gate < cfg.pass_gate_need:
-                reasons.append(f"通れない({L_gate:.0f}m先まで)")
-                self.gate_block_sec += dt
+                # 【★2026-08-26 20:30 修正: 反対側を試す】run75 の最大失点 **57.4秒**（s=302-311）:
+                #   d3 がライン上に停止（0.1-0.3m/s）・相手が左 rlat=+1.79 → side は「相手の逆」で **右**
+                #   → 右は幅 1.25 < 2.50 で拒否 → **左は room 3.05 で通れるのに見ない** → 57秒待った
+                #   （+322 に相手が動いて初めて左で着手し解放）
+                # ＝ ゲートは「既に選んだ側」にしか効かず、**反対側を試さない**という穴だった。
+                # ⚠️ この穴は c8dd813（＝現在の出荷）にもある。run72/73/74 で出なかったのは
+                #    狭い帯で止まった d3 に会わなかっただけ。
+                other_gate = self._side_room(ref, ego_wp, -side, span=L_gate)
+                if other_gate >= cfg.pass_gate_need:
+                    # 反対側なら通り切れる → そちらへ入れ替えて着手する
+                    side = -side
+                    room = self._side_room(ref, ego_wp, side)
+                    need = required_offset(lat, side, cfg)
+                    self.gate_flip_n += 1
+                elif rival_speed < cfg.stopped_rival_mps:
+                    # 【止まった相手の後ろで両側とも拒否なら、無期限に待たない】
+                    # 止まった車の後ろで待ち続けるより、狭い通過のほうが損が小さい（run75: 57秒）。
+                    # ＝ ゲート導入前の判定（`room < need`）に落とす。
+                    self.gate_stopped_bypass_sec += dt
+                else:
+                    reasons.append(f"通れない({L_gate:.0f}m先まで)")
+                    self.gate_block_sec += dt
                 # ⚠️ ON 腕でも **per-tick** の拒否行を出す（ピアの要求・2026-08-26）。
                 #    solve 行は約6.7秒に1行なので、20m 幅の帯に帰属させるには粗すぎる。
                 #    影計測のときだけ出していたので、A/B の ON 腕で「拒否の 89% が帯」を

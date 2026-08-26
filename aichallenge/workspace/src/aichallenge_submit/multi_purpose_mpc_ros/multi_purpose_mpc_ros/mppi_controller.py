@@ -871,6 +871,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                    + (f" | 縦保護TTC {self._tactics.ttc_diff_sec:.1f}秒"
                       f"(発進窓{self._tactics.ttc_start_sec:.1f}秒)"
                       if self._tactics.cfg.pass_ttc_shadow_sec > 0.0 else "")
+                   + (f" | 側入替 {self._tactics.gate_flip_n}回"
+                      f"/停止時解除 {self._tactics.gate_stopped_bypass_sec:.1f}秒"
+                      if self._tactics.cfg.pass_gate_need > 0.0 else "")
                    + (f" | 停止車間 {self._tactics.stopped_gap_sec:.1f}秒"
                       if self._tactics.cfg.stopped_min_gap_m > 0.0 else "")
                    + (f" | 縦保護 {self._tactics.ttc_hold_sec:.1f}秒"
