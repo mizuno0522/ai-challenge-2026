@@ -293,6 +293,9 @@
            2.50 = 実測の接触距離1.85 + 自車半幅0.65。影計測: 拒否13.7秒・発進窓0.0秒・89%が通れない帯。 -->
       <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
       <param name="gate_loose_shadow" value="$(env MPPI_GATE_LOOSE false)" type="bool"/>
+      <!-- 【★停止車の後ろでは楕円の外で止まる】目標車間[m]。0.0 で無効。
+           run70: 停止車の後ろ 1.0-2.0m で詰み 76.6秒。cap はソフトなので 3.0 を保てず食い込む。 -->
+      <param name="stopped_min_gap_m" value="$(env MPPI_STOPPED_GAP 4.0)" type="float"/>
       <!-- 並走中とみなす縦距離[m]。**既定 0.0 ＝ 挙動不変**。
            ⚠️ `_find_lead` は `ds <= 0.0` で相手を落とすので、**並走した瞬間に lead が消え**
               FREE へ落ち `_target_offset = 0.0`（線へ戻れ）を指令する。線の上には相手が居るので
