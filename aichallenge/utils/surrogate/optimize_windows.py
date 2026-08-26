@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""CMA-ES × 区間 bench: 目的関数 = 窓あたりの進行[m] − 壁×15m − 接触×10m（大きいほど良い・最小化には符号反転）。
+共通乱数（同じ窓・同じ seed）で候補を比べる。1 世代 = pop × 窓数 本（1 本 ≈9 秒）。
+
+    python3 optimize_windows.py --npz run74.npz ... --gens 6 --pop 8 --workers 10 --out opt_windows.jsonl
+"""
+import argparse
+import json
+import multiprocessing as mp
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from surrogate import race  # noqa: E402
+from bench_windows import windows_of  # noqa: E402
+
+SPACE = [
+    ("t_pass_gate_need", 1.6, 3.2),
+    ("t_pass_clearance", 1.4, 2.1),
+    ("t_max_offset", 1.7, 2.5),
+    ("t_trigger_dist", 10.0, 18.0),
+    ("m_w_obs", 10000.0, 60000.0),
+    ("m_r_safe_lat", 1.5, 2.2),
+]
+WALL_M, RIVAL_M = 15.0, 10.0
+DEFAULTS = dict(t_pass_gate_need=2.5, t_pass_clearance=1.7, t_max_offset=2.5, t_trigger_dist=14.0, m_w_obs=30000.0, m_r_safe_lat=1.8)
+
+
+def decode(z):
+    tset, mset = {}, {}
+    for (name, lo, hi), zi in zip(SPACE, z):
+        v = lo + (hi - lo) * (0.5 * (np.tanh(zi) + 1.0))
+        (tset if name.startswith("t_") else mset)[name[2:]] = float(v)
+    return tset, mset
+
+
+def encode(vals):
+    z = []
+    for name, lo, hi in SPACE:
+        u = (vals[name] - lo) / (hi - lo)
+        u = min(max(u, 0.02), 0.98)
+        z.append(np.arctanh(2 * u - 1))
+    return np.array(z)
+
+
+def one(a):
+    npz, start_t, t_max, tset, mset, seed = a
+    r = race(npz, t_max, tset, mset, seed, start_t=start_t)
+    return r["laps"] * 345.0 - WALL_M * r["ledger"]["wall"] - RIVAL_M * r["ledger"]["rival"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--npz", nargs="+", required=True)
+    ap.add_argument("--gens", type=int, default=6)
+    ap.add_argument("--pop", type=int, default=8)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=10)
+    ap.add_argument("--out", default="opt_windows.jsonl")
+    a = ap.parse_args()
+    import cma
+    wins = [(npz, st, tm) for npz in a.npz for (_, st, tm) in windows_of(npz, 20.0, 40.0)]
+    print(f"窓 {len(wins)}  1世代 {a.pop * len(wins)} 本", flush=True)
+    es = cma.CMAEvolutionStrategy(encode(DEFAULTS), 0.5, {"popsize": a.pop, "seed": 1, "verbose": -9})
+    pool = mp.Pool(a.workers)
+    # 基準（既定）を先に 1 回
+    base = np.mean(pool.map(one, [(npz, st, tm, {}, {}, a.seed) for npz, st, tm in wins]))
+    print(f"既定: {base:.1f} m/窓", flush=True)
+    with open(a.out, "a") as fo:
+        fo.write(json.dumps(dict(gen=-1, score=float(base), tset={}, mset={}), ensure_ascii=False) + "\n"); fo.flush()
+        for g in range(a.gens):
+            Z = es.ask()
+            jobs, owner = [], []
+            for i, z in enumerate(Z):
+                tset, mset = decode(z)
+                for npz, st, tm in wins:
+                    jobs.append((npz, st, tm, tset, mset, a.seed)); owner.append(i)
+            res = pool.map(one, jobs)
+            f = np.zeros(len(Z)); n = np.zeros(len(Z))
+            for o, v in zip(owner, res):
+                f[o] += v; n[o] += 1
+            f = f / n
+            es.tell(Z, list(-f))
+            best = int(np.argmax(f))
+            tset, mset = decode(Z[best])
+            rec = dict(gen=g, best=float(f[best]), mean=float(f.mean()), base=float(base), tset=tset, mset=mset)
+            fo.write(json.dumps(rec, ensure_ascii=False) + "\n"); fo.flush()
+            print(f"gen {g}: best {f[best]:.1f} mean {f.mean():.1f} (既定 {base:.1f})  {tset} {mset}", flush=True)
+    pool.close()
+
+
+if __name__ == "__main__":
+    main()

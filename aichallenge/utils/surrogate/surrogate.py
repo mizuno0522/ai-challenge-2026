@@ -233,6 +233,9 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
             events.append((round(t - t0, 2), round(s_now, 1), "commit", tac.commit_log)); tac.commit_log = ""
         if getattr(tac, "gate_hold_log", ""):
             events.append((round(t - t0, 2), round(s_now, 1), "hold", tac.gate_hold_log)); tac.gate_hold_log = ""
+        for attr in ("hold_ban_log", "gate_hold_ban_log", "ban_hold_log"):
+            if getattr(tac, attr, ""):
+                events.append((round(t - t0, 2), round(s_now, 1), "hold", getattr(tac, attr))); setattr(tac, attr, "")
         steer, accel, _ = mppi.solve(state, rivals or None, lateral_offset=offset,
                                      speed_cap=cap, steer0=d_real, lane=tac.lane)
         # ---- plant ----
@@ -353,6 +356,9 @@ def replay(npz, tset):
             out.append((round(float(t), 1), round(s_now, 1), "COMMIT", tac.commit_log)); tac.commit_log = ""
         if getattr(tac, "gate_hold_log", ""):
             out.append((round(float(t), 1), round(s_now, 1), "HOLD", tac.gate_hold_log)); tac.gate_hold_log = ""
+        for attr in ("hold_ban_log", "gate_hold_ban_log", "ban_hold_log"):
+            if getattr(tac, attr, ""):
+                out.append((round(float(t), 1), round(s_now, 1), "HOLD", getattr(tac, attr))); setattr(tac, attr, "")
     return out
 
 
