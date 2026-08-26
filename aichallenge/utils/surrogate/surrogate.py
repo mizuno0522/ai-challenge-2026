@@ -275,9 +275,12 @@ def replay(npz, tset):
         rivals = rivals_src.at(t)
         tac.update(ref, np.array([x, y, yaw, v]), lat, head, rivals, DT, float(mppi_v[wp]))
         if tac.state != last:
-            out.append((round(float(t), 1), round(s_now, 1), f"{last}->{tac.state}",
-                        tac.commit_log if tac.state == RaceTactics.OVERTAKE else ""))
+            out.append((round(float(t), 1), round(s_now, 1), f"{last}->{tac.state}", ""))
             last = tac.state
+        if getattr(tac, "commit_log", ""):
+            out.append((round(float(t), 1), round(s_now, 1), "COMMIT", tac.commit_log)); tac.commit_log = ""
+        if getattr(tac, "gate_hold_log", ""):
+            out.append((round(float(t), 1), round(s_now, 1), "HOLD", tac.gate_hold_log)); tac.gate_hold_log = ""
     return out
 
 

@@ -39,7 +39,8 @@ def main():
     t0 = float(d["t0"])
     t_end = float(d["ego_t"][-1])
     logc = [c for c in log_commits(a.log, t0) if c[0] <= t_end]   # レース後（bag 終了後）の 🎯 は除く
-    rep = [(t, s, tr, cl) for t, s, tr, cl in replay(a.npz, _kv(a.tset)) if tr.endswith("OVERTAKE")]
+    rep = [(t, s, tr, cl) for t, s, tr, cl in replay(a.npz, _kv(a.tset)) if tr == "COMMIT"]
+    side_re = re.compile(r"side=([+-]?\d+)")
     print(f"ログ 🎯 {len(logc)} 件 / 再生 OVERTAKE 遷移 {len(rep)} 件")
     used = set(); hit = 0
     for t, s, side in logc:
@@ -50,9 +51,13 @@ def main():
             if abs(rt - t) <= 3.0 and abs(rs - s) <= 5.0:
                 best = j; break
         tag = "一致" if best is not None else "★ログのみ"
+        rside = ""
         if best is not None:
             used.add(best); hit += 1
-        print(f"  ログ t={t:6.1f} s={s:5.0f} side={side:+d}  {tag}")
+            m = side_re.search(rep[best][3])
+            if m:
+                rs_ = int(m.group(1)); rside = f"再生side={rs_:+d}" + ("" if rs_ == side else " ★側が違う")
+        print(f"  ログ t={t:6.1f} s={s:5.0f} side={side:+d}  {tag} {rside}")
     for j, (rt, rs, tr, cl) in enumerate(rep):
         if j not in used:
             print(f"  再生 t={rt:6.1f} s={rs:5.1f}  ★再生のみ  {cl}")
