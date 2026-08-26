@@ -823,6 +823,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # per-tick だと多すぎるので 1秒に1行へ間引く（帯の帰属には十分）
             self.get_logger().warn(self._tactics.gate_block_log, throttle_duration_sec=1.0)
             self._tactics.gate_block_log = ""
+        # 🛑継続落ち（per-tick・落ちた s を帯に帰属させる）
+        # ⚠️ 2026-08-26 の初回検証で**この配線を忘れており 🛑行が0本**だった。
+        #    `継続落ち 6回/0.2秒` の回数は solve 行から読めたが、**どの s で落ちたかが
+        #    読めず**、合格線「5.8% の帯に集中するか」を判定できなかった。
+        #    [[positive_control_not_firing_count]]: 計数だけでは機構は測れない。
+        if getattr(self._tactics, "gate_hold_log", ""):
+            self.get_logger().warn(self._tactics.gate_hold_log)
+            self._tactics.gate_hold_log = ""
         if getattr(self._tactics, "commit_log", ""):
             # 🎯着手は throttle しない（遷移は1回きりで、落とすと主指標が数えられない）
             self.get_logger().warn(self._tactics.commit_log)
