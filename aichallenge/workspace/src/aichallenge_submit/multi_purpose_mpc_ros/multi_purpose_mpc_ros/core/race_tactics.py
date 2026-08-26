@@ -334,6 +334,21 @@ class TacticsConfig:
     #    継続ゲートの調整が禁止帯を黙って変える（今夜2つ見つけた「配線の事故」と同じ型）。
     #    意味が同じうちは同じ値に揃えること。
     commit_ban_rival_min: float = 4.0
+    # 【★畳み帯・2026-08-27】"325-345" 形式（`commit_ban_s` と同じパーサ）。空で無効。
+    # OVERTAKE 中に自車 s が帯へ入ったら **rel/rival_min に関係なく畳む**。
+    # ⚠️ `pass_gate_hold` とは**独立**に効く（幅で畳む版は出さないと決めたため）。
+    #
+    # なぜ帯なのか（他の版が全部落ちた記録）:
+    #   幅だけ → 全周 36% で畳む／rel<1.0 → 楔ハーネスで誤発火（+148秒）／
+    #   出せる速度 → 本命を取り逃す（3/3→1/3）／rival_min → ヘアピンの1件を捨てる／
+    #   近傍 6m → 8回/本・完走 27→22／**着手禁止帯 → 壁 5→5（着手は 100m 手前だった）**
+    # ＝ 残るのは「**その帯に入るときに畳む**」だけ。
+    # 区間 bench の実測: 壁の直前の着手は s=207/207/230/230（ヘアピン帯）＋1件だけ 297。
+    #   ＝ 100m 前に着手したオフセットを保持したまま s=302-322 に入る run77 型で、
+    #     着手側の禁止帯では止まらない。
+    # ⚠️ 帯は全周の 6% 程度に限ること。広げるほど「畳むだけで何も取り返さない」空振りが増える。
+    # ⚠️ 止まった相手は例外（`commit_ban_rival_min` を共用）。run75 の脱出口を塞がないため。
+    hold_ban_s: str = ""
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
     # なぜ要るか: この処置は一晩で設計を **5回** 作り直しており（幅だけ → 冷却 → rel →
     #   出せる速度 → 相手の速度）、そのたびに前の版が実測で不合格になった。
@@ -564,6 +579,8 @@ class RaceTactics:
         #    影専用のタイマを分ける。
         self._hold_shadow_block_t = 0.0
         self._ban_bands = self._parse_bands(cfg.commit_ban_s)
+        self._hold_ban_bands = self._parse_bands(cfg.hold_ban_s)
+        self.gate_hold_band_n = 0     # ★畳み帯で畳んだ回数（陽性対照）
         self.commit_ban_sec = 0.0     # ★禁止帯で着手を見送った秒（陽性対照）
         self.commit_ban_skip_sec = 0.0  # ★帯内だが遅い相手なので許した秒（run75 の脱出口）
         self.commit_n = 0              # 着手回数（陽性対照）
@@ -612,9 +629,9 @@ class RaceTactics:
                 continue
         return out
 
-    def _in_ban(self, ego_s: float) -> bool:
+    def _in_ban(self, ego_s: float, bands=None) -> bool:
         """帯の中か。a>b は折り返しをまたぐ帯（例 340-10）。"""
-        for a, b in self._ban_bands:
+        for a, b in (self._ban_bands if bands is None else bands):
             if a <= b:
                 if a <= ego_s <= b:
                     return True
@@ -849,7 +866,23 @@ class RaceTactics:
             #    33ms の猶予で、`_target_offset` は既存のランプに乗せて 0 へ戻す
             #    （即 0 書きにすると舵が跳ねる）。
             hold_drop = False
-            if (cfg.pass_gate_hold or cfg.pass_gate_hold_shadow) \
+            # 【★畳み帯】地図で固定した帯に入ったら畳む。`pass_gate_hold` とは独立。
+            if self._hold_ban_bands and lead is not None and not (abort or done) \
+                    and self._in_ban(ego_s, self._hold_ban_bands) \
+                    and abs(self._target_offset) > 0.05 \
+                    and abs(lead[0]) > cfg.overlap_active_m \
+                    and lead[2] >= cfg.commit_ban_rival_min \
+                    and self._hold_block_t <= 0.0:
+                hold_drop = True
+                self.gate_hold_band_n += 1
+                self.gate_hold_log = (
+                    f"🛑帯畳み s={ego_s:.0f} off={self._target_offset:+.2f} "
+                    f"lead={lead[0]:.1f}m/{lead[2]:.1f}m/s v={v:.1f}")
+                self._enter(self.FOLLOW)
+                self._target_offset = 0.0
+                self._hold_block_t = cfg.gate_hold_cooldown_sec
+                self._hold_block_idle = 0.0
+            if not hold_drop and (cfg.pass_gate_hold or cfg.pass_gate_hold_shadow) \
                     and cfg.pass_gate_need > 0.0 \
                     and lead is not None and not (abort or done):
                 g_l, _l_lat, spd_l = lead

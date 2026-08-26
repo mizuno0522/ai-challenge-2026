@@ -899,3 +899,66 @@ def test_ban_band_rival_min_is_a_separate_knob():
         t.update(wide, state, 0.0, 0.0, _STOPPED, 0.2, 8.0)
     assert t.state == t.FOLLOW                    # 例外を切れば止まった相手でも禁止
     assert t.commit_ban_sec > 0.0
+
+
+# ---------- L: 畳み帯（帯に入るときに畳む・2026-08-27） ----------
+#
+# 区間 bench: 着手禁止帯 [280-340] で帯内着手 21→0 にしても s300-345 の壁は 5→5。
+# 壁の直前の着手は s=207/207/230/230（ヘアピン帯）＋1件だけ 297 ＝ **100m 前に着手した
+# オフセットを保持したまま帯へ入る run77 型**で、着手側では止まらない。
+# 他の版（幅だけ／rel<1.0／出せる速度／rival_min／近傍6m）は全部この型を取り逃したか
+# 全周で発火した。地図で1帯に限るのが最後の形。
+
+
+def test_hold_band_folds_regardless_of_relative_speed():
+    """★帯に入ったら rel/rival_min に関係なく畳む（`pass_gate_hold` は OFF のまま）。"""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="20-40"))
+    assert t.cfg.pass_gate_hold is False          # 幅で畳む版は使わない
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _PASSABLE)       # 相手 2.0m/s… ではなく速い相手で確認
+    # 相手 6.5m/s（抜けない相手ではない: rel は使わない）で帯へ入る
+    state = np.array([30.0, 0.0, 0.0, 5.0])       # 自車 s=30 ＝ 帯の中
+    for _ in range(3):
+        t.update(wide, state, 0.0, 0.0, [(42.0, 1.0, 6.5, 0.0)], 0.2, 8.0)
+    assert t.gate_hold_band_n >= 1                # ★畳んだ
+    assert t.state == t.FOLLOW
+    assert "🛑帯畳み" in t.gate_hold_log
+
+
+def test_hold_band_does_not_fold_outside_the_band():
+    """帯の外では畳まない（既定は空文字＝挙動不変）。"""
+    assert TacticsConfig().hold_ban_s == ""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="200-240"))
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    state = np.array([10.0, 0.0, 0.0, 5.0])       # 自車 s=10 ＝ 帯の外
+    for _ in range(20):
+        t.update(wide, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    assert t.gate_hold_band_n == 0
+    assert t.state == t.OVERTAKE
+
+
+def test_hold_band_exempts_a_stopped_rival():
+    """⚠️ 止まった相手は例外（run75 の脱出口を塞がない）。"""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="20-40"))
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    state = np.array([30.0, 0.0, 0.0, 5.0])
+    for _ in range(10):
+        t.update(wide, state, 0.0, 0.0, [(42.0, 1.0, 0.2, 0.0)], 0.2, 8.0)
+    assert t.gate_hold_band_n == 0                # ★止まった相手では畳まない
+
+
+def test_hold_band_does_not_fold_while_abeam():
+    """並走中は畳まない（線上の相手へ寄る指令を出さない・run49 型）。"""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="20-40"))
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    state = np.array([30.0, 0.0, 0.0, 5.0])
+    for _ in range(10):                            # 相手は 2m 先＝並走窓(3.0)の中
+        t.update(wide, state, 0.0, 0.0, [(32.0, 1.0, 6.5, 0.0)], 0.2, 8.0)
+    assert t.gate_hold_band_n == 0
