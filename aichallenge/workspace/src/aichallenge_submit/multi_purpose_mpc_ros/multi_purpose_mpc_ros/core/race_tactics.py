@@ -310,6 +310,18 @@ class TacticsConfig:
     abort_head_err: float = 1.0    # [rad] 方位がこれ超なら即中断
 
 
+# 【側ラッチの猶予・2026-08-26】lead が `lookahead`(20m) の縁で出入りするだけで
+# ラッチが解けてしまう問題の対策。`_enter(FREE)` は 1 tick でも lead を失えば呼ばれるので、
+# 「エピソード終了」の判定としては脆すぎた。
+# 実測（20260826-215108）: `gate_latch_sec=3.0` なら構造的に起きないはずの
+#   **1つの solve 窓(6.7秒)に入替 4回** が出ていた。停止・低速の相手の後ろは
+#   まさに lead が縁で明滅する状況で、そのたびにラッチが解けて入れ替わっていた。
+# ＝ 「lead が居ない」が **この秒数続いたとき**を初めてエピソード終了とみなす。
+# つまみにしない（内部のチャタリング除去で、外から回す量ではない。外側の上限は
+# `gate_latch_sec` が持っている）。
+_GATE_LATCH_GRACE_SEC = 1.0
+
+
 def pass_length(v_ego: float, v_rival: float, cfg: TacticsConfig) -> float:
     """追い越しを終えるまでに自車が進む距離[m]。**相対速度で決まる**。
 
@@ -416,6 +428,7 @@ class RaceTactics:
         self.gate_stopped_bypass_sec = 0.0  # ★止まった相手の後ろで両側拒否→ゲートを外した秒
         self._gate_latch_side = 0.0   # ★ゲートが入れ替えた側（保持中は 0 以外）
         self._gate_latch_t = 0.0      # 保持を始めてからの経過秒
+        self._gate_latch_idle = 0.0   # lead を失っている連続秒（猶予の判定用）
         self.gate_latch_sec_total = 0.0  # ★ラッチが side を上書きした秒（陽性対照）
         self.gate_hold_n = 0          # ★継続ゲートが追い越しを畳んだ回数（陽性対照）
         self.gate_hold_sec = 0.0      # ★同・秒（落ちた tick を積む）
@@ -638,6 +651,16 @@ class RaceTactics:
 
         self.lane = None
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
+        # 【側ラッチの寿命・2026-08-26】状態遷移ではなく **lead の連続不在**で切る。
+        # ここで一括して管理するので、ゲートの枝（FOLLOW 側）に居ない tick でも進む。
+        if self._gate_latch_side != 0.0:
+            self._gate_latch_t += dt
+            self._gate_latch_idle = 0.0 if lead is not None else self._gate_latch_idle + dt
+            if self._gate_latch_t > cfg.gate_latch_sec \
+                    or self._gate_latch_idle > _GATE_LATCH_GRACE_SEC:
+                self._gate_latch_side = 0.0
+                self._gate_latch_t = 0.0
+                self._gate_latch_idle = 0.0
         if cfg.overlap_probe and rivals and lead is not None \
                 and self._overlapped(ref, ego_s, ego_lat, rivals, total_s,
                                      span=max(cfg.overlap_hold_m, 3.0)):
@@ -1033,19 +1056,12 @@ class RaceTactics:
             # 保持中は **入替を禁じる**（許すと latch 側が拒否されるたびに元へ戻り、
             # それが毎 tick 続く＝計測した往復そのものになる）。
             # `gate_latch_sec` は暴走時の安全弁で、切れたら通常の判定に戻す。
-            latched = False
-            if cfg.gate_latch_sec > 0.0 and self._gate_latch_side != 0.0:
-                self._gate_latch_t += dt
-                if self._gate_latch_t > cfg.gate_latch_sec:
-                    self._gate_latch_side = 0.0
-                    self._gate_latch_t = 0.0
-                else:
-                    latched = True
-                    if side != self._gate_latch_side:
-                        side = self._gate_latch_side
-                        room = self._side_room(ref, ego_wp, side)
-                        need = required_offset(lat, side, cfg)
-                        self.gate_latch_sec_total += dt
+            latched = cfg.gate_latch_sec > 0.0 and self._gate_latch_side != 0.0
+            if latched and side != self._gate_latch_side:
+                side = self._gate_latch_side
+                room = self._side_room(ref, ego_wp, side)
+                need = required_offset(lat, side, cfg)
+                self.gate_latch_sec_total += dt
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
             room_gate_log, L_gate_log = room_gate, L_gate
@@ -1079,6 +1095,7 @@ class RaceTactics:
                     self.gate_flip_n += 1
                     self._gate_latch_side = side   # 入れ替えた側をラッチする
                     self._gate_latch_t = 0.0
+                    self._gate_latch_idle = 0.0
                 elif rival_speed < cfg.stopped_rival_mps:
                     # 【止まった相手の後ろで両側とも拒否なら、無期限に待たない】
                     # 止まった車の後ろで待ち続けるより、狭い通過のほうが損が小さい（run75: 57秒）。
@@ -1243,11 +1260,13 @@ class RaceTactics:
         if s != self.state:
             self.state = s
             self._since = 0.0
-            # 【側ラッチはエピソードの終わりで解く・2026-08-26】
-            # FREE へ落ちる ＝ lead が居ない／OVERTAKE の abort・done ＝ 着手エピソード終了。
-            if s == self.FREE:
-                self._gate_latch_side = 0.0
-                self._gate_latch_t = 0.0
+            # 【★2026-08-26 修正: ここでラッチを解かない】
+            # 以前は `s == self.FREE` で解いていたが、`_enter(FREE)` は **1 tick でも
+            # lead を失えば**呼ばれる。lead が `lookahead` の縁で明滅する（停止・低速の
+            # 相手の後ろ）と毎回解けて入れ替わり、`gate_latch_sec=3.0` でも
+            # **1つの solve 窓に入替 4回**が出ていた（20260826-215108 の実測）。
+            # 解除は `update()` の頭で「lead を失った状態が `_GATE_LATCH_GRACE_SEC`
+            # 続いたとき」と「`gate_latch_sec` を超えたとき」の2条件で行う。
 
     def _ramp(self, dt):
         step = self.cfg.offset_rate * dt

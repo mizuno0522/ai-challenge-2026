@@ -300,14 +300,32 @@ def test_latch_holds_the_flipped_side():
     assert t.gate_latch_sec_total > 0.0          # 実際に side を上書きした秒がある
 
 
-def test_latch_is_released_at_the_end_of_the_episode():
-    """lead が居なくなる（＝FREE へ落ちる）とラッチは解ける。"""
+def test_latch_survives_a_short_lead_dropout():
+    """★lead が 1 tick 消えただけでは解けない（`lookahead` の縁での明滅）。
+
+    以前は `_enter(FREE)` で解いていたが、`_enter(FREE)` は **1 tick でも lead を
+    失えば**呼ばれる。停止・低速の相手の後ろでは lead が縁で明滅するので、
+    そのたびにラッチが解けて入れ替わっていた。実測（20260826-215108）:
+    `gate_latch_sec=3.0` なら構造的に起きないはずの **1つの solve 窓に入替 4回**。
+    """
     t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=3.0))
     ref = _latch_ref()
     _latch_drive(t, ref, _LATCH_RIVALS, n=5, dt=0.2)
     assert t._gate_latch_side == 1.0
-    _latch_drive(t, ref, [], n=1, dt=0.2)        # 相手が居ない → FREE
+    _latch_drive(t, ref, [], n=1, dt=0.2)        # 1 tick だけ lead が消えた
     assert t.state == t.FREE
+    assert t._gate_latch_side == 1.0             # ★保持されている
+
+
+def test_latch_is_released_after_the_lead_is_gone_for_the_grace():
+    """lead を失った状態が猶予を超えて続いたら、そこで初めてエピソード終了。"""
+    from multi_purpose_mpc_ros.core.race_tactics import _GATE_LATCH_GRACE_SEC
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=99.0))
+    ref = _latch_ref()
+    _latch_drive(t, ref, _LATCH_RIVALS, n=5, dt=0.2)
+    assert t._gate_latch_side == 1.0
+    n = int(_GATE_LATCH_GRACE_SEC / 0.2) + 2
+    _latch_drive(t, ref, [], n=n, dt=0.2)
     assert t._gate_latch_side == 0.0
 
 
