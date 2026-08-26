@@ -208,6 +208,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     s_prev = _project(ref, x, y)[1]
     s_unwrapped = 0.0
     laps = 0.0
+    lap_times = []; lap_t0 = t0
     penalty_left = 0.0
     stuck_t = 0.0
     wall_t = 0.0
@@ -249,7 +250,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
         state = np.array([state[0] + v * math.cos(psi) * DT,
                           state[1] + v * math.sin(psi) * DT, psi, v])
         v_hist.append(v)
-        lat_hist.append((round(t - t0, 2), round(s_now, 1), round(lat, 2), tac.state))
+        lat_hist.append((round(t - t0, 2), round(s_now, 1), round(lat, 2), tac.state, round(v, 2)))
         # ---- contacts ----
         wall_t = wall_t + DT if corner_clearance(state[0], state[1], state[2]) <= WALL_CLEAR_CONTACT else 0.0
         if penalty_left <= 0.0:
@@ -301,6 +302,8 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
         s_unwrapped += ds
         s_prev = s_now
         laps = s_unwrapped / total_s
+        if laps >= len(lap_times) + 1:
+            lap_times.append(round(t - lap_t0, 1)); lap_t0 = t
         t += DT
         if finish_t is None and laps >= laps_goal:
             finish_t = t - t0
@@ -315,7 +318,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     srt = sorted(riv_laps, reverse=True)
     p2_line = srt[1] if len(srt) >= 2 else (srt[0] if srt else 0.0)
     gap_p2_m = (laps - p2_line) * total_s
-    return dict(rival_laps=riv_laps, position=ahead + 1, gap_p2_m=round(gap_p2_m, 1),
+    return dict(rival_laps=riv_laps, position=ahead + 1, gap_p2_m=round(gap_p2_m, 1), lap_times=lap_times,
         npz=str(npz), t_max=t_max, finish_t=finish_t, laps=round(laps, 3),
         progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
         v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),
