@@ -221,6 +221,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_len_shadow=self.declare_parameter("pass_len_shadow", False).value,
             gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
             pass_gate_need=self.declare_parameter("pass_gate_need", 2.50).value,
+            gate_latch_sec=self.declare_parameter("gate_latch_sec", 3.0).value,
             gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
             stopped_min_gap_m=self.declare_parameter("stopped_min_gap_m", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
@@ -873,6 +874,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.pass_ttc_shadow_sec > 0.0 else "")
                    + (f" | 側入替 {self._tactics.gate_flip_n}回"
                       f"/停止時解除 {self._tactics.gate_stopped_bypass_sec:.1f}秒"
+                      f"/側保持 {self._tactics.gate_latch_sec_total:.1f}秒"
                       if self._tactics.cfg.pass_gate_need > 0.0 else "")
                    + (f" | 停止車間 {self._tactics.stopped_gap_sec:.1f}秒"
                       if self._tactics.cfg.stopped_min_gap_m > 0.0 else "")

@@ -193,6 +193,16 @@ class TacticsConfig:
     # ⚠️ 戻し条件: クラウドで **40秒地点が悪化** または **ラップ1で d3 の前に出る s > 65** が
     #    **2本続いたら戻す**（`MPPI_PASS_GATE=0.0`）。
     pass_gate_need: float = 2.50
+    # 【★側ラッチ・2026-08-26】ゲートが側を入れ替えたあと、その側を保持する秒数。0.0 で無効。
+    # 実測（f48a022 の楔ハーネス2本）: 側入替 30回/17回 のうち増分は **1レースに2つの
+    #   solve 窓に集中**（最大 22回が 6.7秒以内 ＝ 3.3回/秒）。mcap の実軌跡で見た
+    #   「実際に左右をまたいだ回数」は同じ窓で **0回 と 3回** ＝ **指令だけが往復して
+    #   車が追従しきっていない**（振れ幅は |lat| ≤ 0.82m で蛇行にはなっていない）。
+    # ⚠️ 入替直後（±2秒）の接触は **0件**なので、これは「実害を消す」変更ではなく
+    #    「実害が出る前に狭める」変更。前科 side_swap_overrides_onto_rival は
+    #    側の上書きで中心間 1.30m の真横接触を出している。
+    # 陽性対照: `側入替` が **バースト数（1本あたり数回）まで落ちる**。落ちなければ効いていない。
+    gate_latch_sec: float = 3.0
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -375,6 +385,9 @@ class RaceTactics:
         self.stopped_gap_sec = 0.0    # ★停止車の後ろで目標車間を広げた秒（陽性対照）
         self.gate_flip_n = 0          # ★ゲートが拒否した側から反対側へ入れ替えた回数
         self.gate_stopped_bypass_sec = 0.0  # ★止まった相手の後ろで両側拒否→ゲートを外した秒
+        self._gate_latch_side = 0.0   # ★ゲートが入れ替えた側（保持中は 0 以外）
+        self._gate_latch_t = 0.0      # 保持を始めてからの経過秒
+        self.gate_latch_sec_total = 0.0  # ★ラッチが side を上書きした秒（陽性対照）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -956,6 +969,23 @@ class RaceTactics:
         # ⚠️ 期待値は「**帯の中で抜こうとして楔る本を減らす**」であって「最良の本を速くする」ではない。
         #    待ちの実コストは約10秒（2m/s へ落ちた後の再加速 +3秒/10m を含む）。
         if cfg.pass_gate_need > 0.0:
+            # 【側ラッチ・2026-08-26】入替後の側を着手エピソード終了（＝FREE 遷移）まで保持。
+            # 保持中は **入替を禁じる**（許すと latch 側が拒否されるたびに元へ戻り、
+            # それが毎 tick 続く＝計測した往復そのものになる）。
+            # `gate_latch_sec` は暴走時の安全弁で、切れたら通常の判定に戻す。
+            latched = False
+            if cfg.gate_latch_sec > 0.0 and self._gate_latch_side != 0.0:
+                self._gate_latch_t += dt
+                if self._gate_latch_t > cfg.gate_latch_sec:
+                    self._gate_latch_side = 0.0
+                    self._gate_latch_t = 0.0
+                else:
+                    latched = True
+                    if side != self._gate_latch_side:
+                        side = self._gate_latch_side
+                        room = self._side_room(ref, ego_wp, side)
+                        need = required_offset(lat, side, cfg)
+                        self.gate_latch_sec_total += dt
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
             # 【影計測: 緩い版なら通ったか・2026-08-26】指令は変えない。
@@ -980,12 +1010,14 @@ class RaceTactics:
                 # ⚠️ この穴は c8dd813（＝現在の出荷）にもある。run72/73/74 で出なかったのは
                 #    狭い帯で止まった d3 に会わなかっただけ。
                 other_gate = self._side_room(ref, ego_wp, -side, span=L_gate)
-                if other_gate >= cfg.pass_gate_need:
+                if other_gate >= cfg.pass_gate_need and not latched:
                     # 反対側なら通り切れる → そちらへ入れ替えて着手する
                     side = -side
                     room = self._side_room(ref, ego_wp, side)
                     need = required_offset(lat, side, cfg)
                     self.gate_flip_n += 1
+                    self._gate_latch_side = side   # 入れ替えた側をラッチする
+                    self._gate_latch_t = 0.0
                 elif rival_speed < cfg.stopped_rival_mps:
                     # 【止まった相手の後ろで両側とも拒否なら、無期限に待たない】
                     # 止まった車の後ろで待ち続けるより、狭い通過のほうが損が小さい（run75: 57秒）。
@@ -1140,6 +1172,11 @@ class RaceTactics:
         if s != self.state:
             self.state = s
             self._since = 0.0
+            # 【側ラッチはエピソードの終わりで解く・2026-08-26】
+            # FREE へ落ちる ＝ lead が居ない／OVERTAKE の abort・done ＝ 着手エピソード終了。
+            if s == self.FREE:
+                self._gate_latch_side = 0.0
+                self._gate_latch_t = 0.0
 
     def _ramp(self, dt):
         step = self.cfg.offset_rate * dt

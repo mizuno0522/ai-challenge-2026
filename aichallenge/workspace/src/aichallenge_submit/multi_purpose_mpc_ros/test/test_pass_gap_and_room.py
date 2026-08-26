@@ -229,3 +229,96 @@ def test_gate_blocks_when_neither_side_is_passable():
 def test_stopped_rival_threshold_is_defined():
     """止まった相手の判定は 0.5m/s（両側拒否ならゲートを外す側の条件）。"""
     assert TacticsConfig().stopped_rival_mps == 0.5
+
+
+# ---------- E: 側ラッチ（入替の往復を止める・2026-08-26） ----------
+#
+# 実測（f48a022 の楔ハーネス2本・走行 20260826-201817 / -202933）:
+#   `側入替` は 30回 / 17回 だが、増分は **1レースに2つの solve 窓に集中**
+#   （最大 22回が 6.7秒以内 ＝ 3.3回/秒）。mcap の実軌跡（50Hz・閾±0.35m）で
+#   同じ窓の「実際に左右をまたいだ回数」は **0回 と 3回**。
+#   ＝ **指令だけが毎 tick 往復していて、車は追従しきっていない**。
+# 入替直後（±2秒）の接触は **0件**（最接近 1.80m はバーストの 7.5秒後）なので、
+# これは実害の除去ではなく「実害が出る前に狭める」変更。
+# ⚠️ このハーネスでは接触罰が立たない（中心間 0.79m で 0秒）ので、
+#    「接触が増えていない」を根拠にはできない。分離は幾何で読むこと。
+
+
+def _latch_ref(n=200):
+    """run75 と同じ形（近くは左右同幅・**先で片側だけ狭まる**）の直線路。
+
+    ここが要点で、側の入替は「近くの幅」では起きない。`_side_room` は既定 15m の
+    窓の**最も狭い1点**なので、左右とも 2.0-0.85=**1.15m** ＝ `swap`（other > room+0.5）
+    は成立しない。一方ゲートは相対速度長 L=8m の窓で見るので、左は **3.35-0.85=2.50** ✅
+    右は **1.15** ❌ ＝ **ゲートだけが入れ替えを起こす**。
+    """
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGrid
+    x = np.arange(n, dtype=float)
+    z = np.zeros(n)
+    ub = np.where(np.arange(n) < 18, 3.35, 2.0)   # 左: 手前8m だけ広い
+    lb = np.full(n, -2.0)                          # 右: 全区間 狭い
+    return ReferenceArrays(x, z, z.copy(), z.copy(), x.copy(), ub, lb,
+                           _NearestWaypointGrid(x, z, 0.25))
+
+
+def _latch_drive(t, ref, rivals, n, dt):
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])       # x, y, psi, v（自車 wp=10）
+    for _ in range(n):
+        t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
+
+
+# 相手は 18m 先（`trigger_dist` 14 より遠いので着手せず FOLLOW に留まる）・線の左 +1.0m
+# → side は「相手の逆」で右。相手 1.0m/s・自車 5.0m/s ＝ 相対 4.0 → L_gate = 8m。
+_LATCH_RIVALS = [(28.0, 1.0, 1.0, 0.0)]
+
+
+def test_latch_scenario_is_a_gate_only_flip():
+    """前提の固定: `swap` は起きず、**ゲートだけ**が側を入れ替える形であること。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=0.0))
+    ref = _latch_ref()
+    assert t._side_room(ref, 10, -1.0) == t._side_room(ref, 10, +1.0)   # 近くは同幅＝swap 無し
+    assert t._side_room(ref, 10, -1.0, span=8.0) < 2.50                 # 右はゲートで拒否
+    assert t._side_room(ref, 10, +1.0, span=8.0) >= 2.50                # 左は通れる
+
+
+def test_gate_flip_chatters_without_the_latch():
+    """ラッチ無しでは **毎 tick 入れ替わる**（＝実測したバーストの再現）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=0.0))
+    _latch_drive(t, _latch_ref(), _LATCH_RIVALS, n=10, dt=0.2)
+    assert t.gate_flip_n == 10          # 10 tick で 10回＝往復している
+    assert t.gate_latch_sec_total == 0.0
+
+
+def test_latch_holds_the_flipped_side():
+    """ラッチ有りでは入替は **1回だけ**で、以後その側を保つ。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=3.0))
+    _latch_drive(t, _latch_ref(), _LATCH_RIVALS, n=10, dt=0.2)
+    assert t.gate_flip_n == 1                    # ★陽性対照
+    assert t._gate_latch_side == 1.0             # 左（通れる側）を保持
+    assert t.gate_latch_sec_total > 0.0          # 実際に side を上書きした秒がある
+
+
+def test_latch_is_released_at_the_end_of_the_episode():
+    """lead が居なくなる（＝FREE へ落ちる）とラッチは解ける。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=3.0))
+    ref = _latch_ref()
+    _latch_drive(t, ref, _LATCH_RIVALS, n=5, dt=0.2)
+    assert t._gate_latch_side == 1.0
+    _latch_drive(t, ref, [], n=1, dt=0.2)        # 相手が居ない → FREE
+    assert t.state == t.FREE
+    assert t._gate_latch_side == 0.0
+
+
+def test_latch_expires_after_gate_latch_sec():
+    """安全弁: `gate_latch_sec` を超えたら通常の判定に戻る（＝再び入れ替わりうる）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, gate_latch_sec=1.0))
+    _latch_drive(t, _latch_ref(), _LATCH_RIVALS, n=12, dt=0.2)
+    # 1.0秒で切れて選び直す＝2回以上。ただしラッチ無し(=12回)より必ず少ない。
+    assert 2 <= t.gate_flip_n < 12
+
+
+def test_latch_default_is_on_at_3s():
+    """既定は ON（3.0秒）。4サイト（dataclass/param/launch/compose）で一致させること。"""
+    assert TacticsConfig().gate_latch_sec == 3.0
