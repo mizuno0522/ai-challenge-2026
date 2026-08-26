@@ -134,11 +134,51 @@
 **①序盤で前へ出る ②相手が落ちるのを待つ ③清走で離す**。
 我々は清走では速い（8.2-9.2 対 7.0-7.4 m/s）ので、**交通に捕まらないこと**が勝ち筋。
 
-## 6. 未記載（次に触る人が埋めること）
+## 6. 実装（ブランチ `surrogate`・2026-08-27 記入）
 
-- 実装の場所・ファイル構成（ピアのブランチ `surrogate`）・`merge_rivals.py` の使い方
-- npz（相手の再生データ）の作り方と形式
-- plant の実装（車両モデル・舵の較正の入れ方・seed の与え方）
-- 区間 bench の窓の定義（46窓 とは何か）
-- 4台構成の起動手順と、`P≤2 率` / `2位との差[m]` の算出方法
-- この台を `docs/spec/measurement-harnesses.md` の 1-4 と同じ粒度で使えるようにする手順
+場所: ブランチ **`surrogate`**（main 4e150c3 の上・`core/` は触っていない・追加は `aichallenge/utils/surrogate/` と本節のみ）。
+データ: `~/aichallenge-archive/surrogate/run{70,74,75,77,79,80,82,83,84,85,86}.npz`・`final4.npz`（git には入れない）。
+依存: `numpy`・`mcap`/`mcap_ros2`（bag 読み）・`PIL`/`scipy`（占有格子）・`cma`（最適化）。ROS 不要。`scripts/mppi_overtake_iso.py` の `load_ref/corner_clearance` と較正定数を import する。
+
+### 6.1 ファイル構成（エントリポイント）
+| ファイル | 役割 |
+|---|---|
+| `extract_race.py <run.mcap> <run.npz>` | bag → npz。自車 `/localization/kinematic_state`、指令 `/control/command/control_cmd`（IDL スキーマで mcap_ros2 が復号できないので CDR 直読み: steer@20・speed@36・accel@40）、相手 `/v2x/vehicle_positions`。**自車は 0.5m 以内のスロットだけ除く**（最寄りスロットを除くと最も近い相手を毎サンプル消す事故になる）。 |
+| `surrogate.py replay <npz> [--tset k=v]` | 記録した自車軌跡（30Hz に補間）＋相手再生で **本物の `RaceTactics.update` だけ**回す。`COMMIT`/`HOLD` 行を出す。1 本 ≈10 秒。 |
+| `validate.py <npz> <autoware.log>` | 上の再生の着手を、ログの 🎯（|Δt|≤3s・|Δs|≤5m・側）と突き合わせる。合格線 7 割。 |
+| `replay_arms.py --npz ... --arm base --arm "k=v,k=v"` | 腕ごとの着手/畳みの s を並べる（走行なしの陽性対照・足切り）。 |
+| `surrogate.py race <npz> [--start-t T] [--t-max S] [--tset] [--mset m:k=v] [--seed]` | plant 付き閉ループ。`--start-t` で bag のその時刻の自車状態から始める（3 秒ウォームアップ・初期舵はヨーレートから）。 |
+| `bench_windows.py --npz ... --seeds ... --arm ...` | **区間 bench**。窓＝発進 0-60 秒＋「bag の自車 v<3 が 2 秒以上続いたエピソード（t>8）の開始 −20 秒から 40 秒」。指標は窓あたり進行 m・壁・接触・v<4。腕は (npz, 窓, seed) で対にする。 |
+| `sweep.py --npz ... --seeds ... --arm ...` | 全周 bench（330 秒）。完走秒・周回・壁・接触・詰み・v<4・着手・畳み・順位・2 位差・ラップ秒。 |
+| `paired.py <sweep.jsonl> <armA> <armB>` | ペア差の平均・sd・SE・勝敗。 |
+| `pc_seeds.py <npz> <start_t> <t_max> <s_lo> <s_hi> --seeds N` | 途中開始を seed で束ねた陽性対照（「その帯で失点した seed の割合」）。 |
+| `calib_contact.py` / `calib_width.py` | bag に同じ判定を当てて較正（接触の margin・`_side_room` とノードの 🚫 幅の差）。 |
+| `merge_rivals.py base.npz extra.npz out.npz --extra-ids d2 --shift 4.0 [--drop-ids d3]` | 決勝用の相手合成（下記 6.4）。 |
+| `optimize.py` / `optimize_windows.py` | CMA-ES（後者は区間 bench を目的関数に・共通乱数）。 |
+
+腕の書き方: `"k=v,k=v"`。`TacticsConfig` のフィールドはそのまま、`MPPIConfig` は `m:` を前置（例 `m:w_obs=15000`）。`base` は既定（ノードの declare_parameter 上書き値 `NODE_TACTICS`/`NODE_MPPI` を `surrogate.py` に固定してある）。
+
+### 6.2 npz の形式（`extract_race.py`）
+全部 float64・時刻は bag 先頭からの秒（`t0` に絶対秒）: `ego_t/x/y/yaw/v`（50Hz）、`cmd_t/steer/v/acc`、`riv_t (N,)`・`riv_xy (N,M,2)`（v2x の刻み・自車除外・欠けは NaN）・`riv_ids (M,) str`。
+相手の速度は再生時に 0.2 秒差分＋ノードと同じ 50/50 平滑で作る（`RivalReplay.at`）。
+
+### 6.3 plant と接触
+- 車両: `scripts/mppi_overtake_iso.py` と同じ後輪基準の自転車モデル。ワイヤ 1.639 × 実現 0.515・τ 0.25 秒（`REALIZE_RATIO*WIRE_GAIN`・`STEER_TAU`）、加速上限 0.5 m/s²、減速 −3.0。MPPI の内部モデルにも同じ較正（`NODE_MPPI`）。bag で検算: 指令ワイヤ×0.515(遅れ 0.25) と実現舵（ヨーレートから）の相関 0.91・大舵角でも 0.45-0.48。横滑り β p99 2°。
+- 相手の反応（v2）: 相手**自身**の前方 0-8m・横 1.5m に自車が居たら再生時計を遅らせる（車間を保つ）。横には避けない。前に居る相手には手を入れない（前車に詰めるのは自車の責任）。
+- 接触: 車体長方形（前 1.554/後 0.510/半幅 0.650・向き付き）の重なり（`bodies_overlap`）。自車が詰めた（自車の相手方向速度 ≥ 相手のそれ）ときだけ罰 1.39 m/s×10 秒。壁: 4 隅の占有格子距離が 0 を 0.6 秒続けたら罰 1.39×6.3 秒（bag 3 本で較正: 実罰 1-2 件に対し 3/2/1 件）。詰み（v<0.3 が 3 秒）は固定コスト 12 秒で線へ戻す（脱出は ROS 依存で持たない）。
+- 乱数: `MPPIConfig.seed`（`--seed`）。同じ npz・同じ seed なら決定的。seed 間の完走秒 sd ≈12（全周）。
+- 決勝指標: `position`＝ゴール（または t_max）時点で自車より周回が多い相手の数＋1、`gap_p2_m`＝(自車周回 − 相手の上から 2 番目の周回)×345（+なら 2 位以内）、`rival_laps`、`lap_times`。相手の周回は再生位置を参照線に投影して巻き戻す（`rival_laps_at`・grid0 と一致を確認）。
+
+### 6.4 4 台構成（決勝・NPC なし）
+```
+python3 merge_rivals.py run82.npz run80.npz final_tmp.npz --extra-ids d2 --shift 4.0 --drop-ids d3
+python3 merge_rivals.py final_tmp.npz run83.npz final4.npz --extra-ids d2 --shift 8.0
+python3 sweep.py --npz final4.npz --seeds 0 1 2 --arm base --arm "..."
+```
+base の自車（P1）と d2 に、別 bag の d2 を shift 秒遅らせて足す（同じ P2 から出るので遅らせないと発進で重なる）。相手同士は反応しない。
+
+### 6.5 区間 bench の窓（例: 8 bag で 46 窓・9 bag で 51 窓）
+bag ごとに `windows_of()`: `start`（t=0 から 60 秒）＋ `ep<t>`（自車 v<3 が 2 秒以上続くエピソードの開始 −20 秒から 40 秒・t>8 のみ）。窓数は bag の失点数で変わる。1 本 ≈9 秒・同じ問い（継続ゲート ON/OFF）に全周 bench（60 本・1.4SE）より鋭い（78 ペアで 2.9SE）。
+
+### 6.6 既知の限界（3 章の補足）
+run75 型（止まった相手の後ろ）は bench の自車が bag と違う時刻に着くので再現されず、`stopped_min_gap` は発火しない（判定不能）。相手は避けないので接触は悲観側、抜き返さないので順位は楽観側。
