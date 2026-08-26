@@ -274,8 +274,21 @@ class TacticsConfig:
     #   s=117 の落ちは `lead=3.8m/1.5m/s` ＝ 1.5m/s の車の後ろで追い越しを畳んで ACC に戻った。
     # ＝ 見るべきは **出せる速度**（`v_corner_limit`）と相手の速度の差。着手ゲートが
     #   `gain = v_corner_limit − rival_speed` で見ているのと同じ量にそろえる。
-    # True で `v_corner_limit − rival_speed`／False で従来の `v − rival_speed`。
-    gate_hold_rel_use_limit: bool = True
+    # True で `v_corner_limit − rival_speed`／False で `v − rival_speed`。
+    # ⚠️【2026-08-27 既定を False へ戻した】`v_corner_limit − rival_speed` はハーネスの
+    #    誤判定は消すが**本命も消す**。ピアの再生: 狙い 3/3 → **1/3**。
+    #    run77（s=310-316 は直線寄りで v_limit≈9.7・d2 7.1 → gain 2.6）と
+    #    run79（s=57・d2 7.0）を「抜ける」と判定して畳まない。しかし実際はどちらも
+    #    **170m / 30m 抜けずに壁**。「出せる速度なら抜けるはず」でも、
+    #    **同速の相手には現に追いつけていない**、が事実。
+    gate_hold_rel_use_limit: bool = False
+    # 【★相手の速度で切る・2026-08-27 ピアの案】0.0 で無効。
+    # 2つの誤判定は**相手の速度で綺麗に分かれる**:
+    #   楔ハーネスの落ち（誤判定）: v_lead **1.2-2.3m/s**（遅い車の後ろで自車が減速しただけ）
+    #   実軌跡の落ち（本物）      : v_lead **6.5-7.4m/s**（速い相手に追いつけていない）
+    # ＝ 「速い相手に追いつけていない」ときだけ畳む。遅い相手（ゴースト・d3・止まった車）の
+    #    後ろでは畳まない＝ ACC で待たされる誤判定（総秒 +148秒）が消える。
+    gate_hold_rival_min: float = 4.0   # [m/s] 相手がこれ未満なら畳まない
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -751,7 +764,8 @@ class RaceTactics:
                     cfg.gate_hold_rel_hyst if self._hold_slow_t > 0.0 else 0.0)
                 self._hold_slow_t = self._hold_slow_t + dt if rel_now < thr else 0.0
                 rel_ok = (cfg.gate_hold_rel_mps <= 0.0
-                          or self._hold_slow_t >= cfg.gate_hold_rel_sec)
+                          or (self._hold_slow_t >= cfg.gate_hold_rel_sec
+                              and spd_l >= cfg.gate_hold_rival_min))
                 side_now = math.copysign(1.0, self._target_offset) \
                     if abs(self._target_offset) > 0.05 else 0.0
                 if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m and rel_ok:

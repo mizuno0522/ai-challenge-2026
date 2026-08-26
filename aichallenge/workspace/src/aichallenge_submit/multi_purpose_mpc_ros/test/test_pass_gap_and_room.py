@@ -392,9 +392,9 @@ def _in_overtake(t, ref, rivals, dt=0.2, n=30):
     return False
 
 
-def _drive_on(t, ref, rivals, n=5, dt=0.2):
+def _drive_on(t, ref, rivals, n=5, dt=0.2, ego_v=5.0):
     import numpy as np
-    state = np.array([10.0, 0.0, 0.0, 5.0])
+    state = np.array([10.0, 0.0, 0.0, float(ego_v)])
     for _ in range(n):
         t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
 
@@ -409,8 +409,14 @@ _RIVALS = [(22.0, 1.0, 5.0, 0.0)]
 #    着手は `ot_gain_min 1.2` 以上で仕掛け、畳むのは 1.0 未満＝**対になったヒステリシス**。
 #    したがって「畳む」場面は「着手後に相手が速くなった／コーナーで上限が落ちた」ときだけ。
 #    これは run77 そのもの（着手 s=171 のあと d2 が 6.4→7.9m/s へ上がり s=342 で壁）。
-_NOPASS_RIVALS = [(22.0, 1.0, 7.5, 0.0)]     # 上限8.0 − 7.5 = 0.5 < 1.0 ＝ **もう抜けない**
-_BLIP2_RIVALS = [(22.0, 1.0, 6.9, 0.0)]      # 8.0 − 6.9 = 1.1（入り1.0の上・切り1.3の下）
+# ⚠️【2026-08-27 意味が戻った】既定は `v_ego − rival_speed`（`gate_hold_rel_use_limit=False`）。
+#    `v_corner_limit − rival_speed` はハーネスの誤判定は消すが**本命も消す**（狙い 3/3 → 1/3）。
+#    代わりに **`gate_hold_rival_min`(4.0)** で「遅い相手の後ろ」を除く。
+#    自車 5.0 に対し相手 6.5 → rel −1.5（抜けない）かつ 6.5 ≥ 4.0（速い相手）＝ 畳む。
+#    着手は `ot_gain_min 1.2` が要るので相手は 6.8 以下でなければならない（上限 8.0）。
+_NOPASS_RIVALS = [(22.0, 1.0, 6.5, 0.0)]
+_BLIP2_RIVALS = [(22.0, 1.0, 3.9, 0.0)]      # rel = 5.0−3.9 = 1.1（入り1.0の上・切り1.3の下）
+_SLOW_RIVALS = [(22.0, 1.0, 2.0, 0.0)]       # 遅い相手（2.0 < 4.0）＝ **畳まない**べき
 _FAST_EGO_RIVALS = [(22.0, 1.0, 2.0, 0.0)]   # 8.0 − 2.0 = 6.0 ＝ **確実に抜ける相手**
 
 
@@ -615,3 +621,43 @@ def test_shorter_rel_sec_drops_sooner():
 def test_hold_rel_sec_and_hyst_defaults():
     assert TacticsConfig().gate_hold_rel_sec == 1.0
     assert TacticsConfig().gate_hold_rel_hyst == 0.3
+
+
+# ---------- H: 相手の速度で切る（誤判定と本物は v_lead で分かれる・2026-08-27） ----------
+#
+# 楔ハーネスの落ち（誤判定・総秒 +148秒）: v_lead **1.2-2.3m/s** ＝ 遅い車の後ろで
+#   自車が合わせて減速しただけ。**そこは抜くべき場面**なので畳んではいけない。
+# 実軌跡の落ち（本物・run74/77/79）  : v_lead **6.5-7.4m/s** ＝ 速い相手に追いつけていない。
+
+
+def test_hold_gate_does_not_drop_behind_a_slow_rival_even_when_matched():
+    """★遅い相手（2.0m/s）に速度を合わせて詰まっていても畳まない。
+
+    実測（20260826-233733 s=117）: `lead=3.8m/1.5m/s off=-2.15 rel=+0.9` で畳み、
+    1.5m/s の車の後ろで ACC に戻った。総秒 353.3 → 501.6。
+    `v_ego − v_rival` だけだと「詰まって同速」と「速い相手に追いつけない」が区別できない。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rival_min=4.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    # 自車も 2.0m/s まで落ちて相手と同速（rel 0.0＝「抜けない」判定は成立する）
+    _drive_on(t, both_narrow, _SLOW_RIVALS, n=20, ego_v=2.0)
+    assert t.gate_hold_n == 0                 # ★相手が遅いので畳まない
+    assert t.state == t.OVERTAKE
+
+
+def test_hold_gate_drops_behind_a_fast_rival_it_cannot_catch():
+    """速い相手（6.5m/s）に追いつけていないなら畳む（run74/77/79 の型）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rival_min=4.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
+    assert t.gate_hold_n >= 1                 # ★畳む
+    assert t.state == t.FOLLOW
+
+
+def test_hold_rival_min_defaults():
+    assert TacticsConfig().gate_hold_rival_min == 4.0
+    assert TacticsConfig().gate_hold_rel_use_limit is False
