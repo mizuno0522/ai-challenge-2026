@@ -255,6 +255,15 @@ class TacticsConfig:
     #    ここでは**生の差**を見る（潰した後だと同速の相手を判別できない）。
     # 既定 1.0（= `pass_rel_min_mps` と同じ意味の「抜ける速度差」）。0.0 で無効＝幅だけで畳む。
     gate_hold_rel_mps: float = 1.0
+    # 【★連続秒とヒステリシス・2026-08-27】ピアの再生で **run77 の本命を取り逃した**ため。
+    #   既定（1.0秒・ヒステリシス無し）の再生: 継続落ち 6/3/2＝11（予測どおり）・
+    #   着手 14/8/9（base 13/7/9 ＝ 再着手の膨らみ無し）だが、狙いは **2/3**:
+    #     run74 t=16 s=73 ✅ ／ run79 t=62 s=57 ✅ ／ **run77 t=146 s=310 ❌**
+    #   run77 は rel が 0.0 前後で揺れ、「1.0秒 連続」が壁の 4.5秒前までに成立しなかった。
+    # ＝ 二値の連続判定は**境界で揺れる量に弱い**。入りと切りの閾を分けて、
+    #    一度「抜けない」と見たら +hyst を超えるまでその判定を保つ。
+    gate_hold_rel_sec: float = 1.0   # [s] 「抜けない」が続くべき秒
+    gate_hold_rel_hyst: float = 0.3  # [m/s] 切りの閾は gate_hold_rel_mps + これ
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -344,8 +353,9 @@ class TacticsConfig:
 # `gate_latch_sec` が持っている）。
 _GATE_LATCH_GRACE_SEC = 1.0
 
-# 【「抜けない」の連続秒・2026-08-27】1 tick の速度雑音で畳まないための下限。
-# つまみにしない（判定の安定化であって、外から回す量ではない）。
+# ⚠️【2026-08-27 つまみに出した】当初この 1.0秒 を定数にしていたが、ピアの再生で
+#    **run77 の本命（壁の 4.5秒前）を取り逃す**原因になった。振れないと直せないので
+#    `gate_hold_rel_sec` へ移した。ここは互換のための別名。
 _GATE_HOLD_REL_SEC = 1.0
 
 
@@ -719,13 +729,16 @@ class RaceTactics:
             if cfg.pass_gate_hold and cfg.pass_gate_need > 0.0 \
                     and lead is not None and not (abort or done):
                 g_l, _l_lat, spd_l = lead
-                # 「抜けない相手か」を連続秒で判定（生の速度差・下限で潰さない）
-                if v - spd_l < cfg.gate_hold_rel_mps:
-                    self._hold_slow_t += dt
-                else:
-                    self._hold_slow_t = 0.0
+                # 「抜けない相手か」を連続秒で判定（生の速度差・下限で潰さない）。
+                # ヒステリシス: 一度「抜けない」と見たら **入り閾 + hyst** を超えるまで保つ。
+                # 二値だと rel が閾の上下で揺れるたびに積算が 0 に戻り、run77 のように
+                # rel≈0.0 で揺れている相手でも「連続」が成立しない。
+                rel_now = v - spd_l
+                thr = cfg.gate_hold_rel_mps + (
+                    cfg.gate_hold_rel_hyst if self._hold_slow_t > 0.0 else 0.0)
+                self._hold_slow_t = self._hold_slow_t + dt if rel_now < thr else 0.0
                 rel_ok = (cfg.gate_hold_rel_mps <= 0.0
-                          or self._hold_slow_t >= _GATE_HOLD_REL_SEC)
+                          or self._hold_slow_t >= cfg.gate_hold_rel_sec)
                 side_now = math.copysign(1.0, self._target_offset) \
                     if abs(self._target_offset) > 0.05 else 0.0
                 if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m and rel_ok:
@@ -746,6 +759,7 @@ class RaceTactics:
                     self._target_offset = 0.0
                     self._hold_block_t = cfg.gate_hold_cooldown_sec
                     self._hold_block_idle = 0.0
+                    self._hold_slow_t = 0.0    # 次の着手は改めて判定し直す
             if abort or done:
                 self._enter(self.FREE)
                 self._target_offset = 0.0

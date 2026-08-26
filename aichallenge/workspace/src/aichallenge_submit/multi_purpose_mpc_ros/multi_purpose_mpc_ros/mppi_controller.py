@@ -230,6 +230,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             gate_hold_cooldown_sec=self.declare_parameter(
                 "gate_hold_cooldown_sec", 3.0).value,
             gate_hold_rel_mps=self.declare_parameter("gate_hold_rel_mps", 1.0).value,
+            gate_hold_rel_sec=self.declare_parameter("gate_hold_rel_sec", 1.0).value,
+            gate_hold_rel_hyst=self.declare_parameter("gate_hold_rel_hyst", 0.3).value,
             pass_gate_hold_hyst=self.declare_parameter("pass_gate_hold_hyst", 0.3).value,
             gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
             stopped_min_gap_m=self.declare_parameter("stopped_min_gap_m", 0.0).value,

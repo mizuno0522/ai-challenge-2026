@@ -297,6 +297,8 @@
       <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD false)" type="bool"/>
       <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 3.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>
+      <param name="gate_hold_rel_sec" value="$(env MPPI_HOLD_REL_SEC 1.0)" type="float"/>
+      <param name="gate_hold_rel_hyst" value="$(env MPPI_HOLD_REL_HYST 0.3)" type="float"/>
       <param name="pass_gate_hold_hyst" value="$(env MPPI_PASS_GATE_HOLD_HYST 0.3)" type="float"/>
       <param name="gate_loose_shadow" value="$(env MPPI_GATE_LOOSE false)" type="bool"/>
       <!-- 【★停止車の後ろでは楕円の外で止まる】目標車間[m]。0.0 で無効。

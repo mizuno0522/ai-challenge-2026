@@ -543,3 +543,64 @@ def test_hold_gate_drops_only_after_the_rival_is_slow_for_a_second():
 
 def test_hold_rel_default_is_one():
     assert TacticsConfig().gate_hold_rel_mps == 1.0
+
+
+# ---------- G: rel 判定のヒステリシス（run77 の本命を取り逃した件・2026-08-27） ----------
+#
+# ピアの再生: 既定（1.0秒・ヒステリシス無し）で狙いは 2/3。
+#   run74 t=16 s=73 ✅ ／ run79 t=62 s=57 ✅ ／ **run77 t=146 s=310 ❌**
+# run77 は rel が 0.0 前後で揺れ、「1.0秒 連続」が壁の 4.5秒前までに成立しなかった。
+
+_BLIP_RIVALS = [(22.0, 1.0, 3.9, 0.0)]     # 相手 3.9 → rel 1.1（入り閾 1.0 の上・切り閾 1.3 の下）
+
+
+def _sequence(t, ref, phases):
+    """(rivals, tick数) の並びで走らせる。"""
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    for rivals, n in phases:
+        for _ in range(n):
+            t.update(ref, state, 0.0, 0.0, rivals, 0.2, 8.0)
+
+
+def test_hysteresis_survives_a_blip_above_the_entry_threshold():
+    """★rel が入り閾を少し超えて揺れても積算が 0 に戻らない（run77 型）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rel_mps=1.0, gate_hold_rel_sec=1.0,
+                                  gate_hold_rel_hyst=0.3))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    # 同速 0.6秒 → rel 1.1 に揺れる 0.2秒 → 同速 0.4秒（合計 1.2秒 ≥ 1.0秒）
+    _sequence(t, both_narrow, [(_RIVALS, 3), (_BLIP_RIVALS, 1), (_RIVALS, 2)])
+    assert t.gate_hold_n >= 1                 # ★揺れても畳めた
+
+
+def test_without_hysteresis_the_same_blip_resets_the_timer():
+    """ヒステリシス 0 だと同じ揺れで積算が 0 に戻り、間に合わない（＝run77 の再現）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rel_mps=1.0, gate_hold_rel_sec=1.0,
+                                  gate_hold_rel_hyst=0.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _sequence(t, both_narrow, [(_RIVALS, 3), (_BLIP_RIVALS, 1), (_RIVALS, 2)])
+    assert t.gate_hold_n == 0                 # ★取り逃す
+
+
+def test_shorter_rel_sec_drops_sooner():
+    """`gate_hold_rel_sec` を短くすると早く畳む（0.5秒版）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_rel_mps=1.0, gate_hold_rel_sec=0.5))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, both_narrow, _RIVALS, n=3)   # 0.6秒 > 0.5秒（1.0秒版なら落ちない）
+    assert t.gate_hold_n >= 1
+    t2 = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                   gate_hold_rel_mps=1.0, gate_hold_rel_sec=1.0))
+    assert _in_overtake(t2, wide, _RIVALS)
+    _drive_on(t2, both_narrow, _RIVALS, n=3)
+    assert t2.gate_hold_n == 0                # ★同じ 0.6秒 では落ちない
+
+
+def test_hold_rel_sec_and_hyst_defaults():
+    assert TacticsConfig().gate_hold_rel_sec == 1.0
+    assert TacticsConfig().gate_hold_rel_hyst == 0.3
