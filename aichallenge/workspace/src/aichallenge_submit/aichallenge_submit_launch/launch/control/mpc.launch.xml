@@ -304,6 +304,7 @@
       <param name="gate_hold_near_m" value="$(env MPPI_HOLD_NEAR 0.0)" type="float"/>
       <!-- 着手の地図禁止帯。"290-345" 形式・カンマで複数可。空で無効（既定）。 -->
       <param name="commit_ban_s" value="$(env MPPI_COMMIT_BAN '')" type="str"/>
+      <param name="commit_ban_rival_min" value="$(env MPPI_COMMIT_BAN_RIVAL_MIN 4.0)" type="float"/>
       <param name="pass_gate_hold_shadow" value="$(env MPPI_HOLD_SHADOW true)" type="bool"/>
       <param name="pass_gate_hold_hyst" value="$(env MPPI_PASS_GATE_HOLD_HYST 0.3)" type="float"/>
       <param name="gate_loose_shadow" value="$(env MPPI_GATE_LOOSE false)" type="bool"/>

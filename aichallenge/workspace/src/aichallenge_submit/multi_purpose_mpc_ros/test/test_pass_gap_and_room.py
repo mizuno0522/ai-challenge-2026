@@ -862,3 +862,40 @@ def test_ban_band_does_not_fold_an_existing_overtake():
     for _ in range(10):
         t.update(wide, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
     assert t.state == t.OVERTAKE                  # ★続ける
+
+
+_STOPPED = [(22.0, 1.0, 0.2, 0.0)]     # 止まった相手（0.2m/s < commit_ban_rival_min 4.0）
+
+
+def test_ban_band_has_an_exception_for_a_stopped_rival():
+    """★止まった相手の後ろでは帯でも着手する（run75 の 57.4秒 の再演を防ぐ）。
+
+    run75 の唯一の脱出口（止まった d3 の後ろ・🎯 s=302/306/314）が帯の中にある。
+    帯は「速い相手を狭い帯で抜きに行くな」であって「止まった車の後ろで詰んでいろ」ではない。
+    """
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_ban_s="0-30"))
+    wide, _, _ = _refs()
+    state = np.array([10.0, 0.0, 0.0, 5.0])       # 自車 s=10 ＝ 帯の中
+    for _ in range(30):
+        t.update(wide, state, 0.0, 0.0, _STOPPED, 0.2, 8.0)
+        if t.state == t.OVERTAKE:
+            break
+    assert t.state == t.OVERTAKE                  # ★帯の中でも着手できる
+    assert t.commit_ban_skip_sec > 0.0            # ★例外が働いた秒
+    assert t.commit_ban_sec == 0.0
+
+
+def test_ban_band_rival_min_is_a_separate_knob():
+    """⚠️ `gate_hold_rival_min` と同じ既定値だが別のつまみ（共用すると事故る）。"""
+    c = TacticsConfig()
+    assert c.commit_ban_rival_min == 4.0 == c.gate_hold_rival_min
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_ban_s="0-30",
+                                  commit_ban_rival_min=0.0))   # 例外を切る
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    wide, _, _ = _refs()
+    for _ in range(30):
+        t.update(wide, state, 0.0, 0.0, _STOPPED, 0.2, 8.0)
+    assert t.state == t.FOLLOW                    # 例外を切れば止まった相手でも禁止
+    assert t.commit_ban_sec > 0.0

@@ -237,6 +237,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             gate_hold_rival_min=self.declare_parameter("gate_hold_rival_min", 4.0).value,
             gate_hold_near_m=self.declare_parameter("gate_hold_near_m", 0.0).value,
             commit_ban_s=self.declare_parameter("commit_ban_s", "").value,
+            commit_ban_rival_min=self.declare_parameter(
+                "commit_ban_rival_min", 4.0).value,
             pass_gate_hold_shadow=self.declare_parameter(
                 "pass_gate_hold_shadow", True).value,
             pass_gate_hold_hyst=self.declare_parameter("pass_gate_hold_hyst", 0.3).value,
@@ -908,6 +910,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                    + (f" | 継続落ち(影) {self._tactics.gate_hold_shadow_n}回"
                       if self._tactics.cfg.pass_gate_hold_shadow else "")
                    + (f" | 禁止帯 {self._tactics.commit_ban_sec:.1f}秒"
+                      f"/遅い相手で解除 {self._tactics.commit_ban_skip_sec:.1f}秒"
                       if self._tactics._ban_bands else "")
                    + (f" | 停止車間 {self._tactics.stopped_gap_sec:.1f}秒"
                       if self._tactics.cfg.stopped_min_gap_m > 0.0 else "")

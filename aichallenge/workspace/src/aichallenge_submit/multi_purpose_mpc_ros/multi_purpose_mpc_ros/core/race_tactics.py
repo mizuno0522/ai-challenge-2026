@@ -325,6 +325,15 @@ class TacticsConfig:
     # ⚠️ 帯の直前（s=285-289）で着手すれば素通りする。窓の端問題を帯の端問題に置き換えただけ、
     #    という批判は正しい。ただし帯の端は**地図で固定**なので、L のように相手速度で動かない。
     commit_ban_s: str = ""
+    # 【★遅い相手は禁止帯の例外・2026-08-27 ピアの要求】相手がこれ未満なら帯でも着手を許す。
+    # 理由: run75 の唯一の脱出口（**止まった d3 の後ろ**・🎯 s=302/306/314）が帯の中にある。
+    #   例外が無いと、止まった車の後ろで永久に待つ **57.4秒** を再演する
+    #   （[[gate_refusal_never_flips_side]]）。帯は「速い相手を狭い帯で抜きに行くな」であって
+    #   「止まった車の後ろで詰んでいろ」ではない。
+    # ⚠️ `gate_hold_rival_min` と**同じ既定値だが別のつまみ**にしてある。共用すると、
+    #    継続ゲートの調整が禁止帯を黙って変える（今夜2つ見つけた「配線の事故」と同じ型）。
+    #    意味が同じうちは同じ値に揃えること。
+    commit_ban_rival_min: float = 4.0
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
     # なぜ要るか: この処置は一晩で設計を **5回** 作り直しており（幅だけ → 冷却 → rel →
     #   出せる速度 → 相手の速度）、そのたびに前の版が実測で不合格になった。
@@ -556,6 +565,7 @@ class RaceTactics:
         self._hold_shadow_block_t = 0.0
         self._ban_bands = self._parse_bands(cfg.commit_ban_s)
         self.commit_ban_sec = 0.0     # ★禁止帯で着手を見送った秒（陽性対照）
+        self.commit_ban_skip_sec = 0.0  # ★帯内だが遅い相手なので許した秒（run75 の脱出口）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -1238,9 +1248,12 @@ class RaceTactics:
             self.gate_hold_block_sec += dt
         # 【★地図の禁止帯では着手しない・2026-08-27】上のコメント参照。
         # 畳みは足さない（帯の手前で着手済みのものは従来どおり続ける）。
-        if self._ban_bands and self._in_ban(ego_s):
+        if self._ban_bands and self._in_ban(ego_s) \
+                and rival_speed >= cfg.commit_ban_rival_min:
             reasons.append("禁止帯")
             self.commit_ban_sec += dt
+        elif self._ban_bands and self._in_ban(ego_s):
+            self.commit_ban_skip_sec += dt   # 遅い相手なので帯を外した秒（陽性対照）
         # 【★処置: 通り切れる場所でだけ着手する・2026-08-25】既定 0.0 ＝ 挙動不変。
         # 「**マニューバ長のあいだ 2.50m を保つ側があるときだけ着手する**」。
         #   幅 2.50 = 実測の接触距離 **1.85** + 自車半幅 0.65
