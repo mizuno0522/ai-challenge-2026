@@ -231,7 +231,16 @@ class TacticsConfig:
     # ⚠️ 側の入替は OVERTAKE 中には起きない（ゲートの枝は FOLLOW 側にあり、
     #    OVERTAKE の枝は手前で return する）。ここは「落とすか続けるか」の二択。
     pass_gate_hold: bool = False
-    pass_gate_hold_hyst: float = 0.3   # [m] 落とす閾は need − これ（再着手は通常ゲート）
+    pass_gate_hold_hyst: float = 0.3   # [m] 落とす閾は need − これ
+    # 【★畳んだ直後の再着手を禁じる・2026-08-27】0.0 で無効。
+    # 初版は「落ちた後は通常ゲートで再着手」だったが、**それだと機能しない**。
+    # ピアの再生（run74/77/79 の実軌跡＋相手再生・本物の RaceTactics）:
+    #   継続落ち **15/11/5 回**、落ちた s は 57-59/71/89/185/205/231/255/275/287/310/332 と全周に散り、
+    #   **着手が 13→22 / 7→16 / 9→10 に増えた** ＝ 落とす → 窓が 1m 進む → ゲートが通る →
+    #   また着手、のループ。楔ハーネスで観測した 総秒 +39/+58秒 の正体はこれ。
+    # ＝ 畳んだ直後に同じ相手へ再着手できる限り、継続ゲートは**振動を足すだけ**。
+    # ⚠️ 私は当初この発火率を「オフライン代理の artifact」と読んだが**誤り**で、実態だった。
+    gate_hold_cooldown_sec: float = 3.0
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -433,6 +442,9 @@ class RaceTactics:
         self.gate_hold_n = 0          # ★継続ゲートが追い越しを畳んだ回数（陽性対照）
         self.gate_hold_sec = 0.0      # ★同・秒（落ちた tick を積む）
         self.gate_hold_log = ""       # 🛑継続落ちの1行（per-tick・落ちた s を帯に帰属させる）
+        self._hold_block_t = 0.0      # 畳んだ後に再着手を禁じる残り秒
+        self._hold_block_idle = 0.0   # そのあいだ lead を失っている連続秒
+        self.gate_hold_block_sec = 0.0  # ★再着手を禁じた秒（陽性対照）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -653,6 +665,14 @@ class RaceTactics:
         lead = self._find_lead(ref, ego_s, ego_lat, rivals, total_s) if rivals else None
         # 【側ラッチの寿命・2026-08-26】状態遷移ではなく **lead の連続不在**で切る。
         # ここで一括して管理するので、ゲートの枝（FOLLOW 側）に居ない tick でも進む。
+        if self._hold_block_t > 0.0:
+            self._hold_block_t = max(0.0, self._hold_block_t - dt)
+            if lead is None:
+                self._hold_block_idle += dt
+                if self._hold_block_idle > _GATE_LATCH_GRACE_SEC:
+                    self._hold_block_t = 0.0      # 相手が居なくなった＝別エピソード
+            else:
+                self._hold_block_idle = 0.0
         if self._gate_latch_side != 0.0:
             self._gate_latch_t += dt
             self._gate_latch_idle = 0.0 if lead is not None else self._gate_latch_idle + dt
@@ -697,6 +717,8 @@ class RaceTactics:
                 if hold_drop:
                     self._enter(self.FOLLOW)
                     self._target_offset = 0.0
+                    self._hold_block_t = cfg.gate_hold_cooldown_sec
+                    self._hold_block_idle = 0.0
             if abort or done:
                 self._enter(self.FREE)
                 self._target_offset = 0.0
@@ -1038,6 +1060,10 @@ class RaceTactics:
             reasons.append("車間遠い")
         if self._since < cfg.commit_time:
             reasons.append("見極め中")
+        # 【畳んだ直後は同じ相手へ着手し直さない・2026-08-27】上のコメント参照。
+        if self._hold_block_t > 0.0:
+            reasons.append(f"継続落ち直後({self._hold_block_t:.1f}s)")
+            self.gate_hold_block_sec += dt
         # 【★処置: 通り切れる場所でだけ着手する・2026-08-25】既定 0.0 ＝ 挙動不変。
         # 「**マニューバ長のあいだ 2.50m を保つ側があるときだけ着手する**」。
         #   幅 2.50 = 実測の接触距離 **1.85** + 自車半幅 0.65

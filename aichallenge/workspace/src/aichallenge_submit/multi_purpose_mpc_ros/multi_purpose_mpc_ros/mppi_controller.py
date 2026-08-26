@@ -227,6 +227,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 時点で気づいた。L は clamp(pass_rel_disp_m·v/rel, min, max) の下限。
             pass_len_min_m=self.declare_parameter("pass_len_min_m", 8.0).value,
             pass_gate_hold=self.declare_parameter("pass_gate_hold", False).value,
+            gate_hold_cooldown_sec=self.declare_parameter(
+                "gate_hold_cooldown_sec", 3.0).value,
             pass_gate_hold_hyst=self.declare_parameter("pass_gate_hold_hyst", 0.3).value,
             gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
             stopped_min_gap_m=self.declare_parameter("stopped_min_gap_m", 0.0).value,
@@ -891,7 +893,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       f"/側保持 {self._tactics.gate_latch_sec_total:.1f}秒"
                       if self._tactics.cfg.pass_gate_need > 0.0 else "")
                    + (f" | 継続落ち {self._tactics.gate_hold_n}回"
-                      f"/{self._tactics.gate_hold_sec:.1f}秒"
+                      f"/再着手禁止 {self._tactics.gate_hold_block_sec:.1f}秒"
                       if self._tactics.cfg.pass_gate_hold else "")
                    + (f" | 停止車間 {self._tactics.stopped_gap_sec:.1f}秒"
                       if self._tactics.cfg.stopped_min_gap_m > 0.0 else "")

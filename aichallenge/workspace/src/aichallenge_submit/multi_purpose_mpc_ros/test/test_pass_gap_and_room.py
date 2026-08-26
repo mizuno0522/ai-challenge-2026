@@ -414,21 +414,51 @@ def test_hold_gate_drops_when_the_side_collapses():
     assert "🛑継続落ち" in t.gate_hold_log
 
 
-def test_hold_gate_recommits_on_the_other_side_when_it_is_passable():
-    """「落とす」は「諦める」ではない。反対側が通れるなら通常ゲートで着手し直す。
+def test_hold_gate_blocks_recommit_during_the_cooldown():
+    """★畳んだ直後は同じ相手へ着手し直さない（`gate_hold_cooldown_sec`）。
 
-    ⚠️ これは仕様どおりの挙動だが、**落ちた直後の 1-2 tick は off が 0 へ向かい、
-       その後 FOLLOW の stalk_offset（±0.8）が書かれる**（線までは戻らない）。
-       run77 型（両側不足）では再着手しないので、この経路は片側不足のときだけ。
+    初版は「落ちたら通常ゲートで再着手」だったが、それだと **落とす → 窓が 1m 進む →
+    ゲートが通る → また着手** のループになる。ピアの再生（run74/77/79 の実軌跡）:
+    継続落ち 15/11/5 回に対し **着手が 13→22 / 7→16 / 9→10 に増えた**。
+    楔ハーネスで観測した 総秒 +39/+58秒 の正体。
     """
-    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True))
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=3.0))
     wide, _, one_narrow = _refs()
     assert _in_overtake(t, wide, _RIVALS)
     assert t._target_offset < 0.0             # 右
-    _drive_on(t, one_narrow, _RIVALS, n=6)
+    _drive_on(t, one_narrow, _RIVALS, n=6)    # 1.2秒＜冷却 3.0秒
     assert t.gate_hold_n >= 1                 # 一度は落ちた
+    assert t.state == t.FOLLOW                # ★冷却中は着手し直さない
+    assert t.gate_hold_block_sec > 0.0        # ★禁じた秒（陽性対照）
+
+
+def test_hold_gate_recommits_after_the_cooldown_expires():
+    """冷却が切れれば通常ゲートで着手し直す（「落とす」は「諦める」ではない）。
+
+    ⚠️ 落ちた直後 off は 0 へ向かうが、その後 FOLLOW の stalk_offset（±0.8）が
+       書かれるので**線までは戻らない**（追突型の前科があるので仕様どおり）。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=0.4))
+    wide, _, one_narrow = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, one_narrow, _RIVALS, n=12)   # 2.4秒 ≫ 冷却 0.4秒
+    assert t.gate_hold_n >= 1
     assert t.state == t.OVERTAKE              # 反対側で着手し直した
-    assert t._target_offset > 0.0             # ★左（通れる側）へ替わっている
+    assert t._target_offset > 0.0             # ★左（通れる側）
+
+
+def test_hold_cooldown_default_and_off():
+    """既定 3.0秒。0.0 で無効（＝初版の挙動）。"""
+    assert TacticsConfig().gate_hold_cooldown_sec == 3.0
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=0.0))
+    wide, _, one_narrow = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, one_narrow, _RIVALS, n=6)
+    assert t.gate_hold_block_sec == 0.0
+    assert t.state == t.OVERTAKE              # 冷却なし＝即再着手（初版）
 
 
 def test_hold_gate_does_not_drop_while_abeam():
