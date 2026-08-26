@@ -16,16 +16,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from surrogate import race  # noqa: E402
 from bench_windows import windows_of  # noqa: E402
 
-SPACE = [
-    ("t_pass_gate_need", 1.6, 3.2),
-    ("t_pass_clearance", 1.4, 2.1),
-    ("t_max_offset", 1.7, 2.5),
-    ("t_trigger_dist", 10.0, 18.0),
-    ("m_w_obs", 10000.0, 60000.0),
-    ("m_r_safe_lat", 1.5, 2.2),
-]
+SPACES = {
+    # 着手・楕円系（08-27 午前: 平坦）
+    "gate": ([("t_pass_gate_need", 1.6, 3.2), ("t_pass_clearance", 1.4, 2.1), ("t_max_offset", 1.7, 2.5),
+              ("t_trigger_dist", 10.0, 18.0), ("m_w_obs", 10000.0, 60000.0), ("m_r_safe_lat", 1.5, 2.2)],
+             dict(t_pass_gate_need=2.5, t_pass_clearance=1.7, t_max_offset=2.5, t_trigger_dist=14.0, m_w_obs=30000.0, m_r_safe_lat=1.8)),
+    # 交通に捕まらない側（追従 ACC・先読み・前進報酬）
+    "traffic": ([("t_min_gap", 2.0, 4.5), ("t_time_gap", 0.2, 0.9), ("t_gap_kp", 0.4, 1.5), ("t_stalk_offset", 0.0, 1.0),
+                 ("t_lookahead", 19.0, 26.0), ("m_w_prog", 0.5, 3.0)],
+                dict(t_min_gap=3.0, t_time_gap=0.45, t_gap_kp=0.8, t_stalk_offset=0.8, t_lookahead=20.0, m_w_prog=1.0)),
+}
+SPACE, DEFAULTS = SPACES["gate"]
 WALL_M, RIVAL_M = 15.0, 10.0
-DEFAULTS = dict(t_pass_gate_need=2.5, t_pass_clearance=1.7, t_max_offset=2.5, t_trigger_dist=14.0, m_w_obs=30000.0, m_r_safe_lat=1.8)
 
 
 def decode(z):
@@ -59,7 +61,10 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=10)
     ap.add_argument("--out", default="opt_windows.jsonl")
+    ap.add_argument("--space", default="gate", choices=list(SPACES))
     a = ap.parse_args()
+    global SPACE, DEFAULTS
+    SPACE, DEFAULTS = SPACES[a.space]
     import cma
     wins = [(npz, st, tm) for npz in a.npz for (_, st, tm) in windows_of(npz, 20.0, 40.0)]
     print(f"窓 {len(wins)}  1世代 {a.pop * len(wins)} 本", flush=True)
