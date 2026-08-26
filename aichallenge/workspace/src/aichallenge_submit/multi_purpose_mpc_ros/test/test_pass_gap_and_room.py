@@ -735,3 +735,66 @@ def test_shadow_never_blocks_a_commit():
         out[name] = (tac.commit_n, tac.state)
     assert out["shadow"] == out["base"]        # ★着手回数も状態も一字一句同じ
     assert out["base"][1] == "OVERTAKE"        # 前提: base は着手できている
+
+
+# ---------- J: 近傍の幅不足は相手の速度に関係なく畳む（窓の端問題・2026-08-27） ----------
+#
+# bench の壁の帯分布（48ペア・base→ON）: s=60-80 は 31→18（機構が効いた）が
+# s=300-320 は **11→22** ＝ 壁は減ったのでなく**再配分**だった。
+# s=300-320 の型: 🎯着手 s=287 room_gate=2.60(L15) → s=306.7 で右の壁。
+#   幅は s=299.7 で 3.50 → 301.8 で 2.55 → 303.8 で 2.10。着手窓 287-302 の最小は 2.55 で通り、
+#   **崩れは窓の 1.8m 外**。run74 s=69（崩れが窓の 1m 外）と同じ「窓の端」問題。
+#   しかも rel は +1.1（抜ける相手）なので rel/rival_min の条件では対象外。
+
+
+def _graded_ref(n=200, wide_until=18, ub_wide=4.5, ub_narrow=2.0, lb=-4.5):
+    """自車(wp=10)の手前だけ広く、その先で左が崩れる路。
+
+    近傍 6m の窓は wp 10-15、L=15 の窓は wp 10-24。`wide_until` を 18 にすると
+    **近傍は広いが遠い窓は狭い**＝「崩れが窓の内側」。10 にすると近傍から狭い。
+    """
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGrid
+    x = np.arange(n, dtype=float)
+    z = np.zeros(n)
+    ub = np.where(np.arange(n) < wide_until, ub_wide, ub_narrow)
+    return ReferenceArrays(x, z, z.copy(), z.copy(), x.copy(), ub, np.full(n, float(lb)),
+                           _NearestWaypointGrid(x, z, 0.25))
+
+
+_PASSABLE = [(22.0, -1.0, 2.0, 0.0)]     # 2.0m/s ＝ 抜ける相手（rel 3.0・rival_min 未満）
+
+
+def test_near_gate_drops_even_for_a_passable_rival():
+    """★抜ける相手でも、近傍 6m が幅不足なら畳む（s=287→306 の型）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_near_m=6.0))
+    wide = _graded_ref(wide_until=200)          # 全部広い（着手用）
+    assert _in_overtake(t, wide, _PASSABLE), "前提: 着手できていること"
+    assert t._target_offset > 0.0               # 左へ寄っている
+    near_narrow = _graded_ref(wide_until=10)    # 近傍から狭い
+    _drive_on(t, near_narrow, _PASSABLE, n=6)
+    assert t.gate_hold_n >= 1                   # ★相手が遅くても畳んだ
+    assert "近傍" in t.gate_hold_log
+
+
+def test_near_gate_does_not_drop_when_the_near_field_is_clear():
+    """近傍が足りていれば従来どおり（抜ける相手なので rel 条件で畳まない）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_near_m=6.0))
+    wide = _graded_ref(wide_until=200)
+    assert _in_overtake(t, wide, _PASSABLE)
+    far_narrow = _graded_ref(wide_until=18)     # 近傍は広い・遠い窓だけ狭い
+    _drive_on(t, far_narrow, _PASSABLE, n=20)
+    assert t.gate_hold_n == 0                   # ★畳まない
+    assert t.state == t.OVERTAKE
+
+
+def test_near_gate_is_off_by_default():
+    """既定 0.0 ＝ 無効（挙動不変）。同じ場面で畳まないこと。"""
+    assert TacticsConfig().gate_hold_near_m == 0.0
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True))
+    wide = _graded_ref(wide_until=200)
+    assert _in_overtake(t, wide, _PASSABLE)
+    _drive_on(t, _graded_ref(wide_until=10), _PASSABLE, n=20)
+    assert t.gate_hold_n == 0

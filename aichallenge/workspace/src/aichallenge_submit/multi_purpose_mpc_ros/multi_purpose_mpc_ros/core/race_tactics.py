@@ -294,6 +294,19 @@ class TacticsConfig:
     # ＝ 「速い相手に追いつけていない」ときだけ畳む。遅い相手（ゴースト・d3・止まった車）の
     #    後ろでは畳まない＝ ACC で待たされる誤判定（総秒 +148秒）が消える。
     gate_hold_rival_min: float = 4.0   # [m/s] 相手がこれ未満なら畳まない
+    # 【★近傍の幅不足は相手の速度に関係なく畳む・2026-08-27 ピアの案】0.0 で無効。
+    # bench の壁の帯分布（48ペア・base→ON）: s=60-80 **31→18**（畳みの直後＝機構が効いた）
+    #   だが s=300-320 が **11→22** ＝ 壁は減ったのでなく**再配分**されていた。
+    # s=300-320 の型（run80 seed3 ほか17本）:
+    #   🎯着手 s=287 room_gate=2.60(L15) → **s=306.7 で右の壁**（lat −2.07・v 8.5）
+    #   幅は s=299.7 で 3.50 → **301.8 で 2.55 → 303.8 で 2.10**。
+    #   着手窓 287-302 の最小は 2.55（room 2.60 で通る）で、**崩れは窓の 1.8m 外**。
+    #   ＝ run74 s=69（幅 2.40 に落ちるのが窓の 1m 外）と**同じ「窓の端」問題**。
+    # しかも rel は **+1.1（抜ける相手）** なので rel/rival_min の条件では対象外。
+    # ＝ 「もう目の前が狭い」ときだけは、相手が速かろうが畳む。
+    # ⚠️ `_side_room` は窓の最狭点なので、短い窓の値は必ず長い窓以上。よって
+    #    「近傍が不足」なら「遠い窓も不足」が自動的に成り立つ（判定は独立でない）。
+    gate_hold_near_m: float = 0.0      # [m] 近傍の先読み距離（提案値 6.0）
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
     # なぜ要るか: この処置は一晩で設計を **5回** 作り直しており（幅だけ → 冷却 → rel →
     #   出せる速度 → 相手の速度）、そのたびに前の版が実測で不合格になった。
@@ -795,11 +808,17 @@ class RaceTactics:
                               and spd_l >= cfg.gate_hold_rival_min))
                 side_now = math.copysign(1.0, self._target_offset) \
                     if abs(self._target_offset) > 0.05 else 0.0
-                if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m and rel_ok:
+                if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m:
                     L_hold = pass_length(v, spd_l, cfg)
                     room_hold = self._side_room(ref, ego_wp, side_now, span=L_hold)
                     need_hold = cfg.pass_gate_need - cfg.pass_gate_hold_hyst
-                    if room_hold < need_hold and not (
+                    # 近傍（既定 0.0＝無効）。足りなければ rel/rival_min をバイパスする。
+                    near_bad = False
+                    if cfg.gate_hold_near_m > 0.0:
+                        near_bad = self._side_room(
+                            ref, ego_wp, side_now,
+                            span=cfg.gate_hold_near_m) < need_hold
+                    if ((rel_ok and room_hold < need_hold) or near_bad) and not (
                             cfg.pass_gate_hold_shadow and not cfg.pass_gate_hold
                             and self._hold_shadow_block_t > 0.0):
                         if cfg.pass_gate_hold:
@@ -812,6 +831,7 @@ class RaceTactics:
                             self._hold_shadow_block_t = cfg.gate_hold_cooldown_sec
                         self.gate_hold_log = (
                             ("🛑継続落ち " if cfg.pass_gate_hold else "🛑影 畳むはず ") +
+                            ("近傍 " if near_bad else "") +
                             f"s={ego_s:.0f} side={side_now:+.0f} "
                             f"L={L_hold:.1f}m 幅={room_hold:.2f}<{need_hold:.2f} "
                             f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f} "

@@ -235,6 +235,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             gate_hold_rel_use_limit=self.declare_parameter(
                 "gate_hold_rel_use_limit", False).value,
             gate_hold_rival_min=self.declare_parameter("gate_hold_rival_min", 4.0).value,
+            gate_hold_near_m=self.declare_parameter("gate_hold_near_m", 0.0).value,
             pass_gate_hold_shadow=self.declare_parameter(
                 "pass_gate_hold_shadow", True).value,
             pass_gate_hold_hyst=self.declare_parameter("pass_gate_hold_hyst", 0.3).value,
