@@ -37,7 +37,8 @@ def main():
     import numpy as np
     d = np.load(a.npz)
     t0 = float(d["t0"])
-    logc = log_commits(a.log, t0)
+    t_end = float(d["ego_t"][-1])
+    logc = [c for c in log_commits(a.log, t0) if c[0] <= t_end]   # レース後（bag 終了後）の 🎯 は除く
     rep = [(t, s, tr, cl) for t, s, tr, cl in replay(a.npz, _kv(a.tset)) if tr.endswith("OVERTAKE")]
     print(f"ログ 🎯 {len(logc)} 件 / 再生 OVERTAKE 遷移 {len(rep)} 件")
     used = set(); hit = 0

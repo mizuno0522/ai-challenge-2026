@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-_PKG = Path(__file__).resolve().parents[3] / "workspace/src/aichallenge_submit/multi_purpose_mpc_ros"
+_PKG = Path(__file__).resolve().parents[2] / "workspace/src/aichallenge_submit/multi_purpose_mpc_ros"
 sys.path.insert(0, str(_PKG))
 sys.path.insert(0, str(_PKG / "scripts"))
 from mppi_overtake_iso import (load_ref, corner_clearance,            # noqa: E402
@@ -141,9 +141,12 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6):
         cap, offset, _ = tac.update(ref, state, lat, head, rivals, DT, v_corner)
         if tac.state != last_state:
             events.append((round(t - t0, 2), round(s_now, 1), "state", f"{last_state}->{tac.state} off={offset:+.2f}"))
-            if tac.state == RaceTactics.OVERTAKE and tac.commit_log:
-                events.append((round(t - t0, 2), round(s_now, 1), "commit", tac.commit_log))
             last_state = tac.state
+        # ログ属性は「読んだら消す」（mppi_controller と同じ。消さないと直前の行が残り s の分布が歪む）
+        if getattr(tac, "commit_log", ""):
+            events.append((round(t - t0, 2), round(s_now, 1), "commit", tac.commit_log)); tac.commit_log = ""
+        if getattr(tac, "gate_hold_log", ""):
+            events.append((round(t - t0, 2), round(s_now, 1), "hold", tac.gate_hold_log)); tac.gate_hold_log = ""
         steer, accel, _ = mppi.solve(state, rivals or None, lateral_offset=offset,
                                      speed_cap=cap, steer0=d_real, lane=tac.lane)
         # ---- plant ----

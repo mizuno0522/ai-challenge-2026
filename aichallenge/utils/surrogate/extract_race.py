@@ -51,9 +51,8 @@ def main(src, dst):
     for t, vs in riv:
         k = np.searchsorted(et, t)
         k = min(max(k, 0), len(et) - 1)
-        d = [(math.hypot(x - ex[k], y - ey[k]), vid) for vid, x, y in vs]
-        me = min(d)[1] if d else None
-        row = {vid: (x, y) for vid, x, y in vs if vid != me}
+        # ノードと同じ: 自車から 0.5m 以内のスロットだけを自車として除く（v2x に自車が無い bag もある）
+        row = {vid: (x, y) for vid, x, y in vs if math.hypot(x - ex[k], y - ey[k]) > 0.5}
         riv_t.append(t - t0)
         riv_xy.append([row.get(vid, (np.nan, np.nan)) for vid in ids if True])
     riv_xy = np.array(riv_xy, dtype=float)      # (N, len(ids), 2)  自車スロットは NaN
