@@ -73,28 +73,45 @@ def _project(ref, x, y):
 class RivalReplay:
     """npz の相手を時刻 t[bag 秒] で返す。速度は 0.2 秒差分 + ノードと同じ 50/50 平滑。"""
 
-    def __init__(self, d):
+    def __init__(self, d, reactive=True):
         self.t = d["riv_t"]
         self.xy = d["riv_xy"]          # (N, M, 2)
         self.M = self.xy.shape[1]
         self._v = np.zeros((self.M, 2))
+        self.reactive = reactive
+        self.lag = np.zeros(self.M)    # [s] 相手ごとの再生の遅れ（最小限の反応: 後ろから突っ込む相手は待つ）
+        self.lag_sec = 0.0             # 診断: 遅らせた延べ秒
 
-    def at(self, t):
-        k = int(np.searchsorted(self.t, t))
-        k = min(max(k, 1), len(self.t) - 1)
-        k0 = int(np.searchsorted(self.t, t - 0.2))
-        k0 = min(max(k0, 0), k - 1)
-        dt = max(self.t[k] - self.t[k0], 1e-3)
+    def at(self, t, ego=None, dt=None):
         out = []
         for j in range(self.M):
+            tj = t - self.lag[j]
+            k = int(np.searchsorted(self.t, tj)); k = min(max(k, 1), len(self.t) - 1)
+            k0 = int(np.searchsorted(self.t, tj - 0.2)); k0 = min(max(k0, 0), k - 1)
+            dtt = max(self.t[k] - self.t[k0], 1e-3)
             x, y = self.xy[k, j]
             if not np.isfinite(x):
                 continue
             x0, y0 = self.xy[k0, j]
             if np.isfinite(x0):
-                v = np.array([(x - x0) / dt, (y - y0) / dt])
+                v = np.array([(x - x0) / dtt, (y - y0) / dtt])
                 self._v[j] = 0.5 * self._v[j] + 0.5 * v
-            out.append((float(x), float(y), float(self._v[j, 0]), float(self._v[j, 1])))
+            vx, vy = float(self._v[j, 0]), float(self._v[j, 1])
+            # 【最小限の反応・2026-08-26】再生の相手は自車が bag と違う場所に居ても構わず走るので、
+            # 「後ろから自車に突っ込む」接触が 4-10 件/本 出て全周の指標を支配した。
+            # 相手が自車の**後ろ 0-5m・横 1.3m 以内**で自車へ近づいているときだけ、その相手の再生時計を止める
+            # （＝相手が減速して待つ）。前に居る相手には手を入れない（前車に詰めるのは自車の責任）。
+            if self.reactive and ego is not None and dt is not None:
+                c, sn = math.cos(ego[2]), math.sin(ego[2])
+                dx, dy = x - ego[0], y - ego[1]
+                along = c * dx + sn * dy
+                latr = -sn * dx + c * dy
+                if -5.0 < along < 0.0 and abs(latr) < 1.3 and (ego[3] - (vx * c + vy * sn)) < 0.0:
+                    self.lag[j] += dt
+                    self.lag_sec += dt
+                    # 止めた相手は速度 0 として渡す（MPPI/戦術層の予測が突っ込んで来ない）
+                    vx, vy = 0.0, 0.0
+            out.append((float(x), float(y), vx, vy))
         return out
 
 
@@ -164,7 +181,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     while t - t0 < t_max:
         wp, s_now, lat = _project(ref, state[0], state[1])
         head = (state[2] - ref.psi[wp] + math.pi) % (2 * math.pi) - math.pi
-        rivals = rivals_src.at(t)
+        rivals = rivals_src.at(t, state, DT)
         v_corner = float(mppi.v_target_ref[wp])
         cap, offset, _ = tac.update(ref, state, lat, head, rivals, DT, v_corner)
         if tac.state != last_state:
@@ -250,7 +267,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
         npz=str(npz), t_max=t_max, finish_t=finish_t, laps=round(laps, 3),
         progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
         v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),
-        ledger=ledger, commits=[e for e in events if e[2] == "commit"],
+        ledger=dict(ledger, rival_lag_sec=round(rivals_src.lag_sec, 1)), commits=[e for e in events if e[2] == "commit"],
         events=events, tset=tset, mset=mset, seed=seed, start_t=start_t,
         lat_hist=lat_hist[::3])
 
