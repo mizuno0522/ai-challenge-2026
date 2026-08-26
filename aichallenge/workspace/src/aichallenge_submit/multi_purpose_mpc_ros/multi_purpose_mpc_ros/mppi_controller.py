@@ -222,6 +222,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
             pass_gate_need=self.declare_parameter("pass_gate_need", 2.50).value,
             gate_latch_sec=self.declare_parameter("gate_latch_sec", 3.0).value,
+            # 【2026-08-26 配線】`pass_len_min_m` は dataclass にしか無く、**env も param も
+            # 無かった**（[[dead_knobs_are_a_pattern]] の①到達しない型）。A/B を事前登録した
+            # 時点で気づいた。L は clamp(pass_rel_disp_m·v/rel, min, max) の下限。
+            pass_len_min_m=self.declare_parameter("pass_len_min_m", 8.0).value,
             pass_gate_hold=self.declare_parameter("pass_gate_hold", False).value,
             pass_gate_hold_hyst=self.declare_parameter("pass_gate_hold_hyst", 0.3).value,
             gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
