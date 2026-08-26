@@ -293,6 +293,8 @@
            2.50 = 実測の接触距離1.85 + 自車半幅0.65。影計測: 拒否13.7秒・発進窓0.0秒・89%が通れない帯。 -->
       <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
       <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 3.0)" type="float"/>
+      <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD false)" type="bool"/>
+      <param name="pass_gate_hold_hyst" value="$(env MPPI_PASS_GATE_HOLD_HYST 0.3)" type="float"/>
       <param name="gate_loose_shadow" value="$(env MPPI_GATE_LOOSE false)" type="bool"/>
       <!-- 【★停止車の後ろでは楕円の外で止まる】目標車間[m]。0.0 で無効。
            run70: 停止車の後ろ 1.0-2.0m で詰み 76.6秒。cap はソフトなので 3.0 を保てず食い込む。 -->

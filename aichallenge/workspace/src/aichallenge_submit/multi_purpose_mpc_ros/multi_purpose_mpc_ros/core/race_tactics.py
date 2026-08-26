@@ -203,6 +203,35 @@ class TacticsConfig:
     #    側の上書きで中心間 1.30m の真横接触を出している。
     # 陽性対照: `側入替` が **バースト数（1本あたり数回）まで落ちる**。落ちなければ効いていない。
     gate_latch_sec: float = 3.0
+    # 【★継続ゲート・2026-08-26】着手ゲートを OVERTAKE 中も毎 tick 評価し、
+    # 抜ける側の幅が要求を割ったら追い越しを畳んで FOLLOW へ落とす。既定 OFF（挙動不変）。
+    #
+    # 【なぜ要るか】run77（20:10版・321.5秒）の失点 41秒のうち **29秒が1件**:
+    #   着手は s≈206（そこでは右 4.3-4.6m で判断は正しい）。相手 d2 は 9-13m 先で
+    #   6.2-7.9m/s ＝ **我々と同速で抜けない**。それでも OVERTAKE は off=+1.01 を
+    #   **136m 保持したまま** s=333-342 に入る。そこは地図で右が崩れる帯:
+    #       s=330 右 4.18 → s=333 右 3.00 → s=336 右 2.60 → s=343 右 2.34
+    #   許容 2.34-0.85=1.49 に対し目標 +1.01・回頭中で角が壁 → 7.2→0.0m/s → 29秒。
+    #   run74 の s72-93 の楔も同型（s=66 で右 4.42 → s=70 で 2.88 → s=74 で 1.88）。
+    # ＝ **ゲートは着手の瞬間しか守っていない**。OVERTAKE の中断条件は
+    #   `abort_speed×abort_time` と `abort_head_err` だけで、**着手後に側の幅を
+    #   再評価しない・時間や距離の上限も無い**（BT の「⏱️15秒で打ち切り」は影）。
+    #
+    # 【地図での被覆・2026-08-26】要求 3.35m（= 2.50 + side_room_clearance 0.85）:
+    #   左が満たす 54.6% ／ 右が満たす 49.2% ／ **どちらも満たさない 5.8%**
+    #   両側不足の帯（3m以上）は **157-162 / 165-170 / 333-340 の3本だけ**。
+    #   ＝ 撤回した曲率版（|κ|>0.132 で全周の 21%）と違い、狭い帯にしか効かない。
+    #
+    # ⚠️ **並走中は落とさない**（`overlap_active_m` の外でだけ落とす）。abort は
+    #    `_target_offset = 0.0` を書くので、相手がまだ 2-4m 前に居るときにやると
+    #    **線の上に居る相手へ横から寄る**指令になる（[[side_swap_overrides_onto_rival]]
+    #    run49・384.7m と同型）。真横は既存の「並走回避」（overlap_active_m 3.0・既定ON）が
+    #    `keep = copysign(offset)` で寄せを保つので、そちらに任せる。
+    #    run77 は lead 9-12m・run74 も同様なので、この保護を足しても狙いは取り逃さない。
+    # ⚠️ 側の入替は OVERTAKE 中には起きない（ゲートの枝は FOLLOW 側にあり、
+    #    OVERTAKE の枝は手前で return する）。ここは「落とすか続けるか」の二択。
+    pass_gate_hold: bool = False
+    pass_gate_hold_hyst: float = 0.3   # [m] 落とす閾は need − これ（再着手は通常ゲート）
     # 影計測: 緩い版（room >= contact_sep_m − |相手lat|）なら通ったかを数える。指令は変えない。
     gate_loose_shadow: bool = False
     contact_sep_m: float = 1.85    # 実測の接触距離（中心間）
@@ -388,6 +417,9 @@ class RaceTactics:
         self._gate_latch_side = 0.0   # ★ゲートが入れ替えた側（保持中は 0 以外）
         self._gate_latch_t = 0.0      # 保持を始めてからの経過秒
         self.gate_latch_sec_total = 0.0  # ★ラッチが side を上書きした秒（陽性対照）
+        self.gate_hold_n = 0          # ★継続ゲートが追い越しを畳んだ回数（陽性対照）
+        self.gate_hold_sec = 0.0      # ★同・秒（落ちた tick を積む）
+        self.gate_hold_log = ""       # 🛑継続落ちの1行（per-tick・落ちた s を帯に帰属させる）
         self.commit_n = 0              # 着手回数（陽性対照）
         # 【並走保持の被覆率を測るための計数・2026-08-23】
         # ⚠️ `[mppi] solve` は200tickに1行しか出ないので、**診断文字列の grep 件数は
@@ -616,6 +648,32 @@ class RaceTactics:
             self._slow_since = self._slow_since + dt if v < cfg.abort_speed else 0.0
             abort = (self._slow_since >= cfg.abort_time or abs(head) > cfg.abort_head_err)
             done = lead is None or lead[0] > cfg.finish_margin + cfg.lookahead
+            # 【★継続ゲート】抜ける側の幅が要求を割ったら畳む。既定 OFF。
+            # ⚠️ 落とすのは **相手が並走窓の外に居るときだけ**（上のコメント参照）。
+            # ⚠️ この tick は cap=inf のまま返る（次の tick から FOLLOW の ACC が効く）。
+            #    33ms の猶予で、`_target_offset` は既存のランプに乗せて 0 へ戻す
+            #    （即 0 書きにすると舵が跳ねる）。
+            hold_drop = False
+            if cfg.pass_gate_hold and cfg.pass_gate_need > 0.0 \
+                    and lead is not None and not (abort or done):
+                g_l, _l_lat, spd_l = lead
+                side_now = math.copysign(1.0, self._target_offset) \
+                    if abs(self._target_offset) > 0.05 else 0.0
+                if side_now != 0.0 and abs(g_l) > cfg.overlap_active_m:
+                    L_hold = pass_length(v, spd_l, cfg)
+                    room_hold = self._side_room(ref, ego_wp, side_now, span=L_hold)
+                    need_hold = cfg.pass_gate_need - cfg.pass_gate_hold_hyst
+                    if room_hold < need_hold:
+                        hold_drop = True
+                        self.gate_hold_n += 1
+                        self.gate_hold_sec += dt
+                        self.gate_hold_log = (
+                            f"🛑継続落ち s={ego_s:.0f} side={side_now:+.0f} "
+                            f"L={L_hold:.1f}m 幅={room_hold:.2f}<{need_hold:.2f} "
+                            f"lead={g_l:.1f}m/{spd_l:.1f}m/s off={self._target_offset:+.2f}")
+                if hold_drop:
+                    self._enter(self.FOLLOW)
+                    self._target_offset = 0.0
             if abort or done:
                 self._enter(self.FREE)
                 self._target_offset = 0.0
@@ -712,7 +770,7 @@ class RaceTactics:
                         and g_t / max(closing_t, 1e-3) < cfg.pass_ttc_sec):
                     cap = min(cap, max(lspd_t, 0.0))
                     self.ttc_hold_sec += dt
-            if cfg.pass_min_gap_m > 0.0 and lead is not None and not (abort or done):
+            if cfg.pass_min_gap_m > 0.0 and lead is not None and not (abort or done or hold_drop):
                 g, llat, lspd = lead
                 if abs(ego_lat - llat) < cfg.pass_clearance:
                     # 横が寄り切っていない間は `pass_min_gap_m` までしか詰めない。
@@ -720,7 +778,7 @@ class RaceTactics:
                     #    「下がってから横へ出る」往復になる（2026-08-13 の否決の原因）。
                     cap = min(cap, pass_gap_cap(g, lspd, cfg))
             extra = None
-            if cfg.rival_bound_m > 0.0 and lead is not None and not (abort or done):
+            if cfg.rival_bound_m > 0.0 and lead is not None and not (abort or done or hold_drop):
                 self.lane = self._rival_lane(ref, ego_lat, lead, dt)
                 if self.lane is not None:
                     extra = ["境界化" + ("・楕円解除" if self.lane["skip_obstacle"] is not None else "")]
@@ -968,6 +1026,8 @@ class RaceTactics:
         #   （run63 型の着手 s=45-52 の拒否は **0**）。
         # ⚠️ 期待値は「**帯の中で抜こうとして楔る本を減らす**」であって「最良の本を速くする」ではない。
         #    待ちの実コストは約10秒（2m/s へ落ちた後の再加速 +3秒/10m を含む）。
+        room_gate_log = None      # 🎯行に出すゲートの実測値（span=L の幅）
+        L_gate_log = None
         if cfg.pass_gate_need > 0.0:
             # 【側ラッチ・2026-08-26】入替後の側を着手エピソード終了（＝FREE 遷移）まで保持。
             # 保持中は **入替を禁じる**（許すと latch 側が拒否されるたびに元へ戻り、
@@ -988,6 +1048,7 @@ class RaceTactics:
                         self.gate_latch_sec_total += dt
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
+            room_gate_log, L_gate_log = room_gate, L_gate
             # 【影計測: 緩い版なら通ったか・2026-08-26】指令は変えない。
             # 出荷した 2.50 は `_side_room`（= ub − 0.85）に対する値なので、**生の幅 3.35m** 要求
             # ＝ 設計意図（生の幅 2.50 = 接触1.85 + 自車半幅0.65）より **0.85m 厳しい**。
@@ -1087,7 +1148,17 @@ class RaceTactics:
                     f"🎯着手 s={ego_s:.0f} side={side:+.0f} v={v:.1f} "
                     f"lead={gap:.1f}m/{rival_speed:.1f}m/s rlat={lat:+.2f} "
                     f"L={pass_length(v, rival_speed, cfg):.1f}m "
-                    f"room={room:.2f} need={need:.2f}")
+                    f"room={room:.2f} need={need:.2f}"
+                    # 【room と room_gate は別物・2026-08-26 ピアの指摘】
+                    # `room` は既定 span（`side_room_m` 15m）の窓、`room_gate` は
+                    # **相対速度長 L の窓**。窓が短いほど「最も狭い1点」は緩むので
+                    # 必ず room_gate >= room。run79 の `s=74 room=1.05 L=9.2` が
+                    # ゲート 2.50 を通ったのはこの差で、**素通しではない**。
+                    # ⚠️ ただし「9.2m 先までは通れるが 15m 先は 1.05」＝ その先で
+                    #    崩れる帯に入る形なので、継続ゲート（pass_gate_hold）が
+                    #    進むにつれて窓に入れて畳む。着手の根拠をログから読めるよう両方出す。
+                    + (f" room_gate={room_gate_log:.2f}(L{L_gate_log:.1f})"
+                       if room_gate_log is not None else ""))
                 self.commit_n += 1
             self._enter(self.OVERTAKE)
             self._target_offset = side * need

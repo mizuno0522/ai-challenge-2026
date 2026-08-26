@@ -322,3 +322,133 @@ def test_latch_expires_after_gate_latch_sec():
 def test_latch_default_is_on_at_3s():
     """既定は ON（3.0秒）。4サイト（dataclass/param/launch/compose）で一致させること。"""
     assert TacticsConfig().gate_latch_sec == 3.0
+
+
+# ---------- F: 継続ゲート（着手後も側の幅を見る・2026-08-26） ----------
+#
+# run77 の失点 41秒のうち 29秒が1件。着手は s≈206（右 4.3-4.6m で判断は正しい）だが、
+# 相手 d2 が同速（9-13m 先・6.2-7.9m/s）で抜けず、off=+1.01 を **136m 保持したまま**
+# 右が崩れる帯（s=330 右 4.18 → s=343 右 2.34）へ入って壁。
+# OVERTAKE の中断条件は abort_speed / abort_head_err だけで、**着手後に幅を再評価しない**。
+
+
+def _hold_ref(n=200, ub=4.5, lb=-4.5):
+    """右の幅を丸ごと差し替えられる直線路。
+
+    自車は試験台では前へ進まないので、「狭まる帯へ入った」は **参照路を差し替える**
+    ことで表す（`update` は毎 tick ref を受け取るので、実車が進むのと等価）。
+    run77 の実測: s=330 右 4.18 → s=333 右 3.00 → s=343 右 **2.34**。
+    """
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGrid
+    x = np.arange(n, dtype=float)
+    z = np.zeros(n)
+    return ReferenceArrays(x, z, z.copy(), z.copy(), x.copy(),
+                           np.full(n, float(ub)), np.full(n, float(lb)),
+                           _NearestWaypointGrid(x, z, 0.25))
+
+
+WIDE = None      # 着手できる幅（右 4.5-0.85 = 3.65 ≥ 2.50）
+NARROW = None    # 崩れた帯（右 2.34-0.85 = 1.49 < 2.50-0.3）
+
+
+def _refs():
+    """(着手できる幅, run77 の崩れた帯, 片側だけ崩れた帯)。
+
+    run77 の s=333-340 は **両側とも要求(3.35m)を割る**（左 2.62-2.88 / 右 2.34-3.00）。
+    地図の実測で「両側不足」は全周の 5.8% しかなく、157-162 / 165-170 / 333-340 の 3 本だけ。
+    """
+    return (_hold_ref(ub=4.5, lb=-4.5),        # 左右とも 3.65 ≥ 2.50
+            _hold_ref(ub=2.88, lb=-2.60),      # 左 2.03 / 右 1.75 ＝ 両側不足（run77）
+            _hold_ref(ub=4.5, lb=-2.34))       # 右だけ 1.49 ＝ 片側不足
+
+
+def _in_overtake(t, ref, rivals, dt=0.2, n=30):
+    """FOLLOW から着手させて OVERTAKE に入れる（入れなければ試験の前提が壊れている）。"""
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    for _ in range(n):
+        t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
+        if t.state == t.OVERTAKE:
+            return True
+    return False
+
+
+def _drive_on(t, ref, rivals, n=5, dt=0.2):
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    for _ in range(n):
+        t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
+
+
+_RIVALS = [(22.0, 1.0, 4.0, 0.0)]        # 12m 先・線の左 +1.0 → side は右
+
+
+def test_hold_gate_drops_when_the_side_collapses():
+    """着手後に幅が要求を割ったら FOLLOW へ落とす（run77 の s=333-340・両側不足）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS), "前提: 着手できていること"
+    assert t._target_offset < 0.0             # 右へ寄っている
+    _drive_on(t, both_narrow, _RIVALS)        # 崩れた帯へ入った
+    assert t.state == t.FOLLOW                # ★落ちたまま（両側不足なので再着手もしない）
+    assert t.gate_hold_n >= 1 and t.gate_hold_sec > 0.0
+    assert "🛑継続落ち" in t.gate_hold_log
+
+
+def test_hold_gate_recommits_on_the_other_side_when_it_is_passable():
+    """「落とす」は「諦める」ではない。反対側が通れるなら通常ゲートで着手し直す。
+
+    ⚠️ これは仕様どおりの挙動だが、**落ちた直後の 1-2 tick は off が 0 へ向かい、
+       その後 FOLLOW の stalk_offset（±0.8）が書かれる**（線までは戻らない）。
+       run77 型（両側不足）では再着手しないので、この経路は片側不足のときだけ。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True))
+    wide, _, one_narrow = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    assert t._target_offset < 0.0             # 右
+    _drive_on(t, one_narrow, _RIVALS, n=6)
+    assert t.gate_hold_n >= 1                 # 一度は落ちた
+    assert t.state == t.OVERTAKE              # 反対側で着手し直した
+    assert t._target_offset > 0.0             # ★左（通れる側）へ替わっている
+
+
+def test_hold_gate_does_not_drop_while_abeam():
+    """⚠️ 並走中は落とさない。落とすと線の上の相手へ横から寄る（run49 型・384.7m）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    n0 = t.gate_hold_n
+    abeam = [(12.0, 1.0, 4.0, 0.0)]           # 並走窓 overlap_active_m=3.0 の中（2m 先）
+    _drive_on(t, both_narrow, abeam)
+    assert t.gate_hold_n == n0                # ★一度も落ちない
+
+
+def test_hold_gate_never_flips_side_during_overtake():
+    """OVERTAKE 中は「落とすか続けるか」の二択。側の入替は起きない。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_latch_sec=3.0))
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    f0 = t.gate_flip_n
+    for _ in range(50):                       # 上限つき（無限ループを作らない）
+        if t.state != t.OVERTAKE:
+            break
+        t.update(both_narrow, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+        assert t.gate_flip_n == f0            # ★OVERTAKE 中は入替ゼロ
+    else:
+        raise AssertionError("OVERTAKE から抜けなかった＝継続ゲートが効いていない")
+
+
+def test_hold_gate_off_is_behaviour_identical():
+    """既定 OFF では一度も落ちない（＝run77 の挙動そのもの）。"""
+    assert TacticsConfig().pass_gate_hold is False
+    assert TacticsConfig().pass_gate_hold_hyst == 0.3
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50))   # pass_gate_hold 既定 False
+    wide, both_narrow, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    _drive_on(t, both_narrow, _RIVALS, n=20)
+    assert t.gate_hold_n == 0 and t.gate_hold_sec == 0.0
+    assert t.state == t.OVERTAKE              # 幅が無くなっても畳まない＝run77
