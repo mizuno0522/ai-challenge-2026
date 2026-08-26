@@ -362,7 +362,9 @@ def analyse(run_dir, n):
     # ⚠️ 同じ行の「最悪」は走行開始からの**走破的な最小**なので、健全な走行でも
     #    起動直後の 0.1Hz を最後まで引きずる。判定には使えないので出さない。
     hz = re.findall(r"\[mppi\] Ave: ([0-9.]+) Hz", txt)
-    r["hz"] = float(hz[-1]) if hz else None
+    # 【中央値で判定・2026-08-26】末尾の Ave 窓が脱出直後だと 15Hz 台の人工物になる（run74 末尾 15.86）。
+    # クラウド run60-74 の全窓を見ると、29.5 割れは「起動直後の1窓」か「脱出直後」だけで、中央値は全本 29.99-30.00。
+    r["hz"] = float(sorted(float(x) for x in hz)[len(hz) // 2]) if hz else None
     # ①② 陽性対照
     sec = collections.defaultdict(set)
     for m in re.finditer(r"\[(1[0-9]{9})\.[0-9]+\] \[[a-z_.]+\]: (🧭 コース向きから[0-9]+度ずれ（上限|"
