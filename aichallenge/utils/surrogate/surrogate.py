@@ -77,6 +77,19 @@ def bodies_overlap(x1, y1, psi1, x2, y2, psi2, margin=0.0):
     return True
 
 
+def rival_laps_at(d, ref, t_bag, j, total_s):
+    """相手 j の bag 時刻 t_bag までの周回数（再生位置を参照線に投影して巻き戻し）。"""
+    T = d["riv_t"]; xy = d["riv_xy"][:, j, :]
+    m = np.isfinite(xy[:, 0]) & (T <= t_bag)
+    if m.sum() < 2:
+        return 0.0
+    pts = xy[m][::5]
+    wp = ref.grid.query(pts[:, 0], pts[:, 1])
+    ss = ref.s[wp]
+    ds = np.diff(ss); ds[ds < -total_s / 2] += total_s; ds[ds > total_s / 2] -= total_s
+    return float(ds.sum() / total_s)
+
+
 def _kv(pairs):
     out = {}
     for p in pairs or []:
@@ -294,7 +307,15 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
             break
 
     v_hist = np.array(v_hist)
-    return dict(
+    # 決勝の主指標: 自車のゴール（または t_max）時点で各相手が何周か → 自車より前の相手の数 = 順位−1
+    t_end = t if finish_t is None else t0 + finish_t
+    riv_laps = [round(rival_laps_at(d, ref, t_end - rivals_src.lag[j], j, total_s), 3) for j in range(rivals_src.M)]
+    ahead = int(sum(1 for L in riv_laps if L > laps))
+    # 決勝の主指標: 2 位のライン（相手の上から 2 番目の周回）との差 [m]。+なら 2 位以内。
+    srt = sorted(riv_laps, reverse=True)
+    p2_line = srt[1] if len(srt) >= 2 else (srt[0] if srt else 0.0)
+    gap_p2_m = (laps - p2_line) * total_s
+    return dict(rival_laps=riv_laps, position=ahead + 1, gap_p2_m=round(gap_p2_m, 1),
         npz=str(npz), t_max=t_max, finish_t=finish_t, laps=round(laps, 3),
         progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
         v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),

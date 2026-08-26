@@ -42,6 +42,7 @@ def one(args):
     r = race(npz, t_max, tset, mset, seed)
     ev = r["events"]
     return dict(arm=arm, npz=Path(npz).stem, seed=seed, finish=r["finish_t"], laps=r["laps"],
+                position=r.get("position"), rival_laps=r.get("rival_laps"), gap_p2_m=r.get("gap_p2_m"),
                 v_lt4=r["v_lt4_sec"], v_lt1=r["v_lt1_sec"], **r["ledger"],
                 commits=sum(e[2] == "commit" for e in ev), holds=sum(e[2] == "hold" for e in ev),
                 near=sum(e[2] == "hold" and "近傍" in e[3] for e in ev),
@@ -69,7 +70,7 @@ def main():
         sub = [r for r in rows if r["arm"] == arm]
         for r in sub:
             fin = f"{r['finish']:6.1f}" if r["finish"] else "  DNF "
-            print(f"{arm:28s} {r['npz']:6s} {r['seed']:2d}  {fin}  {r['laps']:5.2f}  {r['wall']:3d} {r['rival']:3d} {r['stuck']:3d} "
+            print(f"{arm:28s} {r['npz']:6s} {r['seed']:2d}  {fin}  {r['laps']:5.2f} P{r.get('position') or '?'} {(r.get('gap_p2_m') or 0):+6.1f}m {r['wall']:3d} {r['rival']:3d} {r['stuck']:3d} "
                   f"{r['v_lt4']:6.1f} {r['v_lt1']:6.1f}  {r['commits']:4d} {r['holds']:4d}  near{r.get('near',0)}  {r['wall_s']} / {r['rival_s']}")
         fin = [r["finish"] if r["finish"] else a.t_max + (6 - r["laps"]) * 50 for r in sub]
         print(f"{'  mean':28s} {'':6s}     {np.mean(fin):6.1f}  {np.mean([r['laps'] for r in sub]):5.2f}  "
