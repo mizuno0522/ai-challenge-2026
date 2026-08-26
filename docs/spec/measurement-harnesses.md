@@ -177,6 +177,20 @@ CMD='bash /output/start.sh' docker compose run -T --rm --no-deps autoware-comman
 
 ---
 
+## 5. サロゲート bench（AWSIM 抜き・1本 9秒）
+
+**2026-08-26 に並行セッションが構築。** 本物の `RaceTactics`/`MPPI` を直接呼び、
+相手はクラウド実走 bag（上位チームの d2/d3）の再生で与える。AWSIM を起動しないので
+**1本 8.7-9秒**で回せ、区間 bench なら同じ問いに全周の 2.9SE が出る。
+
+⚠️ **閉ループは特定の壁を再現しない**（run77 の s=342 は 10 seed で 0/10）。
+相手は反応しないので **順位は楽観側・接触は悲観側**。指標ごとに向きが違う。
+
+詳細・妥当性の限界・判定の規律・この台が出した結論は
+**`docs/spec/surrogate-bench.md`** に分けて書いてある。**この台で A/B する前に必ず読むこと。**
+
+---
+
 ## 4. ログと rosbag の事後解析
 
 クラウドの実走ログ（`autoware(NN).log` + `rosbag2_autoware(NN).mcap`）が
