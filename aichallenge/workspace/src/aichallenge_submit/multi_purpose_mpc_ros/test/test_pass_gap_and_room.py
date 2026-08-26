@@ -337,9 +337,9 @@ def test_latch_expires_after_gate_latch_sec():
     assert 2 <= t.gate_flip_n < 12
 
 
-def test_latch_default_is_on_at_3s():
-    """既定は ON（3.0秒）。4サイト（dataclass/param/launch/compose）で一致させること。"""
-    assert TacticsConfig().gate_latch_sec == 3.0
+def test_latch_default_is_off_in_t2():
+    """T2 は既定 OFF（0.0）＝ラッチ無し。4サイトで一致させること。"""
+    assert TacticsConfig().gate_latch_sec == 0.0
 
 
 # ---------- F: 継続ゲート（着手後も側の幅を見る・2026-08-26） ----------

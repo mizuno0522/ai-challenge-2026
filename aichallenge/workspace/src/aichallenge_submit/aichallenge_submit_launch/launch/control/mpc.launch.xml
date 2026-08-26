@@ -292,7 +292,7 @@
       <!-- 【★処置】マニューバ長のあいだこの幅[m]を保つ側があるときだけ着手する。0.0 で無効。
            2.50 = 実測の接触距離1.85 + 自車半幅0.65。影計測: 拒否13.7秒・発進窓0.0秒・89%が通れない帯。 -->
       <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
-      <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 3.0)" type="float"/>
+      <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 0.0)" type="float"/>
       <param name="pass_len_min_m" value="$(env MPPI_PASS_LEN_MIN 8.0)" type="float"/>
       <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD false)" type="bool"/>
       <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 3.0)" type="float"/>
