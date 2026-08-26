@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""高速サロゲート: AWSIM 抜きで **本物の RaceTactics + MPPI** を回す（決勝ブランチの土台）。
+
+    python3 surrogate.py race  <run.npz> [--t-max 330] [--tset k=v ...] [--mset k=v ...] [--seed 0] [--json out]
+    python3 surrogate.py replay <run.npz> [--tset k=v ...]      # 記録した自車軌跡を流し戦術層の判断だけ再生（検算用）
+
+設計（[[replay_harness_fixes_only_the_rivals]] と同じ思想・ただし ROS も AWSIM も無い）:
+  * 相手 = クラウド bag の /v2x を再生（extract_race.py の npz）。反応しない。
+  * 自車 = scripts/mppi_overtake_iso.py と同じ plant（後輪基準の自転車モデル・ワイヤ 1.639×実現 0.515・τ0.25・加速上限 0.5）
+  * 参照線/幅 = load_ref()（t48 + 占有格子のレイ）＝ノードと同じ作り
+  * 接触 = 4隅の壁距離（corner_clearance）と相手との中心間距離（contact_sep 1.85）
+      壁: 罰 1.39m/s×6.3秒。さらに v<0.3 が STUCK_SEC 続いたら「脱出」を固定コスト WALL_RESET_SEC で置き換えて線へ戻す
+          （escape_executor は ROS 依存なので v1 では持たない。⚠️ 脱出の質はここでは測れない）
+      相手: 罰 1.39m/s×10秒（AWSIM の追突罰と同じ長さ）
+  * 時間軸 = bag の秒。自車は bag の「動き出し」で発進する（相手の再生と位相を合わせる）
+⚠️ 絶対秒は較正していない。**同じ npz・同じ seed で設定だけ振ったときの優劣**を見る道具。
+"""
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+_PKG = Path(__file__).resolve().parents[3] / "workspace/src/aichallenge_submit/multi_purpose_mpc_ros"
+sys.path.insert(0, str(_PKG))
+sys.path.insert(0, str(_PKG / "scripts"))
+from mppi_overtake_iso import (load_ref, corner_clearance,            # noqa: E402
+                               WIRE_GAIN, REALIZE_RATIO, STEER_TAU,
+                               PENALTY_SPEED, PENALTY_SEC)
+from multi_purpose_mpc_ros.core.mppi import MPPI, MPPIConfig            # noqa: E402
+from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig  # noqa: E402
+
+CONTACT_SEP = 1.85          # [m] 中心間の接触距離（実測 [[abeam_stall_is_contact_penalty]]）
+RIVAL_PENALTY_SEC = 10.0    # [s] 追突罰
+WALL_CLEAR_CONTACT = 0.05   # [m] 4隅の壁距離がこれ以下で壁接触
+STUCK_SEC = 3.0             # [s] v<0.3 がこれだけ続いたら詰み
+WALL_RESET_SEC = 12.0       # [s] 詰みの固定コスト（脱出の代役。実測の脱出 1 回は 5-30 秒）
+PLANT_A_MAX = 0.5           # [m/s^2] AWSIM 実測の加速（[[stopping_costs_15_seconds]]）
+DT = 1.0 / 30.0
+
+
+# ノードが declare_parameter で上書きしている値（Explore の調査 2026-08-26）
+NODE_TACTICS = dict(overlap_active_m=3.0, lane_pick_m=10.0, lane_room_aware=True,
+                    stalled_lead_floor_skip=1.2, pass_gate_need=2.50, gate_latch_sec=3.0,
+                    trigger_dist=14.0, lookahead=20.0, stalk_dist=18.0, pass_clearance=1.7,
+                    max_offset=2.5, stalk_offset=0.8, kappa_max=0.20, kappa_hard_max=0.28)
+NODE_MPPI = dict(v_cmd_max=12.5, rollout_a_max=0.50,
+                 steer_realize_gain=REALIZE_RATIO * WIRE_GAIN, steer_tau=STEER_TAU)
+
+
+def _kv(pairs):
+    out = {}
+    for p in pairs or []:
+        k, v = p.split("=", 1)
+        try:
+            out[k] = json.loads(v)
+        except json.JSONDecodeError:
+            out[k] = v
+    return out
+
+
+def _project(ref, x, y):
+    wp = int(ref.grid.query(np.array([x]), np.array([y]))[0])
+    dx, dy = x - ref.x[wp], y - ref.y[wp]
+    lat = math.cos(ref.psi[wp]) * dy - math.sin(ref.psi[wp]) * dx
+    return wp, float(ref.s[wp]), lat
+
+
+class RivalReplay:
+    """npz の相手を時刻 t[bag 秒] で返す。速度は 0.2 秒差分 + ノードと同じ 50/50 平滑。"""
+
+    def __init__(self, d):
+        self.t = d["riv_t"]
+        self.xy = d["riv_xy"]          # (N, M, 2)
+        self.M = self.xy.shape[1]
+        self._v = np.zeros((self.M, 2))
+
+    def at(self, t):
+        k = int(np.searchsorted(self.t, t))
+        k = min(max(k, 1), len(self.t) - 1)
+        k0 = int(np.searchsorted(self.t, t - 0.2))
+        k0 = min(max(k0, 0), k - 1)
+        dt = max(self.t[k] - self.t[k0], 1e-3)
+        out = []
+        for j in range(self.M):
+            x, y = self.xy[k, j]
+            if not np.isfinite(x):
+                continue
+            x0, y0 = self.xy[k0, j]
+            if np.isfinite(x0):
+                v = np.array([(x - x0) / dt, (y - y0) / dt])
+                self._v[j] = 0.5 * self._v[j] + 0.5 * v
+            out.append((float(x), float(y), float(self._v[j, 0]), float(self._v[j, 1])))
+        return out
+
+
+def _ego_start(d):
+    """bag の「動き出し」: |v|>0.5 になった最初のサンプル。"""
+    v = d["ego_v"]
+    k = int(np.argmax(np.abs(v) > 0.5))
+    return float(d["ego_t"][k]), float(d["ego_x"][k]), float(d["ego_y"][k]), float(d["ego_yaw"][k])
+
+
+def build(tset, mset, seed):
+    ref = load_ref()
+    tcfg = TacticsConfig(**{**NODE_TACTICS, **tset})
+    mcfg = MPPIConfig(**{**NODE_MPPI, "seed": seed, **mset})
+    return ref, tcfg, mcfg
+
+
+def race(npz, t_max, tset, mset, seed, laps_goal=6):
+    d = np.load(npz)
+    ref, tcfg, mcfg = build(tset, mset, seed)
+    mppi = MPPI(mcfg, ref)
+    tac = RaceTactics(tcfg)
+    rivals_src = RivalReplay(d)
+    total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+
+    t0, x, y, yaw = _ego_start(d)
+    state = np.array([x, y, yaw, 0.0])
+    d_real = 0.0
+    t = t0
+    s_prev = _project(ref, x, y)[1]
+    s_unwrapped = 0.0
+    laps = 0.0
+    penalty_left = 0.0
+    stuck_t = 0.0
+    events = []          # (t_rel, s, kind, detail)
+    ledger = dict(wall=0, rival=0, stuck=0, pin_sec=0.0, reset_sec=0.0)
+    last_state = tac.state
+    v_hist = []
+    finish_t = None
+
+    while t - t0 < t_max:
+        wp, s_now, lat = _project(ref, state[0], state[1])
+        head = (state[2] - ref.psi[wp] + math.pi) % (2 * math.pi) - math.pi
+        rivals = rivals_src.at(t)
+        v_corner = float(mppi.v_target_ref[wp])
+        cap, offset, _ = tac.update(ref, state, lat, head, rivals, DT, v_corner)
+        if tac.state != last_state:
+            events.append((round(t - t0, 2), round(s_now, 1), "state", f"{last_state}->{tac.state} off={offset:+.2f}"))
+            if tac.state == RaceTactics.OVERTAKE and tac.commit_log:
+                events.append((round(t - t0, 2), round(s_now, 1), "commit", tac.commit_log))
+            last_state = tac.state
+        steer, accel, _ = mppi.solve(state, rivals or None, lateral_offset=offset,
+                                     speed_cap=cap, steer0=d_real, lane=tac.lane)
+        # ---- plant ----
+        if penalty_left > 0.0:
+            penalty_left -= DT
+            ledger["pin_sec"] += DT
+            v_cap = PENALTY_SPEED
+        else:
+            v_cap = float("inf")
+        v = max(0.0, state[3] + min(accel, PLANT_A_MAX) * DT)
+        v = min(v, v_cap)
+        d_tgt = REALIZE_RATIO * (steer * WIRE_GAIN)
+        d_real = d_real + (d_tgt - d_real) * min(1.0, DT / STEER_TAU)
+        psi = state[2] + v * math.tan(d_real) / mcfg.length * DT
+        state = np.array([state[0] + v * math.cos(psi) * DT,
+                          state[1] + v * math.sin(psi) * DT, psi, v])
+        v_hist.append(v)
+        # ---- contacts ----
+        if penalty_left <= 0.0:
+            if corner_clearance(state[0], state[1], state[2]) <= WALL_CLEAR_CONTACT:
+                ledger["wall"] += 1
+                penalty_left = PENALTY_SEC
+                events.append((round(t - t0, 2), round(s_now, 1), "wall", f"lat={lat:+.2f} v={v:.1f} state={tac.state}"))
+            else:
+                for rx, ry, _, _ in rivals:
+                    if math.hypot(rx - state[0], ry - state[1]) < CONTACT_SEP:
+                        ledger["rival"] += 1
+                        penalty_left = RIVAL_PENALTY_SEC
+                        events.append((round(t - t0, 2), round(s_now, 1), "rival", f"lat={lat:+.2f} v={v:.1f} state={tac.state}"))
+                        break
+        # ---- stuck -> fixed-cost reset onto the line ----
+        stuck_t = stuck_t + DT if (v < 0.3 and t - t0 > 5.0) else 0.0
+        if stuck_t >= STUCK_SEC:
+            ledger["stuck"] += 1
+            ledger["reset_sec"] += WALL_RESET_SEC
+            events.append((round(t - t0, 2), round(s_now, 1), "stuck", f"reset +{WALL_RESET_SEC:.0f}s"))
+            state = np.array([float(ref.x[wp]), float(ref.y[wp]), float(ref.psi[wp]), 0.0])
+            d_real = 0.0
+            stuck_t = 0.0
+            penalty_left = 0.0
+            t += WALL_RESET_SEC
+        # ---- progress ----
+        ds = s_now - s_prev
+        if ds < -total_s / 2:
+            ds += total_s
+        elif ds > total_s / 2:
+            ds -= total_s
+        s_unwrapped += ds
+        s_prev = s_now
+        laps = s_unwrapped / total_s
+        t += DT
+        if finish_t is None and laps >= laps_goal:
+            finish_t = t - t0
+            break
+
+    v_hist = np.array(v_hist)
+    return dict(
+        npz=str(npz), t_max=t_max, finish_t=finish_t, laps=round(laps, 3),
+        progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
+        v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),
+        ledger=ledger, commits=[e for e in events if e[2] == "commit"],
+        events=events, tset=tset, mset=mset, seed=seed)
+
+
+def replay(npz, tset):
+    """記録した自車軌跡を 30Hz で流し、戦術層の遷移だけ再生する（検算: 🎯 の s とログを突き合わせる）。"""
+    d = np.load(npz)
+    ref, tcfg, _ = build(tset, {}, 0)
+    tac = RaceTactics(tcfg)
+    rivals_src = RivalReplay(d)
+    mppi_v = MPPI(MPPIConfig(**NODE_MPPI, num_samples=8, horizon=5), ref).v_target_ref
+    T = d["ego_t"]
+    grid_t = np.arange(T[0], T[-1], DT)
+    xs = np.interp(grid_t, T, d["ego_x"]); ys = np.interp(grid_t, T, d["ego_y"])
+    vs = np.interp(grid_t, T, d["ego_v"])
+    yaw_u = np.unwrap(d["ego_yaw"]); yaws = np.interp(grid_t, T, yaw_u)
+    last = tac.state
+    out = []
+    for t, x, y, yaw, v in zip(grid_t, xs, ys, yaws, vs):
+        wp, s_now, lat = _project(ref, x, y)
+        head = (yaw - ref.psi[wp] + math.pi) % (2 * math.pi) - math.pi
+        rivals = rivals_src.at(t)
+        tac.update(ref, np.array([x, y, yaw, v]), lat, head, rivals, DT, float(mppi_v[wp]))
+        if tac.state != last:
+            out.append((round(float(t), 1), round(s_now, 1), f"{last}->{tac.state}",
+                        tac.commit_log if tac.state == RaceTactics.OVERTAKE else ""))
+            last = tac.state
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["race", "replay"])
+    ap.add_argument("npz")
+    ap.add_argument("--t-max", type=float, default=330.0)
+    ap.add_argument("--tset", nargs="*")
+    ap.add_argument("--mset", nargs="*")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--json")
+    a = ap.parse_args()
+    if a.mode == "replay":
+        for row in replay(a.npz, _kv(a.tset)):
+            print(*row)
+        return
+    r = race(a.npz, a.t_max, _kv(a.tset), _kv(a.mset), a.seed)
+    print(f"finish={r['finish_t']} laps={r['laps']} v_mean={r['v_mean']:.2f} v<4={r['v_lt4_sec']:.1f} "
+          f"v<1={r['v_lt1_sec']:.1f} ledger={r['ledger']}")
+    for e in r["events"]:
+        print("  ", *e)
+    if a.json:
+        Path(a.json).write_text(json.dumps(r, ensure_ascii=False, indent=1))
+
+
+if __name__ == "__main__":
+    main()
