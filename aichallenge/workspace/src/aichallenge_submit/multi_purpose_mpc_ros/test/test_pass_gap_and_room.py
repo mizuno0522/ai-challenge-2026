@@ -798,3 +798,67 @@ def test_near_gate_is_off_by_default():
     assert _in_overtake(t, wide, _PASSABLE)
     _drive_on(t, _graded_ref(wide_until=10), _PASSABLE, n=20)
     assert t.gate_hold_n == 0
+
+
+# ---------- K: 着手の地図禁止帯（窓では塞げない型・2026-08-27） ----------
+#
+# クラウド直近6本のうち2本（run77 29秒・run85 34秒）が同じ場所で壁＝予選で一番大きい
+# 単独の失点源。着手時点の判断は正しく（room_gate 2.60-3.20）、害は 20-170m 後に出る。
+# 窓 L を伸ばす案は m 単位で不安定（崩れが窓の 1m / 1.8m 外）で bench でも不採用だった。
+# ⚠️ 既存の `overtake_forbid_s_min/max`（racing.yaml 235-295）は **bt_navigator にしかなく、
+#    MPPI 下では影**（bt_tactics_are_a_shadow_under_mppi）。帯も 235-295 で別物。
+
+
+def test_ban_band_parsing():
+    t = RaceTactics(TacticsConfig())
+    assert t._parse_bands("290-345") == [(290.0, 345.0)]
+    assert t._parse_bands(" 290-345 , 10-20 ") == [(290.0, 345.0), (10.0, 20.0)]
+    assert t._parse_bands("") == []
+    assert t._parse_bands("こわれた") == []          # 読めない指定は捨てる
+    assert t._parse_bands("290-345,こわれた") == [(290.0, 345.0)]   # ★読めたものは残す
+
+
+def test_ban_band_membership_including_wrap():
+    t = RaceTactics(TacticsConfig(commit_ban_s="290-345"))
+    assert t._in_ban(290.0) and t._in_ban(320.0) and t._in_ban(345.0)
+    assert not t._in_ban(289.9) and not t._in_ban(345.1)
+    w = RaceTactics(TacticsConfig(commit_ban_s="340-10"))   # 折り返しをまたぐ帯
+    assert w._in_ban(341.0) and w._in_ban(5.0) and w._in_ban(0.0)
+    assert not w._in_ban(200.0)
+
+
+def test_ban_band_blocks_the_commit():
+    """帯の中では着手しない。見送り理由に `禁止帯` が出る。"""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_ban_s="0-30"))
+    wide, _, _ = _refs()
+    state = np.array([10.0, 0.0, 0.0, 5.0])      # 自車 s=10 ＝ 帯の中
+    out = None
+    for _ in range(30):
+        out = t.update(wide, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    assert t.state == t.FOLLOW                   # ★着手しない
+    assert t.commit_n == 0
+    assert "禁止帯" in out[2]
+    assert t.commit_ban_sec > 0.0                # ★陽性対照
+
+
+def test_ban_band_outside_is_unchanged():
+    """帯の外では従来どおり着手する（既定は空文字＝挙動不変）。"""
+    assert TacticsConfig().commit_ban_s == ""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_ban_s="290-345"))
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)         # 自車 s=10 は帯の外
+    assert t.commit_ban_sec == 0.0
+
+
+def test_ban_band_does_not_fold_an_existing_overtake():
+    """⚠️ 帯の手前で着手済みのものは畳まない（畳みは足さない仕様）。"""
+    import numpy as np
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50))   # まず帯なしで着手させる
+    wide, _, _ = _refs()
+    assert _in_overtake(t, wide, _RIVALS)
+    t._ban_bands = t._parse_bands("0-30")         # 走行中に帯へ入ったのと同じ状況
+    state = np.array([10.0, 0.0, 0.0, 5.0])
+    for _ in range(10):
+        t.update(wide, state, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    assert t.state == t.OVERTAKE                  # ★続ける
