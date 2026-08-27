@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# 3台/4台構成の soak（2026-08-27・`ay_max` 15.0 の投入前確認）。
+#
+#   CARS=3 ORDER="new base new base" aichallenge/utils/multicar_soak.sh
+#
+# 【なぜ A/B の形にするか】「問題ないか」は基準が無いと読めない。壁も接触も
+# 交通の引き当てで大きく振れるので、同じビルドで `MPPI_AY_MAX` だけ入れ替える。
+# new=15.0（提出予定）/ base=11.5（現行）。
+#
+# ⚠️ **制御周期を必ず見ること。** 3台を1台のPCで回すと 40Hz→13.6Hz まで落ちた実績が
+#    あり（Makefile:104）、4台はさらに重い。**30Hz 未満の走行は比較に使えない。**
+set -u
+cd "$(dirname "$0")/../.." || exit 1
+
+CARS=${CARS:-3}
+ORDER=${ORDER:-"new base"}
+DEADLINE=${DEADLINE:-900}
+SETTLE=${SETTLE:-15}
+STAMP=$(date +%Y%m%d-%H%M%S)
+MANIFEST=${MANIFEST:-"output/soak_${CARS}car_${STAMP}.manifest"}
+[ -f "$MANIFEST" ] || : >"$MANIFEST"
+echo "manifest: $MANIFEST  (CARS=$CARS, ORDER=$ORDER)"
+
+run_one() { # $1 = ラベル, $2 = ay_max
+    local lab=$1 val=$2 RUN LOG start marker
+    make down >/dev/null 2>&1
+    sleep 8
+    marker=$(mktemp)   # 孤児ディレクトリを掴まないための目印（up より前に作る）
+    MPPI_AY_MAX="$val" make qualify "CARS=${CARS}" "NPCS=${CARS}" >/dev/null 2>&1
+
+    RUN=""; start=$(date +%s)
+    while [ -z "$RUN" ]; do
+        RUN=$(find output -maxdepth 1 -mindepth 1 -type d \
+            -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
+            -newer "$marker" -printf '%T@ %f\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2)
+        [ $(($(date +%s) - start)) -gt 300 ] && break
+        [ -z "$RUN" ] && sleep 10
+    done
+    rm -f "$marker"
+    if [ -z "$RUN" ]; then
+        echo "  ⚠️ 走行ディレクトリが出来なかった"
+        printf '%s\t?\tay=%s\thz=?\tlaps=?\n' "$lab" "$val" >>"$MANIFEST"; return
+    fi
+    LOG="output/${RUN}/d1/autoware.log"
+
+    while true; do
+        [ -f "output/${RUN}/d1/result-summary.json" ] && break
+        [ -f "output/${RUN}/result-summary.json" ] && break
+        [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
+        sleep 15
+    done
+    sleep "$SETTLE"
+    make down >/dev/null 2>&1
+
+    local hz laps pos
+    hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' |
+        sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
+    read -r laps pos <<<"$(python3 -c "
+import json,glob
+f=glob.glob('output/${RUN}/*result-summary.json')+glob.glob('output/${RUN}/d1/result-summary.json')
+try:
+    o=json.load(open(f[0]))
+    v=[x for x in o['vehicles'] if x.get('vehicle_number')==1][0]
+    print(v.get('lap_count',0), v.get('final_position','?'))
+except Exception:
+    print(0,'?')" 2>/dev/null)"
+    printf '%s\t%s\tay=%s\thz=%s\tlaps=%s\tpos=%s\n' \
+        "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${pos:-?}" >>"$MANIFEST"
+    echo "  -> ${lab}(ay=${val})  ${RUN}  ${hz:-?}Hz  ${laps}周  順位${pos}"
+    if [ -n "${hz-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
+        echo "     ⚠️ 30Hz未満。この走行は比較に使えない（CPU 飽和）"
+    fi
+}
+
+for lab in $ORDER; do
+    case "$lab" in
+    new) run_one new 15.0 ;;
+    base) run_one base 11.5 ;;
+    *) echo "不明: $lab"; exit 2 ;;
+    esac
+done
+column -t -s$'\t' "$MANIFEST"
