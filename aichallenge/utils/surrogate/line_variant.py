@@ -23,13 +23,17 @@ from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGri
 
 
 def offset_profile(s, knots, total):
-    """節点を周期的に線形補間して各 s の横オフセットを返す。節点が無ければ 0。"""
+    """節点を周期的に**3 次スプライン**で補間して各 s の横オフセットを返す（折れ線だと d'' が節点で発散する）。"""
     if not knots:
         return np.zeros_like(s)
     ks = np.array(sorted(knots), dtype=float)
     xs = np.concatenate([ks[:, 0] - total, ks[:, 0], ks[:, 0] + total])
     ys = np.concatenate([ks[:, 1], ks[:, 1], ks[:, 1]])
-    return np.interp(s, xs, ys)
+    try:
+        from scipy.interpolate import CubicSpline
+        return CubicSpline(xs, ys, bc_type="natural")(s)
+    except Exception:
+        return np.interp(s, xs, ys)
 
 
 def shifted_ref(ref, knots):
@@ -37,8 +41,7 @@ def shifted_ref(ref, knots):
     d = offset_profile(ref.s, knots, total)
     x = ref.x - np.sin(ref.psi) * d
     y = ref.y + np.cos(ref.psi) * d
-    if not np.any(d):
-        return ref                       # ずらし無しは base と同一（陽性対照）
+    # ⚠️ ずらし無しでも曲率は数値微分で作る（変種と base を同じ作りにするため）。幅・座標は元と同一。
     # 方位・曲率は「元の値 ＋ ずらしによる差分」（勾配で作り直すと base とずれるため）。
     def geom(px, py):
         gx = np.gradient(px); gy = np.gradient(py)
@@ -46,8 +49,22 @@ def shifted_ref(ref, knots):
         return p, np.gradient(p) / np.maximum(dd, 0.3)
     p0, k0 = geom(ref.x, ref.y); p1, k1 = geom(x, y)
     psi = ref.psi + (p1 - p0)
-    # 曲率は平行曲線の式 κ' = κ/(1 − d·κ)（左が正・内側へ寄せると増える）。数値微分は雑音が大きく符号も csv と逆。
-    kappa = np.clip(ref.kappa / np.clip(1.0 - d * ref.kappa, 0.3, None), -0.575, 0.575)
+    # 曲率は実行時（ReferencePath._construct_path）と同じ作り: x,y を ±2 点の移動平均 → psi=atan2(次点−現点) →
+    # kappa = wrap(Δpsi)/ds。平行曲線の式 κ/(1−dκ) は d が一定のときだけで、節点ごとに違う量ずらす「うねり」の
+    # 曲率（d'' の項）が抜ける（ピアの指摘・A=1m L=12m で +0.27）。符号は csv と合わせる（base で相関を取る）。
+    def node_kappa(px, py):
+        n = len(px); k = 1               # 1m 刻みの ±1 点 ≈ 実行時の 0.6m 刻み ±2 点
+        sx = np.array([np.mean(np.take(px, range(i - k, i + k + 1), mode="wrap")) for i in range(n)])
+        sy = np.array([np.mean(np.take(py, range(i - k, i + k + 1), mode="wrap")) for i in range(n)])
+        nx = np.roll(sx, -1) - sx; ny = np.roll(sy, -1) - sy
+        p = np.arctan2(ny, nx); dp = (p - np.roll(p, 1) + math.pi) % (2 * math.pi) - math.pi
+        return dp / np.maximum(np.hypot(nx, ny), 0.3)
+    kn = node_kappa(x, y)
+    # 符号は csv（左が正の規約・数値微分は全域で逆符号だった）、大きさは数値微分（うねりの d'' を含む）
+    sgn = np.where(np.abs(ref.kappa) > 1e-3, np.sign(ref.kappa), -np.sign(kn))
+    kappa = np.clip(sgn * np.abs(kn), -0.575, 0.575)
+    seam = 3                                                    # 継ぎ目（最終点が先頭と 0.085m の重複）は csv の値で置く
+    kappa[:seam] = ref.kappa[:seam]; kappa[-seam:] = ref.kappa[-seam:]
     s = ref.s.copy()   # 弧長は元の s を保つ（帯・窓のラベルを揃える。局所の伸縮は数%で無視）
     ub = np.array([free_distance(x[i], y[i], psi[i], +1.0) for i in range(len(x))])
     lb = -np.array([free_distance(x[i], y[i], psi[i], -1.0) for i in range(len(x))])
