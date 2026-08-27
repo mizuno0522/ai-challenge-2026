@@ -26,15 +26,29 @@ SPACES = {
                  ("t_lookahead", 19.0, 26.0), ("m_w_prog", 0.5, 3.0)],
                 dict(t_min_gap=3.0, t_time_gap=0.45, t_gap_kp=0.8, t_stalk_offset=0.8, t_lookahead=20.0, m_w_prog=1.0)),
 }
+# 走行線: s=70 の入替わり帯の節点（左が正・±1.2m）。decode で 'line=s:d;...' に畳む
+SPACES["line70"] = ([(f"l_{sk}", -1.2, 1.2) for sk in (56, 62, 68, 74, 80, 86)],
+                    {f"l_{sk}": 0.0 for sk in (56, 62, 68, 74, 80, 86)})
+SPACES["line3"] = ([(f"l_{sk}", -1.2, 1.2) for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)],
+                   {f"l_{sk}": 0.0 for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)})
 SPACE, DEFAULTS = SPACES["gate"]
 WALL_M, RIVAL_M = 15.0, 10.0
 
 
 def decode(z):
     tset, mset = {}, {}
+    knots = []
     for (name, lo, hi), zi in zip(SPACE, z):
         v = lo + (hi - lo) * (0.5 * (np.tanh(zi) + 1.0))
-        (tset if name.startswith("t_") else mset)[name[2:]] = float(v)
+        if name.startswith("l_"):
+            knots.append((float(name[2:]), round(float(v), 2)))
+        else:
+            (tset if name.startswith("t_") else mset)[name[2:]] = float(v)
+    if knots:
+        # 帯の外は 0 に戻す節点を足す（帯の端の ±6m）
+        ss = sorted(k[0] for k in knots)
+        extra = [(ss[0] - 6.0, 0.0), (ss[-1] + 6.0, 0.0)]
+        tset["line"] = ";".join(f"{a}:{b}" for a, b in sorted(knots + extra))
     return tset, mset
 
 

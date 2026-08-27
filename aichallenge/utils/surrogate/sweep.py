@@ -25,6 +25,8 @@ def parse_arm(s):
         return tset, mset
     for kv in s.split(","):
         k, v = kv.split("=", 1)
+        if k == "line":                     # 'line=s:d;s:d' は ';' 区切りなので ',' 分割の影響を受けない
+            tset["line"] = v; continue
         try:
             v = json.loads(v)
         except json.JSONDecodeError:

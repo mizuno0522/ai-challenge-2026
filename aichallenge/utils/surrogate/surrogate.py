@@ -176,6 +176,11 @@ def _ego_start(d, start_t=None):
 
 def build(tset, mset, seed):
     ref = load_ref()
+    tset = dict(tset)
+    line = tset.pop("line", None)          # 走行線の変種（line_variant.load_knots の形式）
+    if line:
+        from line_variant import shifted_ref, load_knots
+        ref = shifted_ref(ref, load_knots(line))
     tcfg = TacticsConfig(**{**NODE_TACTICS, **tset})
     mcfg = MPPIConfig(**{**NODE_MPPI, "seed": seed, **mset})
     return ref, tcfg, mcfg
