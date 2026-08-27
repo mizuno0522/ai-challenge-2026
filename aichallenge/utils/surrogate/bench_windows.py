@@ -47,7 +47,7 @@ def one(a):
     r = race(npz, t_max, tset, mset, seed, start_t=start_t)
     ev = r["events"]
     return dict(arm=arm, npz=Path(npz).stem, win=name, seed=seed, laps=r["laps"], prog_m=round(r["laps"] * 345.0, 1),
-                wall=r["ledger"]["wall"], rival=r["ledger"]["rival"], v_lt4=r["v_lt4_sec"], sec=round(time.time() - t0, 1),
+                wall=r["ledger"]["wall"], rival=r["ledger"]["rival"], stuck=r["ledger"]["stuck"], pin_sec=round(r["ledger"]["pin_sec"], 1), v_lt4=r["v_lt4_sec"], sec=round(time.time() - t0, 1),
                 wall_s=[e[1] for e in ev if e[2] == "wall"], rival_s=[e[1] for e in ev if e[2] == "rival"],
                 commit_s=[e[1] for e in ev if e[2] == "commit"],
                 sep_median=r.get("sep_median"), sep_lt185=r.get("sep_lt185"), sep_n=r.get("sep_n", 0))
