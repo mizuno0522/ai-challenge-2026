@@ -33,6 +33,20 @@ SPACES["line70"] = ([("l_56", -4.0, 1.0), ("l_62", -4.0, 1.0), ("l_68", -2.8, 2.
                     {f"l_{sk}": 0.0 for sk in (56, 62, 68, 74, 80, 86)})
 SPACES["line3"] = ([(f"l_{sk}", -1.2, 1.2) for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)],
                    {f"l_{sk}": 0.0 for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)})
+
+def _line_space(knots, cap=2.8, safe=1.15):
+    """節点の実行可能域を地図（base の ub/lb）から出す: [lb+safe, ub−safe] を ±cap で切る（左が正）。"""
+    import numpy as np
+    from mppi_overtake_iso import load_ref
+    ref = load_ref(); sp = []
+    for sk in knots:
+        i = int(np.argmin(np.abs(ref.s - sk)))
+        sp.append((f"l_{sk}", max(float(ref.lb[i]) + safe, -cap), min(float(ref.ub[i]) - safe, cap)))
+    return (sp, {f"l_{sk}": 0.0 for sk in knots})
+
+
+# 帯を広げた版（ピア案: 境界の d'' を緩める）。節点 44-98 の 10 点
+SPACES["line70w"] = _line_space((44, 50, 56, 62, 68, 74, 80, 86, 92, 98))
 SPACE, DEFAULTS = SPACES["gate"]
 WALL_M, RIVAL_M = 15.0, 10.0
 
