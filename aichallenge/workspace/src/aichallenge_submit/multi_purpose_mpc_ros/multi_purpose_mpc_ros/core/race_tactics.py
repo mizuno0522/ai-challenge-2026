@@ -362,7 +362,21 @@ class TacticsConfig:
     #    **出せる速度**を見る。ここは「**現に追いつけているか**」で自車の実速度を見る。
     #    run77 は gain 2.6 で通るが rel 1.4 ＝ 現に追いつけていない、が今日の実測。
     # ⚠️ 遅い相手（d3・止まった車）は rel が大きいので自然に通る。ラップ1の d3 パスは殺さない。
-    commit_rel_min_mps: float = 0.0
+    # 【★2026-08-27 更新: 「同速」ではなく「走行中の相手に少しだけ速い」が失敗帯】
+    # 実ログ9本の 🎯 70件に、bag で「20秒内に相手が自車の 3m 後ろへ」を当てた実測:
+    #     相手速度 [0,2)   n=15  抜けた **100%**  rel中央 +5.3   ← d3・止まった車
+    #              [2,4)   n=13       **92%**          +5.0
+    #              [5.5,6) n=12        67%            +2.7   ← 走行中の d2
+    #              [6,6.5) n=12        50%            +2.0
+    #              [6.5,7) n= 6        50%            +1.7
+    #     rel 帯 [1.5,2.5) は **12件中 3件（25%）しか抜けず**、失点直結の
+    #     run77 s=171(rel 2.2)・run85 s=298(1.8-2.4)・run87 s=224(1.5) が**全部ここ**。
+    # ＝ 見送るべきは「**相手が走行中（≥5.5）で、かつ少ししか速くない（rel<2.5）**」。
+    # ⚠️ `rel < 閾` **だけ**で切ってはいけない。遅い相手の後ろで**自車が失速している**ときも
+    #    rel は小さくなる（楔ハーネスで実測: lead 1.5m/s の後ろで畳んで総秒 +148秒）。
+    #    `commit_rival_min_mps` が無いと、**抜くべき場面（遅い車の後ろ）を止めてしまう**。
+    commit_rel_min_mps: float = 0.0   # [m/s] 0.0 でこの機構ごと無効（既定＝挙動不変）
+    commit_rival_min_mps: float = 0.0  # [m/s] 相手がこれ未満なら見送らない（0.0 ＝ 相手で絞らない）
     commit_rel_sec: float = 1.0    # [s] rel が閾以上で続くべき秒（1 tick の雑音で着手しない）
     commit_rel_hyst: float = 0.3   # [m/s] 一度「足りている」と見たら 閾−これ まで保つ
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
@@ -1305,8 +1319,9 @@ class RaceTactics:
             thr = cfg.commit_rel_min_mps - (
                 cfg.commit_rel_hyst if self._commit_rel_t > 0.0 else 0.0)
             self._commit_rel_t = self._commit_rel_t + dt if rel_raw >= thr else 0.0
-            if self._commit_rel_t < cfg.commit_rel_sec:
-                reasons.append(f"速度差不足(rel={rel_raw:+.1f})")
+            if self._commit_rel_t < cfg.commit_rel_sec \
+                    and rival_speed >= cfg.commit_rival_min_mps:
+                reasons.append(f"速度差不足(rel={rel_raw:+.1f} 相手={rival_speed:.1f})")
                 self.commit_rel_block_sec += dt
         if self._ban_bands and self._in_ban(ego_s) \
                 and rival_speed >= cfg.commit_ban_rival_min:

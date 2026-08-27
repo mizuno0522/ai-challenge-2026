@@ -994,7 +994,8 @@ def _run(t, ref, rivals, n, ego_v, dt=0.2):
 
 def test_commit_rel_blocks_a_same_speed_rival():
     """★相手 6.5・自車 7.0（rel 0.5）・幅十分 → 着手しない。"""
-    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=1.5))
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=1.5,
+                                  commit_rival_min_mps=5.5))
     out = _run(t, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
     assert t.state == t.FOLLOW and t.commit_n == 0
     assert "速度差不足" in out[2]
@@ -1028,3 +1029,34 @@ def test_commit_rel_off_by_default():
     _run(t, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
     assert t.state == t.OVERTAKE                    # 止まらない＝現行の挙動
     assert t.commit_rel_block_sec == 0.0
+
+
+def test_commit_rel_needs_the_rival_to_be_moving():
+    """★遅い相手の後ろで**自車が失速**していても見送らない（`commit_rival_min_mps`）。
+
+    ⚠️ これが無いと、`rel < 閾` だけで「抜くべき場面（遅い車の後ろ）」を止めてしまう。
+    楔ハーネスの実測: lead 1.5m/s の後ろで畳んで総秒 +148秒。
+    実ログ 70件でも 相手 [0,2) は **100% 抜けている**＝止める理由が無い。
+    """
+    # 相手 2.0・自車 4.0 → rel 2.0（閾 2.5 未満）だが相手は 5.5 未満
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=2.5,
+                                  commit_rival_min_mps=5.5))
+    _run(t, _rel_ref(), [(20.0, 1.0, 2.0, 0.0)], n=30, ego_v=4.0)
+    assert t.state == t.OVERTAKE                    # ★着手する
+    assert t.commit_rel_block_sec == 0.0
+
+
+def test_commit_rel_alone_would_block_the_slow_rival():
+    """⚠️ 逆に `commit_rival_min_mps=0.0`（相手で絞らない）だと、同じ場面を止めてしまう。
+
+    この試験は**罠の記録**。`commit_rel_min_mps` を単独で使わないこと。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=2.5,
+                                  commit_rival_min_mps=0.0))
+    _run(t, _rel_ref(), [(20.0, 1.0, 2.0, 0.0)], n=30, ego_v=4.0)
+    assert t.state == t.FOLLOW                      # ★止まってしまう（望ましくない）
+    assert t.commit_rel_block_sec > 0.0
+
+
+def test_commit_rival_min_default():
+    assert TacticsConfig().commit_rival_min_mps == 0.0
