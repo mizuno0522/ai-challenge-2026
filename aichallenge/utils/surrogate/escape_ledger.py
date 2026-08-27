@@ -45,7 +45,7 @@ def main():
             mw = RX_SW.search(ln)
             if mw:
                 a, b, sec, trav = mw.group(1), mw.group(2), float(mw.group(3)), float(mw.group(4))
-                cur["sw"].append((a, b, sec, trav))
+                cur["sw"].append((a, b, sec, trav, t))
                 if a == "REV": cur["rev_m"] += trav
                 else: cur["fwd_m"] += trav
                 if a == "FWD" and b == "REV": cur["cycles"] += 1
@@ -66,12 +66,25 @@ def main():
                 if vv[i:i + 50].min() > 3.0:
                     out = tt[i]; break
             recover = (out - e["t"]) if out is not None else float("nan")
+            # 前進相の開始（REV->FWD の切替時刻）: そのときの実速度と、v が +0.2 を跨ぐまでの秒、前進相の長さ
+            fwd = [(sw[4], sw[2]) for sw in e["sw"] if sw[0] == "REV" and sw[1] == "FWD"]
+            fwd_end = [(sw[4], sw[2]) for sw in e["sw"] if sw[0] == "FWD"]
+            v0 = cross = flen = float("nan")
+            if fwd:
+                tf = fwd[0][0]; kf = int(np.searchsorted(T, tf)); kf = min(kf, len(T) - 1)
+                v0 = float(V[kf])
+                mm = T >= tf; tt2 = T[mm]; vv2 = V[mm]
+                idx = np.argmax(vv2 > 0.2) if (vv2 > 0.2).any() else None
+                cross = float(tt2[idx] - tf) if idx is not None else float("nan")
+                flen = fwd_end[0][1] if fwd_end else float("nan")
+            e["v0"], e["cross"], e["flen"] = v0, cross, flen
             rows.append((round(e["t"]), e["streak"], e["cycles"], round(e["rev_m"], 1), round(e["fwd_m"], 1),
-                         round(t_end - e["t"], 1), round(recover, 1), round(dmin, 1), e.get("reason", "?")))
+                         round(t_end - e["t"], 1), round(recover, 1), round(dmin, 1), e.get("reason", "?"),
+                         round(e["v0"], 2), round(e["cross"], 1), round(e["flen"], 1)))
         total += [(n,) + r for r in rows]
         print(f"run{n}: 脱出 {len(rows)} 件")
         for r in rows:
-            print(f"   t={r[0]:4d} streak={r[1]} 巡={r[2]} 後退{r[3]:4.1f}m 前進{r[4]:4.1f}m 脱出{r[5]:5.1f}s 復帰まで{r[6]:6.1f}s 相手{r[7]:5.1f}m {r[8]}")
+            print(f"   t={r[0]:4d} streak={r[1]} 巡={r[2]} 後退{r[3]:4.1f}m 前進{r[4]:4.1f}m 脱出{r[5]:5.1f}s 復帰まで{r[6]:6.1f}s 相手{r[7]:5.1f}m {r[8]:18s} FWD開始v={r[9]:+.2f} 0跨ぎ{r[10]:4.1f}s FWD相{r[11]:4.1f}s")
     if total:
         rec = np.array([r[7] for r in total], dtype=float); ok = np.isfinite(rec)
         print(f"合計 {len(total)} 件  復帰秒 中央 {np.nanmedian(rec):.1f} p90 {np.nanpercentile(rec[ok], 90):.1f} 最大 {np.nanmax(rec):.1f}  "
