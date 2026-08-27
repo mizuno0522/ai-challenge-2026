@@ -39,10 +39,10 @@ def load(bagdir):
     t, x, y, v = [], [], [], []
     with open(bag, "rb") as fh:
         r = make_reader(fh, decoder_factories=[DecoderFactory()])
-        for _, _, msg_t, msg in r.iter_decoded_messages(
+        for _, _, raw, msg in r.iter_decoded_messages(
                 topics=["/localization/kinematic_state"]):
             p = msg.pose.pose.position
-            t.append(msg_t / 1e9); x.append(p.x); y.append(p.y)
+            t.append(raw.log_time / 1e9); x.append(p.x); y.append(p.y)
             v.append(msg.twist.twist.linear.x)
     if not t:
         return None
