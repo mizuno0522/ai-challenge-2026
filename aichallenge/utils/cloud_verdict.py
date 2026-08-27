@@ -545,6 +545,33 @@ def analyse(run_dir, n):
             vmin=float(v[w].min()) if w.any() else float("nan"),
             slow=float(dt[w & (v < 3.0)].sum()) if w.any() else 0.0))
     r["hold_shadow"] = holds
+    # 【着手の見送り「速度差不足」・2026-08-27】T3（578101e）で出荷:
+    # `rival_speed >= commit_rival_min_mps(5.5)` かつ `v_ego - rival_speed < commit_rel_min_mps(2.0)`
+    # が 1.0秒 続いたら着手を見送る。実ログ 70件の正解ラベルで、この帯は **25% しか抜けていない**。
+    # ⚠️ 秒（`| 速度差不足 N秒`）は per-tick の累積なので信用してよい。
+    #    見送り理由 `速度差不足(rel=.. 相手=..)` は **solve 行（約6.7秒に1行）にしか出ない**ので、
+    #    **件数は標本間隔に支配される**（[[measurement_validity_checklist]]）。場所と rel の分布にだけ使う。
+    r["rel_block_sec"] = grab(r"速度差不足 ([0-9.]+)秒")
+    rel_skips = []
+    # ⚠️ `stamped()` は「行頭の [時刻] [node]: の**直後**」しか見ない。見送り理由は
+    #    `[mppi] solve ... 見送り[...]` の**行末**に出るので、stamped では拾えない
+    #    （注入で確認: 2件入れても 0件と出た）。行ごとに時刻と理由を別々に取る。
+    for ln in txt.split("\n"):
+        mm = re.search(r"速度差不足\(rel=([-+0-9.]+) 相手=([0-9.]+)\)", ln)
+        if not mm:
+            continue
+        mt = re.search(r"\[(1[0-9]{9}\.[0-9]+)\]", ln)
+        if not mt:
+            continue
+        ts = float(mt.group(1))
+        if not in_race(ts):
+            continue
+        tt = ts - t_bag0
+        w = (t >= tt) & (t <= tt + 12.0)
+        rel_skips.append(dict(t=tt, rel=float(mm.group(1)), v_rival=float(mm.group(2)),
+                              vmin=float(v[w].min()) if w.any() else float("nan"),
+                              slow=float(dt[w & (v < 3.0)].sum()) if w.any() else 0.0))
+    r["rel_skips"] = rel_skips
     # 【膠着秒・2026-08-25】膠着解消（相手を走路境界にする・rival_bound_m）の主指標。
     # 定義（mcap だけで出す）: v<1.5 かつ 最寄り他車の中心間 <3.0m、脱出エピソード（開始-1s〜終了+2s）の外、
     # 発進のグリッド待ち（t<20s）の外。クラウド run61 の s=169-248 の這い（相手 1.6-1.9m・50秒）がこれ。
@@ -663,6 +690,22 @@ def show(rs):
             print(f"  {str(r['run']):>16} 着手 {r['commit_n']:3d} うち帯内 {r['commit_band']:3d}   拒否行 {r['deny_n']:4d} うち帯内 {r['deny_band']:4d}"
                   f"({100*r['deny_band']/max(1,r['deny_n']):.0f}%)   着手の s: {cs}")
         print("  ゲートの戻し条件: 40秒地点の悪化 or ラップ1 d3 パス s>65 が2本続いたら OFF。帯内着手が 0 に近づくのが狙い。")
+    if any(r.get("rel_block_sec") is not None for r in rs):
+        print("\n  --- 着手の見送り「速度差不足」（T3・rel<2.0 かつ 相手>=5.5 が 1.0秒） ---")
+        print("  陽性対照: **秒 > 0** かつ **🎯着手が半減（T2 中央 ≒10 → 5 前後）・0 ではない**。")
+        print("  ⚠️ 見送り理由の件数は solve 行（約6.7秒に1行）の標本なので**絶対数は使えない**。秒と分布で読む。")
+        for r in rs:
+            if r.get("rel_block_sec") is None:
+                continue
+            sk = r.get("rel_skips") or []
+            hit = sum(1 for x in sk if x["slow"] >= 2.0)
+            print(f"  {str(r['run']):>16} 速度差不足 **{r['rel_block_sec']:.1f}秒**  "
+                  f"🎯着手 {r.get('commit_n', 0):3d}  見送り行 {len(sk):3d}"
+                  + (f"  うち直後12秒に v<3 が2秒以上 {hit}" if sk else ""))
+            for x in sk[:6]:
+                print(f"      t={x['t']:6.1f}s rel={x['rel']:+.1f} 相手={x['v_rival']:.1f}m/s "
+                      f"→ 直後12秒 v_min {x['vmin']:.1f}  v<3 {x['slow']:.1f}s"
+                      + ("  ★見送った先で詰まった" if x["slow"] >= 2.0 else ""))
     if any(r.get("hold_shadow") for r in rs):
         print("\n  --- 継続ゲートの影（🛑影・指令は変えない）: 畳むはずだった場所と、その後12秒 ---")
         print("  ⚠️ 影の回数は**上界**。実際に ON にすると畳んだ後は着手し直すまで評価されないので減る。")
