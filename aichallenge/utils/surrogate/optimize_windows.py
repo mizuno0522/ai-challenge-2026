@@ -27,7 +27,9 @@ SPACES = {
                 dict(t_min_gap=3.0, t_time_gap=0.45, t_gap_kp=0.8, t_stalk_offset=0.8, t_lookahead=20.0, m_w_prog=1.0)),
 }
 # 走行線: s=70 の入替わり帯の節点（左が正・±1.2m）。decode で 'line=s:d;...' に畳む
-SPACES["line70"] = ([(f"l_{sk}", -1.2, 1.2) for sk in (56, 62, 68, 74, 80, 86)],
+# 節点ごとの実行可能域（左が正・足切り 0.85 を守れる上限から 0.1-0.2 の安全代を引いた値・ピアの地図計算）
+SPACES["line70"] = ([("l_56", -4.0, 1.0), ("l_62", -4.0, 1.0), ("l_68", -2.8, 2.8),
+                     ("l_74", -0.9, 4.0), ("l_80", -2.4, 2.4), ("l_86", -4.0, 1.0)],
                     {f"l_{sk}": 0.0 for sk in (56, 62, 68, 74, 80, 86)})
 SPACES["line3"] = ([(f"l_{sk}", -1.2, 1.2) for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)],
                    {f"l_{sk}": 0.0 for sk in (56, 64, 72, 80, 262, 270, 278, 330, 338, 346)})
@@ -109,6 +111,7 @@ def main():
                     cov = coverage_ref(r2); mg = float(line_margin(r2.ub, r2.lb))
                     screened[i] = dict(cov=cov, margin=mg)
                     if mg < 0.85:
+                        screened[i]["pen"] = -300.0 - 100.0 * (0.85 - mg)   # 違反量に比例（順位に方向が入る）
                         continue        # 自車半幅 0.65 + 余白 0.2 を割る線は捨てる（bench 不要）
                 for npz, st, tm in wins:
                     jobs.append((npz, st, tm, tset, mset, a.seed)); owner.append(i)
@@ -117,7 +120,9 @@ def main():
             for o, v in zip(owner, res):
                 if n[o] == 0: f[o] = 0.0
                 f[o] += v; n[o] += 1
-            f = np.where(n > 0, f / np.maximum(n, 1), -300.0)   # 足切りは既定より十分悪い定数
+            f = np.where(n > 0, f / np.maximum(n, 1), -300.0)
+            for i, sc in screened.items():
+                if "pen" in sc: f[i] = sc["pen"]
             es.tell(Z, list(-f))
             best = int(np.argmax(f))
             tset, mset = decode(Z[best])
