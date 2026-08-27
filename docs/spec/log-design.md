@@ -75,9 +75,18 @@ rosbag compose サービスには `stop_grace_period: 10s` を設定してあり
 
 `latest/` は `autostart_orchestrator_node.py`（`_refresh_latest_artifact_links`）が評価完了時に更新する実ディレクトリ。`latest/d<N>/` 配下に最新 run の成果物を指す symlink が置かれる。`docker_build.log` / `docker_run.log` については `docker_build.sh` / `docker_run.sh` が `latest/` 直下に symlink を直接作成する。`topic_check.sh` が `output/latest/topic_check.txt` を出力する用途も引き続き有効。
 
+### 3.1 最初に見るログ 3 点セット（2026-08-27）
+
+走行が終わったら、順にこの 3 つだけを見る（他は原因が絞れてから）:
+
+1. **`d<N>/result-summary.json`** — 完走したか・周回・総秒・罰。無ければ走行自体が成立していない（`awsim.log` と `docker_run.log` へ）。
+2. **`d<N>/autoware.log` の `mppi_controller` 行** — 🎯着手／🚫拒否／🛑影／`Escape started`／`[mppi] solve` の状態行。`python3 aichallenge/utils/cloud_verdict.py <run_dir> <N>` が 1 本で台帳（失点・脱出の陽性対照・着手の帯分布・横分離）にする。
+3. **`d<N>/rosbag2_autoware/*.mcap`** — 位置・速度・他車（v2x）。`aichallenge/utils/surrogate/extract_race.py` で npz にして bench の窓・台帳（`escape_ledger.py` 等）へ。
+
+`ROS_LOG_DIR`（`d<N>/ros/log`）は 3 点で足りないとき（ノードの起動失敗・パラメータ読み込みの警告）にだけ開く。
+
 ## 4. 今後の改善候補
 
 - `meta.json`（run_id, started_at, exit_code, image, host, container など）の充実
-- `ROS_HOME` / `ROS_LOG_DIR` を `output/<run_id>/dN/ros/` へ確実に誘導
 - `logs/`, `results/`, `artifacts/` への整理（互換 symlink を残しつつ移行）
 - 古い run のローテーションポリシー（要件確定後）
