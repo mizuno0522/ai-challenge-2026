@@ -21,7 +21,7 @@ def main():
         rs = RivalReplay(d, reactive=False)
         T = d["ego_t"]; X = d["ego_x"]; Y = d["ego_y"]; YAW = d["ego_yaw"]
         out = {}
-        for margin in (0.0, 0.15, 0.3):
+        for margin in (0.0, 0.275, 0.4):
             ep = 0; inside = False; log = []
             for k in range(0, len(T), 3):          # ~17Hz
                 hit = False

@@ -33,7 +33,7 @@ from multi_purpose_mpc_ros.core.mppi import MPPI, MPPIConfig            # noqa: 
 from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig  # noqa: E402
 
 CONTACT_SEP = 1.85          # [m]（旧）中心間の接触距離。現在は車体長方形の重なりで判定
-CONTACT_MARGIN = 0.0        # [m] 車体長方形を膨らませる量（bag で較正する）
+CONTACT_MARGIN = 0.275      # [m] 車体長方形を片側これだけ膨らませる（実効 幅 1.85＝AWSIM の真横罰の実測 1.74-1.80 罰・1.86 無罰）
 RIVAL_PENALTY_SEC = 10.0    # [s] 追突罰
 WALL_CLEAR_CONTACT = 0.0    # [m] 4隅の壁距離がこれ以下（＝占有セルの中）…
 WALL_MIN_SEC = 0.6          # …が、これだけ続いたら壁接触。bag 3本で較正: 実際の壁罰 1-2 件/本に対し 3/2/1 件（0.05m/瞬時だと 3-6 件）
