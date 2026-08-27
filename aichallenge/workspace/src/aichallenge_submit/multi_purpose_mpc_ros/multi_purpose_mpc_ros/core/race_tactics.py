@@ -349,6 +349,22 @@ class TacticsConfig:
     # ⚠️ 帯は全周の 6% 程度に限ること。広げるほど「畳むだけで何も取り返さない」空振りが増える。
     # ⚠️ 止まった相手は例外（`commit_ban_rival_min` を共用）。run75 の脱出口を塞がないため。
     hold_ban_s: str = ""
+    # 【★同速の相手には着手しない・2026-08-27 利用者の指示】0.0 で無効（既定＝挙動不変）。
+    # `v_ego − rival_speed`（**生の速度差**）が `commit_rel_sec` の間 これ以上 続かないと着手しない。
+    #
+    # 根拠（今日の結論・`docs/spec/surrogate-bench.md` 7章）:
+    #   到達式 `s0 + (gap + 車体長)·v/rel` は run77/85/86/87 の **4例すべて**で楔・壁の位置を当てた。
+    #   同速の相手（rel 1.4-2.4）だと到達距離が **60-91m** になり、その間 2.50m を保てる場所は
+    #   **コースに 0.0%**。＝ **始めた時点で終われないことが確定している追い越し**を始めている。
+    #   7版の「いつ畳むか」は全部落ちた（畳んでも既に手遅れ・畳む代償のほうが大きい）。
+    #   ＝ 残るのは「**そもそも始めない**」だけ。
+    # ⚠️ `ot_gain_min`（コーナー限界 − 相手速度 ≥ 1.2）とは別物。あちらは「抜いて稼げるか」で
+    #    **出せる速度**を見る。ここは「**現に追いつけているか**」で自車の実速度を見る。
+    #    run77 は gain 2.6 で通るが rel 1.4 ＝ 現に追いつけていない、が今日の実測。
+    # ⚠️ 遅い相手（d3・止まった車）は rel が大きいので自然に通る。ラップ1の d3 パスは殺さない。
+    commit_rel_min_mps: float = 0.0
+    commit_rel_sec: float = 1.0    # [s] rel が閾以上で続くべき秒（1 tick の雑音で着手しない）
+    commit_rel_hyst: float = 0.3   # [m/s] 一度「足りている」と見たら 閾−これ まで保つ
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
     # なぜ要るか: この処置は一晩で設計を **5回** 作り直しており（幅だけ → 冷却 → rel →
     #   出せる速度 → 相手の速度）、そのたびに前の版が実測で不合格になった。
@@ -581,6 +597,8 @@ class RaceTactics:
         self._ban_bands = self._parse_bands(cfg.commit_ban_s)
         self._hold_ban_bands = self._parse_bands(cfg.hold_ban_s)
         self.gate_hold_band_n = 0     # ★畳み帯で畳んだ回数（陽性対照）
+        self._commit_rel_t = 0.0      # rel が足りている連続秒
+        self.commit_rel_block_sec = 0.0  # ★速度差不足で着手を見送った秒（陽性対照）
         self.commit_ban_sec = 0.0     # ★禁止帯で着手を見送った秒（陽性対照）
         self.commit_ban_skip_sec = 0.0  # ★帯内だが遅い相手なので許した秒（run75 の脱出口）
         self.commit_n = 0              # 着手回数（陽性対照）
@@ -1281,6 +1299,15 @@ class RaceTactics:
             self.gate_hold_block_sec += dt
         # 【★地図の禁止帯では着手しない・2026-08-27】上のコメント参照。
         # 畳みは足さない（帯の手前で着手済みのものは従来どおり続ける）。
+        # 【★同速の相手には着手しない】上のコメント参照。生の速度差で見る。
+        if cfg.commit_rel_min_mps > 0.0:
+            rel_raw = v - rival_speed
+            thr = cfg.commit_rel_min_mps - (
+                cfg.commit_rel_hyst if self._commit_rel_t > 0.0 else 0.0)
+            self._commit_rel_t = self._commit_rel_t + dt if rel_raw >= thr else 0.0
+            if self._commit_rel_t < cfg.commit_rel_sec:
+                reasons.append(f"速度差不足(rel={rel_raw:+.1f})")
+                self.commit_rel_block_sec += dt
         if self._ban_bands and self._in_ban(ego_s) \
                 and rival_speed >= cfg.commit_ban_rival_min:
             reasons.append("禁止帯")
@@ -1414,7 +1441,7 @@ class RaceTactics:
                     f"🎯着手 s={ego_s:.0f} side={side:+.0f} v={v:.1f} "
                     f"lead={gap:.1f}m/{rival_speed:.1f}m/s rlat={lat:+.2f} "
                     f"L={pass_length(v, rival_speed, cfg):.1f}m "
-                    f"room={room:.2f} need={need:.2f}"
+                    f"room={room:.2f} need={need:.2f} rel={v - rival_speed:+.1f}"
                     # 【room と room_gate は別物・2026-08-26 ピアの指摘】
                     # `room` は既定 span（`side_room_m` 15m）の窓、`room_gate` は
                     # **相対速度長 L の窓**。窓が短いほど「最も狭い1点」は緩むので

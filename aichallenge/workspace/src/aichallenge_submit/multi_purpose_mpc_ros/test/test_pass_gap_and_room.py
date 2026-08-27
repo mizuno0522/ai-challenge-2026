@@ -962,3 +962,69 @@ def test_hold_band_does_not_fold_while_abeam():
     for _ in range(10):                            # 相手は 2m 先＝並走窓(3.0)の中
         t.update(wide, state, 0.0, 0.0, [(32.0, 1.0, 6.5, 0.0)], 0.2, 8.0)
     assert t.gate_hold_band_n == 0
+
+
+# ---------- M: 同速の相手には着手しない（2026-08-27・利用者の指示） ----------
+#
+# 到達式 s0 + (gap + 車体長)·v/rel は run77/85/86/87 の4例すべてで楔・壁の位置を当てた。
+# 同速の相手（rel 1.4-2.4）だと到達距離が 60-91m になり、その間 2.50m を保てる場所は
+# コースに **0.0%**。＝ 始めた時点で終われないことが確定している追い越しを始めている。
+# 「いつ畳むか」は7版とも落ちた（畳んでも手遅れ・畳む代償のほうが大きい）ので、
+# 残るのは「そもそも始めない」だけ。
+
+
+def _rel_ref(n=200, ub=4.5, lb=-4.5):
+    """幅は十分（着手を止めるのが幅でないことを固定する）。"""
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGrid
+    x = np.arange(n, dtype=float); z = np.zeros(n)
+    return ReferenceArrays(x, z, z.copy(), z.copy(), x.copy(),
+                           np.full(n, float(ub)), np.full(n, float(lb)),
+                           _NearestWaypointGrid(x, z, 0.25))
+
+
+def _run(t, ref, rivals, n, ego_v, dt=0.2):
+    import numpy as np
+    state = np.array([10.0, 0.0, 0.0, float(ego_v)])
+    out = None
+    for _ in range(n):
+        out = t.update(ref, state, 0.0, 0.0, rivals, dt, 8.0)
+    return out
+
+
+def test_commit_rel_blocks_a_same_speed_rival():
+    """★相手 6.5・自車 7.0（rel 0.5）・幅十分 → 着手しない。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=1.5))
+    out = _run(t, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
+    assert t.state == t.FOLLOW and t.commit_n == 0
+    assert "速度差不足" in out[2]
+    assert t.commit_rel_block_sec > 0.0            # ★陽性対照
+
+
+def test_commit_rel_allows_a_slow_rival():
+    """相手 2.0・自車 7.0（rel 5.0）→ 着手する（ラップ1の d3 パスを殺さない）。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=1.5))
+    _run(t, _rel_ref(), [(20.0, 1.0, 2.0, 0.0)], n=30, ego_v=7.0)
+    assert t.state == t.OVERTAKE and t.commit_n >= 1
+    assert "rel=+5.0" in t.commit_log               # 🎯行に rel が出る
+
+
+def test_commit_rel_needs_the_duration():
+    """rel 1.6（閾 1.5）は 0.5秒 では着手せず、1.2秒 で着手する。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=1.5,
+                                  commit_rel_sec=1.0))
+    ref = _rel_ref(); riv = [(20.0, 1.0, 5.4, 0.0)]      # 7.0 − 5.4 = 1.6
+    _run(t, ref, riv, n=2, ego_v=7.0)                    # 0.4秒
+    assert t.commit_n == 0
+    _run(t, ref, riv, n=30, ego_v=7.0)                   # 合計 6.4秒
+    assert t.commit_n >= 1
+
+
+def test_commit_rel_off_by_default():
+    """既定 0.0 ＝ 無効（挙動不変）。同速の相手でも従来どおり着手する。"""
+    c = TacticsConfig()
+    assert c.commit_rel_min_mps == 0.0 and c.commit_rel_sec == 1.0 and c.commit_rel_hyst == 0.3
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50))
+    _run(t, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
+    assert t.state == t.OVERTAKE                    # 止まらない＝現行の挙動
+    assert t.commit_rel_block_sec == 0.0
