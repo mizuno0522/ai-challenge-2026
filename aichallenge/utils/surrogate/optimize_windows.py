@@ -109,7 +109,7 @@ def main():
     es = cma.CMAEvolutionStrategy(encode(DEFAULTS), 0.5, {"popsize": a.pop, "seed": 1, "verbose": -9})
     pool = mp.Pool(a.workers)
     # 基準（既定）を先に 1 回
-    base = np.mean(pool.map(one, [(npz, st, tm, {}, {}, a.seed) for npz, st, tm in wins]))
+    base = np.mean([v[0] for v in pool.map(one, [(npz, st, tm, {}, {}, a.seed) for npz, st, tm in wins])])
     print(f"既定: {base:.1f} m/窓", flush=True)
     with open(a.out, "a") as fo:
         fo.write(json.dumps(dict(gen=-1, score=float(base), tset={}, mset={}), ensure_ascii=False) + "\n"); fo.flush()
