@@ -81,6 +81,13 @@ def main():
     SPACE, DEFAULTS = SPACES[a.space]
     import cma
     wins = [(npz, st, tm) for npz in a.npz for (_, st, tm) in windows_of(npz, 20.0, 40.0)]
+    from mppi_overtake_iso import load_ref
+    base_ref = load_ref()
+    try:
+        from band_coverage import coverage_ref, line_margin
+        print("既定の帯保持率", coverage_ref(base_ref), "線の余裕", round(float(line_margin(base_ref.ub, base_ref.lb)), 2), flush=True)
+    except Exception as e:
+        print("band_coverage 不可:", e, flush=True)
     print(f"窓 {len(wins)}  1世代 {a.pop * len(wins)} 本", flush=True)
     es = cma.CMAEvolutionStrategy(encode(DEFAULTS), 0.5, {"popsize": a.pop, "seed": 1, "verbose": -9})
     pool = mp.Pool(a.workers)
@@ -92,21 +99,32 @@ def main():
         for g in range(a.gens):
             Z = es.ask()
             jobs, owner = [], []
+            screened = {}   # 走行線の個体: 地図で先に足切り（壁に寄った線・保持率が下がる線は bench に出さない）
             for i, z in enumerate(Z):
                 tset, mset = decode(z)
+                if "line" in tset:
+                    from line_variant import shifted_ref, load_knots
+                    from band_coverage import coverage_ref, line_margin
+                    r2 = shifted_ref(base_ref, load_knots(tset["line"]))
+                    cov = coverage_ref(r2); mg = float(line_margin(r2.ub, r2.lb))
+                    screened[i] = dict(cov=cov, margin=mg)
+                    if mg < 0.85:
+                        continue        # 自車半幅 0.65 + 余白 0.2 を割る線は捨てる（bench 不要）
                 for npz, st, tm in wins:
                     jobs.append((npz, st, tm, tset, mset, a.seed)); owner.append(i)
-            res = pool.map(one, jobs)
-            f = np.zeros(len(Z)); n = np.zeros(len(Z))
+            res = pool.map(one, jobs) if jobs else []
+            f = np.full(len(Z), -1e9); n = np.zeros(len(Z))
             for o, v in zip(owner, res):
+                if n[o] == 0: f[o] = 0.0
                 f[o] += v; n[o] += 1
-            f = f / n
+            f = np.where(n > 0, f / np.maximum(n, 1), -300.0)   # 足切りは既定より十分悪い定数
             es.tell(Z, list(-f))
             best = int(np.argmax(f))
             tset, mset = decode(Z[best])
-            rec = dict(gen=g, best=float(f[best]), mean=float(f.mean()), base=float(base), tset=tset, mset=mset)
+            rec = dict(gen=g, best=float(f[best]), mean=float(f[n > 0].mean()) if (n > 0).any() else None, base=float(base), tset=tset, mset=mset,
+                       screen=screened.get(best), n_screened_out=int((n == 0).sum()))
             fo.write(json.dumps(rec, ensure_ascii=False) + "\n"); fo.flush()
-            print(f"gen {g}: best {f[best]:.1f} mean {f.mean():.1f} (既定 {base:.1f})  {tset} {mset}", flush=True)
+            print(f"gen {g}: best {f[best]:.1f} mean {rec['mean']} (既定 {base:.1f}) 足切り {rec['n_screened_out']}  {tset} {mset}  {screened.get(best)}", flush=True)
     pool.close()
 
 
