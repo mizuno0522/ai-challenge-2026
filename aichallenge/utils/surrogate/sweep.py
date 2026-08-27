@@ -27,6 +27,8 @@ def parse_arm(s):
         k, v = kv.split("=", 1)
         if k == "line":                     # 'line=s:d;s:d' は ';' 区切りなので ',' 分割の影響を受けない
             tset["line"] = v; continue
+        if k in ("commit_ban_s", "hold_ban_s"):   # 帯の区切りは ',' なので腕では ';' で書き、ここで戻す
+            tset[k] = v.replace(";", ","); continue
         try:
             v = json.loads(v)
         except json.JSONDecodeError:
