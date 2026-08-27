@@ -36,16 +36,20 @@
 - `participant-interface.md` — 参加者（提出者）が守るべき契約（提出 tar.gz レイアウト / `control_method` / 必須トピック I/O / eval イメージで固定される前提）。
 - `evaluation-interface.md` — 評価・システム基盤側が守るべき契約（ドメイン規約 / admin・awsim トピック / ノード責務分離 / 成果物・result JSON スキーマ）。
 
-## 今後の課題（バックログ）
+## 今後の課題（バックログ）— 2026-08-27 に棚卸し・全件クローズ
 
-実装計画（plan; ローカル管理）から引き継いだ未対応項目。実装済みは除外。
+実装計画（plan; ローカル管理）から引き継いだ 6 件。08-27 に現物（orchestrator / Makefile / compose / utils）を確認し、**実装済み 1・sweep 側で充足 1・対応しない 4** で閉じた。再開条件を満たす事象が出たら、この表の行を開き直す（根拠は file:line）。
 
-- **readiness タイムアウト強化** — `/admin/awsim/state` 待ちのタイムアウトと失敗時ログ導線の明確化（対象: `autostart_orchestrator_py`）。
-- **fail-fast（スタック / 衝突の早期打ち切り）** — 衝突 N 秒継続・速度閾値未満 N 秒継続などで早期終了し、打ち切り理由を `result-summary.json` とログに残す（対象: `aichallenge_system/autostart_orchestrator_py`）。
-- **ROS 2 ログ集約の強化** — `ROS_LOG_DIR` を `output/<run_id>/dN/ros/log` へ確実に誘導し、「最初に見るログ 3 点セット」を整備。
-- **>4 台の並列起動** — Domain 設計・評価仕様・負荷を含めた再設計が前提。
-- **finish→down 自動化** — finish 検知後に `make down` 相当の自動停止（要件確定後）。
-- **配布用 rosbag のトピックフィルタ** — カメラ等センサを含む配布用 rosbag を軽量化するためのフィルタリング。
+| 項目 | 判定 | 根拠（現物） | 再開条件 |
+|---|---|---|---|
+| readiness タイムアウト（`/admin/awsim/state` 待ち） | **対応しない** | `autostart_orchestrator_node.py:454-464` `_wait_for_vehicle_state` は無期限だが、実際に起きた立ち上がり失敗は `ROS_DOMAIN_ID` 抜けの 1 形態のみで `eval_cloudlike.sh:31` に注記済み。夜間 sweep は runner 側の壁時計上限（`grid_race.sh:80-84` 1200 秒・AWSIM `RACE_TIMEOUT` 600 秒）で有界 | 立ち上がり待ちで 1 本以上を失う事象が再発したとき |
+| fail-fast（衝突 N 秒・低速 N 秒で打ち切り） | **対応しない** | 打ち切りは主指標（総秒・v<4・完走率）そのものを変える。`result-summary.json` は AWSIM が書き、スキーマに打ち切り理由の欄が無い（`docs/interface/evaluation-interface.md:173-180`）。上限は `RACE_TIMEOUT` 600 秒で既に有界 | 1 本 600 秒の浪費が sweep の律速になったとき（現状 1 本 ≈330 秒・完走率 5/6 以上） |
+| ROS 2 ログ集約（`ROS_LOG_DIR`）＋「最初に見るログ 3 点セット」 | **実装済み** | `run_evaluation.bash:10-14` / `run_autoware.bash:41-43` / `record_all_rosbag.bash:51-53` / `vehicle/run_driver.bash:15-16` が `output/<run_id>/d<N>/ros/log` へ誘導。3 点セットは `docs/spec/log-design.md` 3.1 節に記載（08-27） | — |
+| >4 台の並列起動 | **対応しない** | `Makefile:204-213` は 1..4 固定・`evaluation-interface.md:27` も 4 ドメイン。**決勝は 4 台・NPC なし**で要件が無い（`make qualify CARS=N` は起動だけ N に対応） | 5 台以上の走行が要件になったとき（Domain 設計・負荷の再設計が前提） |
+| finish→down 自動化 | **sweep 側で充足** | 全 sweep runner が `result-summary.json` の出現で `make down`（`grid_race.sh:80-86`・`campaign3.sh:65`・`replay_ab.sh:64` ほか 11 本）。単発の `make dev/qualify/eval` は「To stop: make down」の案内のみ（`Makefile:76,113,179`）。ノード側 `exit_on_finish` は既定 false（`awsim_state_manager.param.yaml:7-8`） | 単発起動を無人で回す要件が出たとき（`exit_on_finish: true` で足りる見込み） |
+| 配布用 rosbag のトピックフィルタ | **対応しない** | レース用 bag は 6 トピックの whitelist 済み（`autostart_orchestrator.param.yaml:17-31`・`_rosbag_argv`）。全トピック bag（`record_all_rosbag.bash:59-66` `-a`）はデバッグ用で配布していない | 全トピック bag を配布する要件が出たとき（`-x` でカメラ除外を足すだけ） |
+
+⚠️ 副産物: `aichallenge/utils/record_rosbag.bash` はレース実行時には使われない死んだ複製（同ファイル 23-30 行に経緯）。「既知の残クリーンアップ」の重複解消と同じ扱い。
 
 ## 既知の残クリーンアップ
 
