@@ -42,8 +42,10 @@ def offset_profile(s, knots, total):
     xs = np.concatenate([ks[:, 0] - total, ks[:, 0], ks[:, 0] + total])
     ys = np.concatenate([ks[:, 1], ks[:, 1], ks[:, 1]])
     try:
-        from scipy.interpolate import CubicSpline
-        return CubicSpline(xs, ys, bc_type="natural")(s)
+        # PCHIP（単調・オーバーシュート無し）: 0 節点の区間は厳密に 0 になる（CubicSpline は帯外で ±0.2m うねり、
+        # 遠い帯の保持率まで変えていた: s333-343 0.39→0.20）。
+        from scipy.interpolate import PchipInterpolator
+        return PchipInterpolator(xs, ys)(s)
     except Exception:
         return np.interp(s, xs, ys)
 
