@@ -392,6 +392,30 @@ class TacticsConfig:
     #    1.0秒 は継続ゲートからの流用値だが、変える理由が無いのでそのまま。
     commit_rel_min_mps: float = 2.0   # [m/s] 0.0 でこの機構ごと無効
     commit_rival_min_mps: float = 5.5  # [m/s] 相手がこれ未満なら見送らない（0.0 ＝ 相手で絞らない）
+    # 【★幅に応じた clearance・2026-08-27】0.0 で無効（既定＝挙動不変）。提案 2.0。
+    # **広い側でだけ 1.85 を実確保し、狭い側では 1.7 で突っ込まずに着手しない。**
+    #
+    # 根拠: 接触は「大きく外した」結果ではなく **設計値 1.7 のすぐ下に固まっている**
+    #   （実車 13件: 実分離 中央 **1.57m**・範囲 1.29-1.69・**1.85 未満 100%**。
+    #    `docs/spec/vehicle-geometry.md`）。＝ 分離を決めているのは指令。
+    #   だが**一律に上げると壁が増える**（bench 72ペア: 1.85 で 壁 0.33→0.50、
+    #   2.0 で 0.57、進行も −3.5〜−7.0m）。＝ 一律の clearance に両立点は無い。
+    #
+    # ⚠️ 2つの条件を**両方**見ること:
+    #   (a) `room >= need_wide` … その側に出せる幅があるか
+    #   (b) `need_wide <= max_offset` … **出せる横位置が上限で頭打ちにならないか**
+    #   (b) が無いと run86 の型（need 2.89 が max_offset 2.5 で頭打ち → 分離 1.31 → 接触）が
+    #   **1件も直らない**。clearance を上げると need はさらに増えるので、頭打ちは悪化する。
+    # ⚠️ `need_wide` は `required_offset` に clearance を差し替えて作る（**同側/反対側の
+    #   二分岐がある**: 反対側 = clearance − |lat| / 同側 = clearance + |lat|）。
+    #   `pass_clearance_wide + |rlat|` と書くと**同側の式だけ**になり、通常ケース
+    #   （側は相手の逆）の着手がほぼ全部消える。
+    # ⚠️ 満たさない側では**従来の 1.7 に落とさない**。落とすと「狭い側を 1.7 で通る」
+    #   ＝ 直したい経路がそのまま残る。着手しない（`幅不足(広い側)`）。
+    # ⚠️ 到達不足が 0.13m ある（設計 1.7 → 実測 1.57）ので、**2.0 でも実測は ≒1.87**。
+    #   実分離の中央が 1.85 に届かなかったら、**clearance を上げるのではなく着手をさらに絞る**
+    #   （`max_offset` を上げる案は「広く出すと壁」の前科があるので後回し）。
+    pass_clearance_wide: float = 0.0
     commit_rel_sec: float = 1.0    # [s] rel が閾以上で続くべき秒（1 tick の雑音で着手しない）
     commit_rel_hyst: float = 0.3   # [m/s] 一度「足りている」と見たら 閾−これ まで保つ
     # 【★影モード・2026-08-27】判定だけ回して**指令は一切変えない**。既定 OFF。
@@ -628,6 +652,9 @@ class RaceTactics:
         self.gate_hold_band_n = 0     # ★畳み帯で畳んだ回数（陽性対照）
         self._commit_rel_t = 0.0      # rel が足りている連続秒
         self.commit_rel_block_sec = 0.0  # ★速度差不足で着手を見送った秒（陽性対照）
+        self.clr_wide_sec = 0.0       # ★広い側と判定して need を上げた秒（陽性対照）
+        self.clr_narrow_block_sec = 0.0  # ★狭い側なので着手を見送った秒（代償の見張り）
+        self._clr_used = 0.0          # 🎯行に出す「そのとき使った clearance」
         self.commit_ban_sec = 0.0     # ★禁止帯で着手を見送った秒（陽性対照）
         self.commit_ban_skip_sec = 0.0  # ★帯内だが遅い相手なので許した秒（run75 の脱出口）
         self.commit_n = 0              # 着手回数（陽性対照）
@@ -1417,6 +1444,21 @@ class RaceTactics:
                 self.gate_block_log = (f"🚫通れない s={ego_s:.0f} side={side:+.0f} "
                                        f"L={L_gate:.1f}m 幅={room_gate:.2f}<{cfg.pass_gate_need:.2f} "
                                        f"相手={rival_speed:.1f}m/s")
+        # 【★幅に応じた clearance】ここは side/need/room が**確定した後**（ゲートの側入替の後）。
+        self._clr_used = cfg.pass_clearance
+        if cfg.pass_clearance_wide > 0.0:
+            need_wide = required_offset(
+                lat, side, dataclasses.replace(
+                    cfg, pass_clearance=cfg.pass_clearance_wide))
+            if room >= need_wide and need_wide <= cfg.max_offset:
+                need = need_wide                      # 広い側: 1.85 を実確保しにいく
+                self._clr_used = cfg.pass_clearance_wide
+                self.clr_wide_sec += dt
+            else:
+                # 狭い側: 従来の 1.7 に**落とさず**着手しない
+                reasons.append(f"幅不足(広い側 need={need_wide:.2f} room={room:.2f}"
+                               f"{' 上限' if need_wide > cfg.max_offset else ''})")
+                self.clr_narrow_block_sec += dt
         if room < need:
             # 【slack を添える・2026-08-25 ピアの指摘】「幅不足→0」を合格線にするとき、
             # **物理的に通れない場面（slack<0）で拒否するのは正しい**ので、そこまで
@@ -1471,7 +1513,8 @@ class RaceTactics:
                     f"🎯着手 s={ego_s:.0f} side={side:+.0f} v={v:.1f} "
                     f"lead={gap:.1f}m/{rival_speed:.1f}m/s rlat={lat:+.2f} "
                     f"L={pass_length(v, rival_speed, cfg):.1f}m "
-                    f"room={room:.2f} need={need:.2f} rel={v - rival_speed:+.1f}"
+                    f"room={room:.2f} need={need:.2f} rel={v - rival_speed:+.1f} "
+                    f"clr={self._clr_used:.2f}"
                     # 【room と room_gate は別物・2026-08-26 ピアの指摘】
                     # `room` は既定 span（`side_room_m` 15m）の窓、`room_gate` は
                     # **相対速度長 L の窓**。窓が短いほど「最も狭い1点」は緩むので

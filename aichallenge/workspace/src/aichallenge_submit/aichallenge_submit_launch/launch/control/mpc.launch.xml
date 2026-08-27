@@ -308,6 +308,8 @@
       <!-- 畳み帯。OVERTAKE 中にこの帯へ入ったら畳む。pass_gate_hold とは独立。 -->
       <param name="hold_ban_s" value="$(env MPPI_HOLD_BAN '')" type="str"/>
       <!-- 同速の相手には着手しない。0.0 で無効（既定）。 -->
+      <!-- 幅に応じた clearance。広い側でだけ 1.85 を実確保し、狭い側は着手しない。0.0 で無効。 -->
+      <param name="pass_clearance_wide" value="$(env MPPI_CLEARANCE_WIDE 0.0)" type="float"/>
       <param name="commit_rel_min_mps" value="$(env MPPI_COMMIT_REL_MIN 2.0)" type="float"/>
       <param name="commit_rival_min_mps" value="$(env MPPI_COMMIT_RIVAL_MIN 5.5)" type="float"/>
       <param name="commit_rel_sec" value="$(env MPPI_COMMIT_REL_SEC 1.0)" type="float"/>

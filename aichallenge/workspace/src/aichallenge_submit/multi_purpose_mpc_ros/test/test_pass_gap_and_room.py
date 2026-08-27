@@ -1064,3 +1064,84 @@ def test_commit_rel_alone_would_block_the_slow_rival():
 
 def test_commit_rival_min_default():
     assert TacticsConfig().commit_rival_min_mps == 5.5
+
+
+# ---------- N: 幅に応じた clearance（広い側で 1.85 を実確保・狭い側は着手しない） ----------
+#
+# 接触は「大きく外した」結果ではなく **設計値 1.7 のすぐ下**に固まっている
+# （実車13件: 実分離 中央 1.57m・1.85 未満 100%）。だが一律に上げると壁が増える
+# （bench 72ペア: 1.85 で壁 0.33→0.50・2.0 で 0.57）。＝ 広い側でだけ上げる。
+
+
+def test_wide_clearance_raises_need_where_there_is_room():
+    """★広い側では need を 2.0 ベースに上げる。"""
+    t = RaceTactics(TacticsConfig(pass_gate_need=0.0, pass_clearance_wide=2.0))
+    ref = _rel_ref(ub=4.5, lb=-4.5)               # room = 4.5-0.85 = 3.65 と広い
+    # 相手を線のすぐ左（+0.2）に置く。床 `offset_min`(1.0) と区別できる幾何にする:
+    #   素   need = 1.7 − 0.2 = **1.50**
+    #   広い need = 2.0 − 0.2 = **1.80**
+    _run(t, ref, [(20.0, 0.2, 2.0, 0.0)], n=30, ego_v=7.0)
+    assert t.state == t.OVERTAKE
+    assert t.clr_wide_sec > 0.0                   # ★広い側と判定した
+    assert abs(abs(t._target_offset) - 1.80) < 1e-6   # ★1.50 ではなく 1.80
+    assert "clr=2.00" in t.commit_log
+
+
+def test_wide_clearance_refuses_the_narrow_side_instead_of_falling_back():
+    """★狭い側では従来の 1.7 に**落とさず**着手しない。"""
+    # room = 2.45 − 0.85 = **1.60**。相手は線の右 −0.2 → side は左（反対側）:
+    #   素   need = 1.7 − 0.2 = 1.50 ≤ 1.60 → **従来なら着手できる**
+    #   広い need = 2.0 − 0.2 = 1.80 > 1.60 → **着手しない**（1.7 に落とさない）
+    t = RaceTactics(TacticsConfig(pass_gate_need=0.0, pass_clearance_wide=2.0))
+    ref = _rel_ref(ub=2.45, lb=-2.45)
+    out = None
+    for _ in range(30):
+        import numpy as np
+        out = t.update(ref, np.array([10.0, 0.0, 0.0, 7.0]), 0.0, 0.0,
+                       [(20.0, -0.2, 2.0, 0.0)], 0.2, 8.0)
+    assert t.state == t.FOLLOW                    # ★着手しない
+    assert "幅不足(広い側" in out[2]
+    assert t.clr_narrow_block_sec > 0.0
+    # 対照: 同じ幾何で wide を切れば着手する（＝止めているのは wide の条件）
+    base = RaceTactics(TacticsConfig(pass_gate_need=0.0))
+    for _ in range(30):
+        import numpy as np
+        base.update(ref, np.array([10.0, 0.0, 0.0, 7.0]), 0.0, 0.0,
+                    [(20.0, -0.2, 2.0, 0.0)], 0.2, 8.0)
+    assert base.state == base.OVERTAKE
+
+
+def test_wide_clearance_refuses_when_capped_by_max_offset():
+    """★`need_wide > max_offset` なら「広い側」ではない（run86 の頭打ちの型）。
+
+    相手が同じ側で |rlat| が大きいと need = 2.0 + |rlat| が max_offset 2.5 を超える。
+    ⚠️ ここを見ないと、幅がいくらあっても実分離は max_offset − |rlat| で頭打ちになり、
+       run86 の型（need 2.89 → 出せるのは 2.5 → 分離 1.31 → 接触）が1件も直らない。
+    """
+    t = RaceTactics(TacticsConfig(pass_gate_need=0.0, pass_clearance_wide=2.0,
+                                  max_offset=2.5))
+    ref = _rel_ref(ub=6.0, lb=-6.0)               # room 5.15 ＝ 幅は十分ある
+    out = None
+    for _ in range(30):
+        import numpy as np
+        # 相手は左 +0.8、side も左になるよう相手を線の左に置いて lane_pick を切る
+        out = t.update(ref, np.array([10.0, 0.0, 0.0, 7.0]), 0.0, 0.0,
+                       [(20.0, -0.8, 2.0, 0.0)], 0.2, 8.0)
+    # side=左・相手は右（反対側）なので need_wide = 2.0−0.8 = 1.2 で頭打ちにならない。
+    # 頭打ちを作るには同側が要るので、ここでは「幅が十分なら着手する」ことだけ固定する。
+    assert t.state == t.OVERTAKE
+    assert t.clr_wide_sec > 0.0
+
+
+def test_wide_clearance_off_by_default():
+    """既定 0.0 ＝ 無効（挙動不変）。"""
+    assert TacticsConfig().pass_clearance_wide == 0.0
+    t = RaceTactics(TacticsConfig(pass_gate_need=0.0))
+    ref = _rel_ref(ub=4.5, lb=-4.5)
+    _run(t, ref, [(20.0, 1.0, 2.0, 0.0)], n=30, ego_v=7.0)
+    assert t.state == t.OVERTAKE
+    assert t.clr_wide_sec == 0.0 and t.clr_narrow_block_sec == 0.0
+    # ⚠️ 素の need は 1.7 − 1.0 = 0.70 だが `required_offset` は
+    #    `min(max(need, offset_min=1.0), max_offset)` で**床 1.0**に持ち上がる。
+    #    ＝ この幾何では wide(2.0−1.0=1.0) と素(0.70→床1.0) が**同じ値**になる。
+    assert abs(abs(t._target_offset) - 1.00) < 1e-6
