@@ -180,7 +180,7 @@ n=51 窓・進行の sd 11-26 m → SE ≈1.5-3.6 m。best の +6 は選択バ�
 難しい窓（失点直前 40 秒）だけを狙う使い方（`bench_windows.py --only run75:ep275,...`）。
 - 陽性対照: run75 ep154/275/336/403・run86 ep169・run90 ep89（止まった d3 の後ろ）は bench で停滞 5-6/6 seed・接触 1.1 件/窓 を再現。
 - 中身（3 窓同型）: 側選択が相手の側へ入れ替わる（room-aware・room 3.90 側）→ need=1.7+|rlat| が max_offset 2.5 で頭打ち → 横分離 1.3-1.6m のまま追い越し（closing +3.6〜5.1・dist 2.0-2.5）で接触。相手の逆側でも need=1.31-1.43 → 分離 1.6-1.7 < 1.85 で接触＝ pass_clearance 1.7 < 接触距離 1.85 の設計値がそのまま出る。
-- 掃引（6 窓 × 6 seed・36 ペア）: stopped_min_gap 4.0（+rival_mps 1.5）・min_gap 4.0・r_safe_lon 2.0/3.2・pass_gate_need 1.65・lane_room_aware=false・side_swap_respects_rival ＝ 全部 SE 以内。pass_clearance 2.0 のみ 接触 1.11→0.97・進行 +7m（lane_room_aware=false 併用 +13.5m・≈2SE）だが、発進 bench では壁 15→27。＝ 場所に依らないつまみでは片側が壊れる。設計案（未着手）: 幅に応じた clearance（room が 1.85+|rlat| を許す側でのみ着手）。
+- 掃引（6 窓 × 6 seed・36 ペア）: stopped_min_gap 4.0（+rival_mps 1.5）・min_gap 4.0・r_safe_lon 2.0/3.2・pass_gate_need 1.65・lane_room_aware=false・side_swap_respects_rival ＝ 全部 SE 以内。pass_clearance 2.0 のみ 接触 1.11→0.97・進行 +7m（lane_room_aware=false 併用 +13.5m・≈2SE）だが、発進 bench では壁 15→27。＝ 場所に依らないつまみでは片側が壊れる。実車での検算（ピア・run84/86/90 の接触 13 件）: 接触時の実分離は中央 1.57m・範囲 1.29-1.69＝設計値 1.7 の直下に 100%。指令への到達は 0.1-0.4m 不足。＝ **サロゲートの「実分離≒指令」は実車でも成立**（artifact ではない）。過去の「pass_clearance 1.95 で主指標不動」は、主指標が接触ピンで分離を拾えなかったため（記録 `contact_not_reduced_by_commit_decisions` を訂正）。1.85 を確保するには設計値 ≈2.0 が要るが一律 2.0 は壁 15→27。設計案（決勝候補 1 位・未着手）: **広い側なら 2.0・狭い側は着手しない**（T3 の対になる遅い相手側のゲート）。
 
 ## 6. 実装（ブランチ `surrogate`・2026-08-27 記入）
 
