@@ -35,7 +35,7 @@ x-autoware-base: &autoware-base
     # MPC も control_selector も起動しない。脱出の実行係は両方のノードが共有している
     # （core/escape_executor.py）ので、復帰の挙動はスタックに依らない。
     - CONTROL_STACK=${CONTROL_STACK:-mppi}
-    - MPPI_AY_MAX=${MPPI_AY_MAX:-15.0}
+    - MPPI_AY_MAX=${MPPI_AY_MAX:-11.5}
     - MPPI_BOUND_CLEAR=${MPPI_BOUND_CLEAR:-0.85}
     - MPPI_SIDE_SWAP_RESPECTS_RIVAL=${MPPI_SIDE_SWAP_RESPECTS_RIVAL:-false}
     - MPPI_OVERLAP_HOLD=${MPPI_OVERLAP_HOLD:-0.0}
