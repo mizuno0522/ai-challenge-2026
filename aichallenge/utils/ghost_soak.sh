@@ -18,7 +18,12 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 ORDER=${ORDER:-"new base"}
-GHOST=${GHOST:-ghost_race130_d3}
+# ⚠️ **拡張子まで書くこと。** `ghost_race130_d3` と書くと
+#    simple_trajectory_generator が "File does not exist" で死に（exit -6）、
+#    d2 は軌道を持たずグリッドから**一度も動かない**。ログを見ない限り
+#    「遅い相手」ではなく「止まった車」を相手に測ってしまう。
+#    2026-08-27 にこれで 8 本を無駄にした。
+GHOST=${GHOST:-ghost_race130_d3.csv}
 VMAX=${VMAX:-22.0}
 DEADLINE=${DEADLINE:-780}
 SETTLE=${SETTLE:-15}
@@ -67,9 +72,21 @@ try:
     print(o.get('lap_count',0), bk.get('wall',{}).get('count',0), bk.get('crash',{}).get('count',0))
 except Exception:
     print(0,-1,-1)" 2>/dev/null)"
-    printf '%s\t%s\tay=%s\thz=%s\tlaps=%s\twall=%s\tcrash=%s\n' \
-        "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${wall:--1}" "${crash:--1}" >>"$MANIFEST"
-    echo "  -> ${lab}(ay=${val})  ${RUN}  ${hz:-?}Hz  ${laps}周  壁${wall} 追突${crash}"
+    # ★陽性対照: 相手が実際に走ったか。0周なら「遅い相手」を測れていない。
+    local rlaps
+    rlaps=$(python3 -c "
+import json,glob
+f=glob.glob('output/${RUN}/d2-result-details.json')
+try: print(json.load(open(f[0])).get('lap_count',0))
+except Exception: print(-1)" 2>/dev/null)
+    rlaps=${rlaps:--1}
+    printf '%s\t%s\tay=%s\thz=%s\tlaps=%s\twall=%s\tcrash=%s\trival=%s\n' \
+        "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${wall:--1}" "${crash:--1}" \
+        "$rlaps" >>"$MANIFEST"
+    echo "  -> ${lab}(ay=${val})  ${RUN}  ${hz:-?}Hz  ${laps}周  壁${wall} 追突${crash}  相手${rlaps}周"
+    if [ "$rlaps" -le 0 ] 2>/dev/null; then
+        echo "     ⚠️ **相手が0周。ゴーストが動いていない**。この走行は使えない"
+    fi
     if [ -n "${hz-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
         echo "     ⚠️ 30Hz未満。この走行は比較に使えない"
     fi
