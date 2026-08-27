@@ -143,6 +143,36 @@ if other > room + 0.5:                      # 幾何的に明確に広ければ�
 | `MPPI_SIDE_SWAP_RESPECTS_RIVAL` | `side_swap_respects_rival` | **false** | grid A/B で不採用 |
 | `MPPI_OVERLAP_HOLD` | `overlap_hold_m` | **0.0（OFF）** | A/B 16本で判定不能・**不採用**（下記） |
 
+### 着手・追い越しの判断（2026-08-27 現在）
+
+**⭕ 生きている（出荷中・T3 = `578101e`）**
+
+| env | パラメータ | 既定 | 何をするか |
+|---|---|---|---|
+| `MPPI_PASS_GATE` | `pass_gate_need` | **2.50** | 相対速度長 L の間 2.50m を保てる側があるときだけ着手 |
+| `MPPI_COMMIT_REL_MIN` | `commit_rel_min_mps` | **2.0** | ★T3。走行中の相手に**少ししか速くないなら着手しない** |
+| `MPPI_COMMIT_RIVAL_MIN` | `commit_rival_min_mps` | **5.5** | ★T3。**遅い相手は対象外**（これが無いと遅い車の後ろで止まる） |
+| `MPPI_COMMIT_REL_SEC` / `_HYST` | `commit_rel_sec` / `_hyst` | 1.0 / 0.3 | 判定の持続とヒステリシス |
+| `MPPI_HOLD_SHADOW` | `pass_gate_hold_shadow` | **true** | **影**（畳むはずだった場所を記録するだけ・指令は変えない） |
+
+**❌ 閉じた（既定 OFF のまま。根拠は `docs/retrospective_20260824-27.md` §3・`docs/spec/surrogate-bench.md` §5/§7）**
+
+| env | 既定 | 閉じた日 | 再開条件 |
+|---|---|---|---|
+| `MPPI_PASS_GATE_HOLD`（＋`HOLD_COOLDOWN`/`HOLD_REL*`/`HOLD_RIVAL_MIN`） | `false` | 08-27 | クラウドの影で **★失点 > 空振り** になったら |
+| `MPPI_HOLD_NEAR` | 0.0 | 08-27 | — （完走率が落ちた） |
+| `MPPI_COMMIT_BAN` | `''` | 08-27 | — （着手は帯の 20-170m 手前で下される） |
+| `MPPI_HOLD_BAN` | `''` | 08-27 | — （陽性対照は通ったが壁が減らない） |
+| `MPPI_CLEARANCE_WIDE` | 0.0 | 08-27 | **罰の重みが変わったら**（接触と壁を 1:1 で交換するため） |
+| `MPPI_GATE_LATCH` | 0.0 | 08-27 | 事前登録④（重なり秒）の代わりの指標ができたら |
+| `MPPI_PASS_LEN_MIN` | 8.0 | 08-27 | — （15 は狙いの着手を拒否しない・窓は m 単位で不安定） |
+| `MPPI_STOPPED_GAP` | 0.0 | — | ⚠️ **判定不能**（bench で 0 発火）。効果なしではない |
+
+⚠️ **上の「閉じた」は全部 `docs/` に根拠がある。** 未対応項目として再着手する前に、
+**なぜ当時の否定が当てはまらないのか**を先に書くこと（書けなければ 9 版目）。
+
+---
+
 コスト側（`core/mppi.py`）: `w_cte = 150.0` / `w_bound = 400.0` /
 `w_obs = 30000.0` / `bound_floor = 0.30` / `horizon = 33` × `rollout_dt = 0.08`
 （= 2.64秒） / `a_max = 1.5`。`rollout_a_max` は**コア既定 0.0・ノード既定 0.50**。
