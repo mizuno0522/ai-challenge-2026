@@ -49,7 +49,8 @@ def one(a):
     return dict(arm=arm, npz=Path(npz).stem, win=name, seed=seed, laps=r["laps"], prog_m=round(r["laps"] * 345.0, 1),
                 wall=r["ledger"]["wall"], rival=r["ledger"]["rival"], v_lt4=r["v_lt4_sec"], sec=round(time.time() - t0, 1),
                 wall_s=[e[1] for e in ev if e[2] == "wall"], rival_s=[e[1] for e in ev if e[2] == "rival"],
-                commit_s=[e[1] for e in ev if e[2] == "commit"])
+                commit_s=[e[1] for e in ev if e[2] == "commit"],
+                sep_median=r.get("sep_median"), sep_lt185=r.get("sep_lt185"), sep_n=r.get("sep_n", 0))
 
 
 def main():
@@ -86,7 +87,9 @@ def main():
     base = {key(r): r for r in rows if r["arm"] == A}
     for arm in a.arm:
         sub = [r for r in rows if r["arm"] == arm]
-        print(f"{arm:40s} 進行 {np.mean([r['prog_m'] for r in sub]):6.1f}m  壁 {np.mean([r['wall'] for r in sub]):.2f}  接触 {np.mean([r['rival'] for r in sub]):.2f}  v<4 {np.mean([r['v_lt4'] for r in sub]):5.1f}")
+        seps = [r["sep_median"] for r in sub if r.get("sep_median") is not None]
+        lt = [r["sep_lt185"] for r in sub if r.get("sep_lt185") is not None]
+        print(f"{arm:40s} 進行 {np.mean([r['prog_m'] for r in sub]):6.1f}m  壁 {np.mean([r['wall'] for r in sub]):.2f}  接触 {np.mean([r['rival'] for r in sub]):.2f}  v<4 {np.mean([r['v_lt4'] for r in sub]):5.1f}  着手 {np.mean([len(r['commit_s']) for r in sub]):.1f}  分離中央 {np.median(seps) if seps else float('nan'):.2f} (<1.85 {np.mean(lt) if lt else float('nan'):.0%}, n={len(seps)})")
         if arm != A:
             d = [r["prog_m"] - base[key(r)]["prog_m"] for r in sub if key(r) in base]
             dw = [r["wall"] - base[key(r)]["wall"] for r in sub if key(r) in base]
