@@ -17,7 +17,11 @@ import numpy as np
 
 
 def load(run):
-    p = os.path.join("output", run, "result-summary.json")
+    # eval は d1/ の下に書く（2台ハーネスは走行ディレクトリ直下）。両方見る。
+    for p in (os.path.join("output", run, "d1", "result-summary.json"),
+              os.path.join("output", run, "result-summary.json")):
+        if os.path.isfile(p):
+            break
     if not os.path.isfile(p):
         return None
     o = json.load(open(p))

@@ -24,16 +24,23 @@ cd "$(dirname "$0")/../.." || exit 1
 VAL_A=${VAL_A:-11.5}
 VAL_B=${VAL_B:-15.0}
 PAIRS=${PAIRS:-2}          # ABBA を何回並べるか
+# 途中から再開したいとき用。既定は空＝PAIRS 回の ABBA を組む。
+# 例: 5本目まで済んでいるなら ORDER="B B A" で並びが揃う。
+ORDER=${ORDER:-}
+SKIP_LOAD_WAIT=${SKIP_LOAD_WAIT:-0}
 DEADLINE=${DEADLINE:-780}  # eval のタイムアウト 600秒 + 起動
 SETTLE=${SETTLE:-20}
 NODE=${NODE:-/mppi_controller}
 STAMP=$(date +%Y%m%d-%H%M%S)
 MANIFEST=${MANIFEST:-"output/aymax_ab_${STAMP}.manifest"}
-: >"$MANIFEST"
+# ⚠️ 再開（ORDER 指定）では manifest を消さない。2026-08-27 に、途中再開したら
+#    先頭5行を切り捨てて走行の索引を失った（走行データ自体は残っていたので復元できた）。
+[ -z "$ORDER" ] && : >"$MANIFEST"
 echo "manifest: $MANIFEST  (A=$VAL_A vs B=$VAL_B, ABBA x $PAIRS)"
 
 # ビルド直後は制御周期が落ちる（[[build_then_race_drops_control_rate]]）。
-while :; do
+# ⚠️ 途中再開では待たない。待つと再開分だけ条件が変わり、腕の比較に系統差が入る。
+while [ "$SKIP_LOAD_WAIT" != "1" ]; do
     load=$(awk '{print $1}' /proc/loadavg)
     awk "BEGIN{exit !($load < 1.5)}" && break
     echo "  load=$load — 1.5 未満まで待つ"
@@ -44,19 +51,26 @@ run_one() { # $1 = ラベル(A/B), $2 = ay_max の値
     local lab=$1 val=$2
     docker compose down --remove-orphans >/dev/null 2>&1
     sleep 5
+    local RUN LOG start applied marker
+    # 目印は **up より前**に作る。後に作ると、自分の走行ディレクトリのほうが
+    # 古くなって弾かれうる。
+    marker=$(mktemp)
     MPPI_AY_MAX="$val" docker compose up -d autoware-simulator-evaluation >/dev/null 2>&1
 
-    local RUN LOG start applied
     RUN=""
     start=$(date +%s)
+    # ⚠️ 「直近4分」で選ぶと、前の走行を強制終了した直後に残る**結果の無い孤児
+    #    ディレクトリ**を掴む（2026-08-27 に踏んだ。6本目が別走行の索引になり、
+    #    デッドラインまで待ったうえに laps=0 で記録された）。up より新しい物だけ受ける。
     while [ -z "$RUN" ]; do
         RUN=$(find output -maxdepth 1 -mindepth 1 -type d \
             -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
-            -newermt "-4 minutes" -printf '%T@ %f\n' 2>/dev/null |
+            -newer "$marker" -printf '%T@ %f\n' 2>/dev/null |
             sort -rn | head -1 | cut -d' ' -f2)
         [ $(($(date +%s) - start)) -gt 240 ] && break
         [ -z "$RUN" ] && sleep 10
     done
+    rm -f "$marker"
     if [ -z "$RUN" ]; then
         echo "  ⚠️ 走行ディレクトリが出来なかった。中止"
         printf '%s\t?\thz=?\tlaps=0\tapplied=?\n' "$lab" >>"$MANIFEST"
@@ -65,16 +79,26 @@ run_one() { # $1 = ラベル(A/B), $2 = ay_max の値
     LOG="output/${RUN}/d1/autoware.log"
 
     # 陽性対照: 実際に適用された値を走行中に読む。
-    applied=$(CMD="ros2 param get ${NODE} ay_max" timeout 240 \
-        docker compose run --rm --no-deps -e ROS_DOMAIN_ID=1 autoware-command 2>/dev/null |
-        grep -oE '[0-9]+\.[0-9]+' | tail -1)
+    # ノードが上がるまで数十秒かかるので、値が読めるまで繰り返す。
+    # 一度も読めなかった走行は集計から外す（黙って通すと死んだつまみを見逃す）。
+    applied=""
+    for _ in $(seq 1 12); do
+        applied=$(CMD="ros2 param get ${NODE} ay_max" timeout 120 \
+            docker compose run --rm --no-deps autoware-command 2>/dev/null |
+            grep -oE '[0-9]+\.[0-9]+' | tail -1)
+        [ -n "$applied" ] && break
+        sleep 15
+    done
     applied=${applied:-?}
 
+    # ⚠️ eval は結果を **d1/ の下**に書く（2台ハーネスは走行ディレクトリ直下）。
+    #    ここを1階層間違えると、6周で終わっていても毎回デッドラインまで待つ
+    #    （2026-08-27 に踏んだ。1本あたり8分の水増し）。
     while true; do
+        [ -f "output/${RUN}/d1/result-summary.json" ] && break
         [ -f "output/${RUN}/result-summary.json" ] && break
-        if [ -f "$LOG" ] && grep -q 'Lap 6 completed' "$LOG" 2>/dev/null; then break; fi
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
-        sleep 15
+        sleep 10
     done
     sleep "$SETTLE"
     docker compose down --remove-orphans >/dev/null 2>&1
@@ -82,7 +106,13 @@ run_one() { # $1 = ラベル(A/B), $2 = ay_max の値
     local hz laps
     hz=$(grep -oE 'Ave: [0-9.]+ Hz' "$LOG" 2>/dev/null | grep -oE '[0-9.]+' |
         sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
-    laps=$(grep -c 'Lap [0-9] completed' "$LOG" 2>/dev/null || true)
+    laps=$(python3 -c "
+import json,sys
+try:
+    v=json.load(open('output/${RUN}/d1/result-summary.json'))['vehicles'][0]
+    print(v.get('lap_count',0))
+except Exception:
+    print(0)" 2>/dev/null || true)
     laps=${laps:-0}
     printf '%s\t%s\thz=%s\tlaps=%s\tapplied=%s\n' \
         "$lab" "$RUN" "${hz:-?}" "$laps" "$applied" >>"$MANIFEST"
@@ -95,11 +125,21 @@ run_one() { # $1 = ラベル(A/B), $2 = ay_max の値
     fi
 }
 
-for i in $(seq 1 "$PAIRS"); do
-    echo "=== ABBA $i/$PAIRS"
-    run_one A "$VAL_A"; run_one B "$VAL_B"
-    run_one B "$VAL_B"; run_one A "$VAL_A"
-done
+if [ -n "$ORDER" ]; then
+    for lab in $ORDER; do
+        case "$lab" in
+        A) run_one A "$VAL_A" ;;
+        B) run_one B "$VAL_B" ;;
+        *) echo "  ⚠️ 不明なラベル: $lab（A か B）"; exit 2 ;;
+        esac
+    done
+else
+    for i in $(seq 1 "$PAIRS"); do
+        echo "=== ABBA $i/$PAIRS"
+        run_one A "$VAL_A"; run_one B "$VAL_B"
+        run_one B "$VAL_B"; run_one A "$VAL_A"
+    done
+fi
 
 echo
 column -t -s$'\t' "$MANIFEST"
