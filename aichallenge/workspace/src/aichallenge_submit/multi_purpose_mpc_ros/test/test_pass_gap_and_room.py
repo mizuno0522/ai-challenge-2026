@@ -1021,14 +1021,18 @@ def test_commit_rel_needs_the_duration():
     assert t.commit_n >= 1
 
 
-def test_commit_rel_off_by_default():
-    """既定 0.0 ＝ 無効（挙動不変）。同速の相手でも従来どおり着手する。"""
+def test_commit_rel_defaults_are_on():
+    """★既定 ON（rel 2.0 / 相手 5.5）。0.0 にすれば従来どおり着手する。"""
     c = TacticsConfig()
-    assert c.commit_rel_min_mps == 0.0 and c.commit_rel_sec == 1.0 and c.commit_rel_hyst == 0.3
-    t = RaceTactics(TacticsConfig(pass_gate_need=2.50))
-    _run(t, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
-    assert t.state == t.OVERTAKE                    # 止まらない＝現行の挙動
-    assert t.commit_rel_block_sec == 0.0
+    assert c.commit_rel_min_mps == 2.0 and c.commit_rival_min_mps == 5.5
+    assert c.commit_rel_sec == 1.0 and c.commit_rel_hyst == 0.3
+    on = RaceTactics(TacticsConfig(pass_gate_need=2.50))
+    _run(on, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
+    assert on.state == on.FOLLOW                    # 既定で見送る
+    off = RaceTactics(TacticsConfig(pass_gate_need=2.50, commit_rel_min_mps=0.0))
+    _run(off, _rel_ref(), [(20.0, 1.0, 6.5, 0.0)], n=30, ego_v=7.0)
+    assert off.state == off.OVERTAKE                # 0.0 で従来どおり
+    assert off.commit_rel_block_sec == 0.0
 
 
 def test_commit_rel_needs_the_rival_to_be_moving():
@@ -1059,4 +1063,4 @@ def test_commit_rel_alone_would_block_the_slow_rival():
 
 
 def test_commit_rival_min_default():
-    assert TacticsConfig().commit_rival_min_mps == 0.0
+    assert TacticsConfig().commit_rival_min_mps == 5.5

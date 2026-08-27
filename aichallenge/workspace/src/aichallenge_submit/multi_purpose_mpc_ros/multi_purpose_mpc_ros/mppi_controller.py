@@ -240,9 +240,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             commit_ban_rival_min=self.declare_parameter(
                 "commit_ban_rival_min", 4.0).value,
             hold_ban_s=self.declare_parameter("hold_ban_s", "").value,
-            commit_rel_min_mps=self.declare_parameter("commit_rel_min_mps", 0.0).value,
+            commit_rel_min_mps=self.declare_parameter("commit_rel_min_mps", 2.0).value,
             commit_rival_min_mps=self.declare_parameter(
-                "commit_rival_min_mps", 0.0).value,
+                "commit_rival_min_mps", 5.5).value,
             commit_rel_sec=self.declare_parameter("commit_rel_sec", 1.0).value,
             commit_rel_hyst=self.declare_parameter("commit_rel_hyst", 0.3).value,
             pass_gate_hold_shadow=self.declare_parameter(

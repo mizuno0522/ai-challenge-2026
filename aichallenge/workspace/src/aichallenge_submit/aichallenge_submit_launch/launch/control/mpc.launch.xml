@@ -308,8 +308,8 @@
       <!-- 畳み帯。OVERTAKE 中にこの帯へ入ったら畳む。pass_gate_hold とは独立。 -->
       <param name="hold_ban_s" value="$(env MPPI_HOLD_BAN '')" type="str"/>
       <!-- 同速の相手には着手しない。0.0 で無効（既定）。 -->
-      <param name="commit_rel_min_mps" value="$(env MPPI_COMMIT_REL_MIN 0.0)" type="float"/>
-      <param name="commit_rival_min_mps" value="$(env MPPI_COMMIT_RIVAL_MIN 0.0)" type="float"/>
+      <param name="commit_rel_min_mps" value="$(env MPPI_COMMIT_REL_MIN 2.0)" type="float"/>
+      <param name="commit_rival_min_mps" value="$(env MPPI_COMMIT_RIVAL_MIN 5.5)" type="float"/>
       <param name="commit_rel_sec" value="$(env MPPI_COMMIT_REL_SEC 1.0)" type="float"/>
       <param name="commit_rel_hyst" value="$(env MPPI_COMMIT_REL_HYST 0.3)" type="float"/>
       <param name="pass_gate_hold_shadow" value="$(env MPPI_HOLD_SHADOW true)" type="bool"/>
