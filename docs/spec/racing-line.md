@@ -183,3 +183,27 @@ T8 のクリアランスを 0.15m 譲るだけでコストがほぼ半減した�
 以前の結論は、race43 のデータで否定された（衝突はいずれも実クリアランス
 1.0〜1.6m で発生）。ただし全周を一律に上げるとラップが伸びるので、
 **衝突が実際に起きた区間だけを上げる**のが現在の方針。
+
+
+---
+
+## 走行線は 2 箇所にコピーがある（2026-08-27 確認）
+
+同じ線が**別パッケージに 2 本**あり、**別々の列形式**で置かれている:
+
+    MPPI  multi_purpose_mpc_ros/env/final_ver3/traj_mincurv_t48.csv
+          （s_m, x_m, y_m, psi_rad, kappa_radpm, vx_mps, ax_mps2）← config.yaml が読む
+    PP    simple_trajectory_generator/data/traj_mincurv_t48_final_ver3.csv
+          （x, y, z, x_quat…, speed）← reference.launch.xml の base_raceline_file が読む
+
+**現在は座標が完全に一致している**（最大差 0.0000m・350 点）。
+⚠️ **線を変えるときは 2 本とも差し替えること。** 片方だけ変えると、MPPI と PP が
+**別の線を走る**（現行は BT/PP が影なので表に出ないが、決勝で PP 側を使うなら効く）。
+コリドー（`corridor_t48.csv`）も同じ線から `make_corridor.py` で作り直すこと
+（契約は「コリドーの生成と利用の契約」の節）。
+
+⚠️ `traj_mincurv_opt.csv` / `corridor_opt.csv` を指す記述が
+`reference.launch.xml:32,280` と `boost_supervisor.launch.xml:8` に残っているが、
+**いずれもコメントで、live な `<param>` は無い**（実際に読まれるのは t48）。
+＝ **「別の線が生きている経路」は無い。** ただし**コメントが古い**ので、
+読んで「opt を使っている」と誤解しないこと。
