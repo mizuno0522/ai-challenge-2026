@@ -61,10 +61,14 @@ def main():
     ap.add_argument("--pre", type=float, default=20.0)
     ap.add_argument("--workers", type=int, default=10)
     ap.add_argument("--out", default="bench_windows.jsonl")
+    ap.add_argument("--only", default="", help="窓名をカンマ区切りで限定（例 run75:ep275,run86:ep169）。'run:win' 形式")
     a = ap.parse_args()
+    only = {tuple(x.split(":")) for x in a.only.split(",") if x}
     jobs = []
     for npz in a.npz:
         for name, st, tm in windows_of(npz, a.pre, a.win):
+            if only and (Path(npz).stem, name) not in only:
+                continue
             for arm in a.arm:
                 for sd in a.seeds:
                     jobs.append((arm, npz, name, st, tm, sd))
