@@ -46,7 +46,8 @@ def shifted_ref(ref, knots):
         return p, np.gradient(p) / np.maximum(dd, 0.3)
     p0, k0 = geom(ref.x, ref.y); p1, k1 = geom(x, y)
     psi = ref.psi + (p1 - p0)
-    kappa = np.clip(ref.kappa - (k1 - k0), -0.575, 0.575)   # csv の曲率は勾配と逆符号
+    # 曲率は平行曲線の式 κ' = κ/(1 − d·κ)（左が正・内側へ寄せると増える）。数値微分は雑音が大きく符号も csv と逆。
+    kappa = np.clip(ref.kappa / np.clip(1.0 - d * ref.kappa, 0.3, None), -0.575, 0.575)
     s = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(x), np.diff(y)))])
     ub = np.array([free_distance(x[i], y[i], psi[i], +1.0) for i in range(len(x))])
     lb = -np.array([free_distance(x[i], y[i], psi[i], -1.0) for i in range(len(x))])
