@@ -80,7 +80,8 @@ def encode(vals):
 def one(a):
     npz, start_t, t_max, tset, mset, seed = a
     r = race(npz, t_max, tset, mset, seed, start_t=start_t)
-    return r["laps"] * 345.0 - WALL_M * r["ledger"]["wall"] - RIVAL_M * r["ledger"]["rival"]
+    return (r["laps"] * 345.0 - WALL_M * r["ledger"]["wall"] - RIVAL_M * r["ledger"]["rival"],
+            r["laps"] * 345.0, r["ledger"]["wall"], r["ledger"]["rival"])
 
 
 def main():
@@ -130,10 +131,10 @@ def main():
                 for npz, st, tm in wins:
                     jobs.append((npz, st, tm, tset, mset, a.seed)); owner.append(i)
             res = pool.map(one, jobs) if jobs else []
-            f = np.full(len(Z), -1e9); n = np.zeros(len(Z))
+            f = np.full(len(Z), -1e9); n = np.zeros(len(Z)); per = {i: [] for i in range(len(Z))}
             for o, v in zip(owner, res):
                 if n[o] == 0: f[o] = 0.0
-                f[o] += v; n[o] += 1
+                f[o] += v[0]; n[o] += 1; per[o].append([round(v[1], 1), v[2], v[3]])
             f = np.where(n > 0, f / np.maximum(n, 1), -300.0)
             for i, sc in screened.items():
                 if "pen" in sc: f[i] = sc["pen"]
@@ -141,7 +142,9 @@ def main():
             best = int(np.argmax(f))
             tset, mset = decode(Z[best])
             rec = dict(gen=g, best=float(f[best]), mean=float(f[n > 0].mean()) if (n > 0).any() else None, base=float(base), tset=tset, mset=mset,
-                       screen=screened.get(best), n_screened_out=int((n == 0).sum()))
+                       screen=screened.get(best), n_screened_out=int((n == 0).sum()),
+                       individuals=[dict(i=i, score=float(f[i]), tset=decode(Z[i])[0], screen=screened.get(i), wins=per[i])
+                                    for i in range(len(Z))])   # 個体ごと（保持率 対 進行の散布を後で読む）
             fo.write(json.dumps(rec, ensure_ascii=False) + "\n"); fo.flush()
             print(f"gen {g}: best {f[best]:.1f} mean {rec['mean']} (既定 {base:.1f}) 足切り {rec['n_screened_out']}  {tset} {mset}  {screened.get(best)}", flush=True)
     pool.close()
