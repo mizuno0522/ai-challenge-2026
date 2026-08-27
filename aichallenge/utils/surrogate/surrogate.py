@@ -217,6 +217,7 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     last_state = tac.state
     v_hist = []
     lat_hist = []
+    sep_hist = []        # 追い越し中（OVERTAKE・相手が |縦|<2.5m）の車体系の横分離（相手ごとの最小）
     finish_t = None
 
     while t - t0 < t_max:
@@ -254,6 +255,12 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
                           state[1] + v * math.sin(psi) * DT, psi, v])
         v_hist.append(v)
         lat_hist.append((round(t - t0, 2), round(s_now, 1), round(lat, 2), tac.state, round(v, 2), round(state[0], 2), round(state[1], 2), round(state[2], 3)))
+        if tac.state == RaceTactics.OVERTAKE and rivals:
+            c_, sn_ = math.cos(state[2]), math.sin(state[2])
+            for rx, ry, _, _ in rivals:
+                dx_, dy_ = rx - state[0], ry - state[1]
+                if abs(c_ * dx_ + sn_ * dy_) < 2.5:
+                    sep_hist.append(abs(-sn_ * dx_ + c_ * dy_))
         # ---- contacts ----
         wall_t = wall_t + DT if corner_clearance(state[0], state[1], state[2]) <= WALL_CLEAR_CONTACT else 0.0
         if penalty_left <= 0.0:
@@ -321,7 +328,10 @@ def race(npz, t_max, tset, mset, seed, laps_goal=6, start_t=None):
     srt = sorted(riv_laps, reverse=True)
     p2_line = srt[1] if len(srt) >= 2 else (srt[0] if srt else 0.0)
     gap_p2_m = (laps - p2_line) * total_s
+    sep = np.array(sep_hist) if sep_hist else np.array([])
     return dict(rival_laps=riv_laps, position=ahead + 1, gap_p2_m=round(gap_p2_m, 1), lap_times=lap_times,
+                sep_median=(round(float(np.median(sep)), 2) if len(sep) else None),
+                sep_lt185=(round(float((sep < 1.85).mean()), 2) if len(sep) else None), sep_n=int(len(sep)),
         npz=str(npz), t_max=t_max, finish_t=finish_t, laps=round(laps, 3),
         progress_40s=None, v_mean=float(v_hist.mean()) if len(v_hist) else 0.0,
         v_lt4_sec=float((v_hist < 4.0).sum() * DT), v_lt1_sec=float((v_hist < 1.0).sum() * DT),
