@@ -10,7 +10,7 @@ escape_executor.py:224-234（生きているのは escape_command の[方向, �
 ## 死（BT の軌道・オフセット・速度を経由するもの＝車に届かない）
 | 機構 | 出荷/実装 | 08-22 以降 | 備考 |
 |---|---|---|---|
-| 🛑 EmergencyStop / HARD STOP / 🐌スラック | 07月〜 | **死** | 追突の最終防衛線が MPPI 側に**無い**（MPPI は ACC cap と楕円のみ） |
+| 🛑 EmergencyStop / HARD STOP / 🐌スラック | 07月〜 | **死** | 追突の最終防衛線が MPPI 側に**無い**（MPPI は ACC cap と楕円のみ）。**→ 対応しない（08-27 判定）**: run84-92 の 7 レースの接触 27 件（中心間 <1.9 m・車体座標）は**追突 0・真横 27**。楕円 lon 2.6＋ACC cap で縦は足りている。「追突 48%」は MPC＋BT🛑 時代の台帳。再開条件は追突型（真正面・制動なし）が実車で出たとき |
 | 🤝 横に出切るまで詰めない（speed_cap） | 07-31 | **死** | |
 | FollowVehicle ACC（target_gap 15 / hold_gap 6 / open_rate） | 08-07〜09 | **死** | MPPI 側は min_gap 3.0 + 0.45v |
 | ExecuteOvertake の着手ゲート（need_room / 分離 1.20 / 🪫緩和 / 直線条件） | 07月〜 | **死** | |
