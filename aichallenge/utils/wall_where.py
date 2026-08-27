@@ -54,19 +54,24 @@ def track(cardir):
     return (np.array(t), np.array(x), np.array(y), np.array(v)) if t else None
 
 
-def onsets(t, v):
+def onsets(t, v, gap_sec=0.6):
+    """罰速度に張り付いた窓の立ち上がりを返す。
+
+    ⚠️ **連続性を厳密に要求すると、クラウドでは1件も拾えない**（2026-08-28 実測:
+    ローカルでは動くのにクラウドで検出0）。実車は罰速度の**周りで揺れる**ので、
+    ±TOL を一瞬外れる。`gap_sec` 以内の途切れは同じ窓として繋ぐ。
+    """
     pin = np.abs(v - PIN) < TOL
-    out, i, n = [], 0, len(pin)
-    while i < n:
-        if not pin[i]:
-            i += 1; continue
-        j = i
-        while j < n and pin[j]:
-            j += 1
-        if t[j - 1] - t[i] >= MIN_SEC:
-            out.append(i)
-        i = j
-    return out
+    idx = np.flatnonzero(pin)
+    if not len(idx):
+        return []
+    segs, st, prev = [], idx[0], idx[0]
+    for i in idx[1:]:
+        if t[i] - t[prev] > gap_sec:       # 途切れが長い＝別の窓
+            segs.append((st, prev)); st = i
+        prev = i
+    segs.append((st, prev))
+    return [a for a, b in segs if t[b] - t[a] >= MIN_SEC]
 
 
 def sfor(X_, Y_, x0, y0):
@@ -117,8 +122,9 @@ def main(argv):
     if arms:
         for part in arms.split():
             lab, runs = part.split(":", 1)
-            rs = ["output/" + r if not r.startswith("output/") else r
-                  for r in runs.split(",")]
+            # ⚠️ 素の走行名だけ output/ を前置する。絶対パスに前置して
+            #    "output//tmp/..." を作り、検出0 を「壁が無い」と誤読しかけた。
+            rs = [r if ("/" in r) else "output/" + r for r in runs.split(",")]
             report(lab, *collect(rs))
     else:
         report("全体", *collect(argv))
