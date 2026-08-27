@@ -27,6 +27,11 @@ def offset_profile(s, knots, total):
     if not knots:
         return np.zeros_like(s)
     ks = np.array(sorted(knots), dtype=float)
+    # 節点の無い区間（帯の外）は 6m ごとに 0 の節点を敷く。⚠️ これが無いと周期スプラインが帯の外の 300m で
+    # ±1m 以上うねって余裕を全周で壊す（line70 の全個体が margin 0.05 で足切りになった原因）。
+    fill = [(s0, 0.0) for s0 in np.arange(0.0, total, 6.0) if np.min(np.abs(((s0 - ks[:, 0]) + total / 2) % total - total / 2)) > 9.0]
+    if fill:
+        ks = np.array(sorted(list(map(tuple, ks)) + fill), dtype=float)
     xs = np.concatenate([ks[:, 0] - total, ks[:, 0], ks[:, 0] + total])
     ys = np.concatenate([ks[:, 1], ks[:, 1], ks[:, 1]])
     try:
@@ -60,9 +65,9 @@ def shifted_ref(ref, knots):
         p = np.arctan2(ny, nx); dp = (p - np.roll(p, 1) + math.pi) % (2 * math.pi) - math.pi
         return dp / np.maximum(np.hypot(nx, ny), 0.3)
     kn = node_kappa(x, y)
-    # 符号は csv（左が正の規約・数値微分は全域で逆符号だった）、大きさは数値微分（うねりの d'' を含む）
-    sgn = np.where(np.abs(ref.kappa) > 1e-3, np.sign(ref.kappa), -np.sign(kn))
-    kappa = np.clip(sgn * np.abs(kn), -0.575, 0.575)
+    # ⚠️ csv の kappa_radpm は**絶対値**（負の点 0/350・docs/spec/measurement-harnesses.md）。実行時も |kappa| しか
+    # 使わない（v_target）。ここも絶対値にする（「csv の符号に合わせる」は左回り区間で内外が逆になる誤り・ピア指摘）。
+    kappa = np.clip(np.abs(kn), 0.0, 0.575)
     seam = 3                                                    # 継ぎ目（最終点が先頭と 0.085m の重複）は csv の値で置く
     kappa[:seam] = ref.kappa[:seam]; kappa[-seam:] = ref.kappa[-seam:]
     s = ref.s.copy()   # 弧長は元の s を保つ（帯・窓のラベルを揃える。局所の伸縮は数%で無視）
