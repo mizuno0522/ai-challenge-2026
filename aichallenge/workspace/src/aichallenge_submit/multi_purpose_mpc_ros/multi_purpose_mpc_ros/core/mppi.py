@@ -134,7 +134,7 @@ class MPPIConfig:
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
-    ay_max: float = 11.5        # コーナー目標 v = sqrt(ay_max / kappa)
+    ay_max: float = 15.0        # コーナー目標 v = sqrt(ay_max / kappa)。決勝は 15.0
     v_min_corner: float = 2.5
 
     # --- コスト重み ---
