@@ -133,7 +133,7 @@ if other > room + 0.5:                      # 幾何的に明確に広ければ�
 | `CONTROL_STACK` | — | `mppi` | 3箇所で揃えること |
 | `MPPI_KAPPA_MAX` | `kappa_max` | **0.20** | K28 で 0.13 から引き上げ |
 | `MPPI_KAPPA_HARD` | `kappa_hard_max` | **0.28** | 同上（0.20 から） |
-| `MPPI_AY_MAX` | `ay_max` | **15.0** | 11.5 から引き上げ（2026-08-27）。**16 は否決**。⚠️ 下記 |
+| `MPPI_AY_MAX` | `ay_max` | **11.5** | 08-27 夜に 15.0 へ上げ T4 で提出 → 実戦 4 本で安全側 4 指標が悪化し 08-28 朝に **11.5 へ戻した（T5）**。先頭時は終端 6.86 でどちらでも効かない。**16 は否決**。15.0 は `finals/ay-max-15` に残置。⚠️ 下記 |
 | `MPPI_BOUND_CLEAR` | `track_bound_clearance` | 0.85 | ⚠️ 下記 |
 | `MPPI_W_PROG` | `w_prog` | 1.0 | 150 は**否決済み**（前方接触が増える） |
 | `MPPI_NO_FALLBACK` | `no_fallback_while_passing` | `true` | ⚠️ **到達不能。一度も効いていない**（下記） |
