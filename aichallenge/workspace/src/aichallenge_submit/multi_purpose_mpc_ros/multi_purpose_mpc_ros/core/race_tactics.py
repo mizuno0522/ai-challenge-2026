@@ -1363,7 +1363,8 @@ class RaceTactics:
             self._commit_rel_t = self._commit_rel_t + dt if rel_raw >= thr else 0.0
             if self._commit_rel_t < cfg.commit_rel_sec \
                     and rival_speed >= cfg.commit_rival_min_mps:
-                reasons.append(f"速度差不足(rel={rel_raw:+.1f} 相手={rival_speed:.1f})")
+                # 🎯行と同じ理由で小数2桁（閾値 2.0 / 5.5 の境界を読むため）。
+                reasons.append(f"速度差不足(rel={rel_raw:+.2f} 相手={rival_speed:.2f})")
                 self.commit_rel_block_sec += dt
         if self._ban_bands and self._in_ban(ego_s) \
                 and rival_speed >= cfg.commit_ban_rival_min:
@@ -1511,9 +1512,14 @@ class RaceTactics:
             if self.state != self.OVERTAKE:
                 self.commit_log = (
                     f"🎯着手 s={ego_s:.0f} side={side:+.0f} v={v:.1f} "
-                    f"lead={gap:.1f}m/{rival_speed:.1f}m/s rlat={lat:+.2f} "
+                    # ⚠️ rel と相手速度は **小数2桁**。T3 の着手ゲートは
+                    #    `commit_rel_min_mps=2.0` / `commit_rival_min_mps=5.5` の
+                    #    2つの閾値でできており、1桁だと「相手=5.5」「rel=+2.0」が
+                    #    境界のどちら側か**ログから判定できない**。run92 と run94 で
+                    #    2度、bag の再生に往復して確かめる羽目になった（2026-08-27）。
+                    f"lead={gap:.1f}m/{rival_speed:.2f}m/s rlat={lat:+.2f} "
                     f"L={pass_length(v, rival_speed, cfg):.1f}m "
-                    f"room={room:.2f} need={need:.2f} rel={v - rival_speed:+.1f} "
+                    f"room={room:.2f} need={need:.2f} rel={v - rival_speed:+.2f} "
                     f"clr={self._clr_used:.2f}"
                     # 【room と room_gate は別物・2026-08-26 ピアの指摘】
                     # `room` は既定 span（`side_room_m` 15m）の窓、`room_gate` は
