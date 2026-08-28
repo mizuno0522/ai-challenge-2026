@@ -96,8 +96,12 @@ def load_knots(spec):
     """'path.json' または 'JSON 文字列' または 's:d;s:d' 形式。"""
     if not spec:
         return []
+    try:
+        is_file = len(spec) < 200 and Path(spec).exists()
+    except OSError:
+        is_file = False
     p = Path(spec)
-    if p.exists():
+    if is_file:
         return [tuple(k) for k in json.loads(p.read_text())]
     if spec.strip().startswith("["):
         return [tuple(k) for k in json.loads(spec)]
