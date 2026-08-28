@@ -294,8 +294,8 @@
       <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
       <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 0.0)" type="float"/>
       <param name="pass_len_min_m" value="$(env MPPI_PASS_LEN_MIN 8.0)" type="float"/>
-      <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD false)" type="bool"/>
-      <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 3.0)" type="float"/>
+      <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD true)" type="bool"/>
+      <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 15.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>
       <param name="gate_hold_rel_sec" value="$(env MPPI_HOLD_REL_SEC 1.0)" type="float"/>
       <param name="gate_hold_rel_hyst" value="$(env MPPI_HOLD_REL_HYST 0.3)" type="float"/>
@@ -307,6 +307,18 @@
       <param name="commit_ban_rival_min" value="$(env MPPI_COMMIT_BAN_RIVAL_MIN 4.0)" type="float"/>
       <!-- 畳み帯。OVERTAKE 中にこの帯へ入ったら畳む。pass_gate_hold とは独立。 -->
       <param name="hold_ban_s" value="$(env MPPI_HOLD_BAN '')" type="str"/>
+      <!-- 【追い越し中断・2026-08-29】OVERTAKE 中に自車と壁の余裕がこれを割ったら
+           FOLLOW へ落とす。0.0 で無効＝挙動不変。上位チーム(race107/108)の写し。
+           4台16車の罰は 壁139/追突12 で、出所はオフセット中が 61-76%。
+           着手の禁止帯も畳みも効かなかったので「当てている最中に降りる」形。 -->
+      <!-- 【縦の指令上限・2026-08-29】既定は不変（a 1.5・v 35km/h）。
+           2位チームは cmd_acc max 2.05・cmd_v 上限 10.00 で、直線 s30-90 の
+           清走 v が 9.8-9.9（我々 8.3-9.1）。⚠️ 35 km/h に規則の根拠は
+           見つかっていない（race63 で 25→35 に上げた履歴があるだけ）。 -->
+      <param name="a_max" value="$(env MPPI_A_MAX 1.5)" type="float"/>
+      <param name="v_max" value="$(env MPPI_V_MAX 9.7222)" type="float"/>
+      <param name="wall_abort_m" value="$(env MPPI_WALL_ABORT 0.0)" type="float"/>
+      <param name="wall_abort_yaw_m" value="$(env MPPI_WALL_ABORT_YAW 0.35)" type="float"/>
       <!-- 同速の相手には着手しない。0.0 で無効（既定）。 -->
       <!-- 幅に応じた clearance。広い側でだけ 1.85 を実確保し、狭い側は着手しない。0.0 で無効。 -->
       <param name="pass_clearance_wide" value="$(env MPPI_CLEARANCE_WIDE 0.0)" type="float"/>

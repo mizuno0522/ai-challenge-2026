@@ -87,6 +87,15 @@ except Exception:
              grep -ohE '帯畳み [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
            done | sort -n | tail -1)
     fold=${fold:-0}
+    # ★幅ゲート（pass_gate_hold）の陽性対照: solve 行の「継続落ち N回」
+    local hold
+    hold=$(for dd in output/${RUN}/d*/autoware.log; do
+             grep -ohE '継続落ち [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
+           done | sort -n | tail -1)
+    hold=${hold:-0}
+    # 陽性対照は処置ごとに列が違うので、いちばん大きい発火量を fold 欄に集約する
+    #（禁止帯=秒 / 畳み帯=回 / 幅ゲート=回）。⚠️ 2026-08-28 に列を取り違えて8本捨てた。
+    if [ "${hold:-0}" -gt "${fold:-0}" ] 2>/dev/null; then fold=$hold; fi
     printf '%s\t%s\tarm=%s\thz=%s\tlaps=%s\tpos=%s\tban=%s\tfold=%s\n' \
         "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${pos:-?}" "$ban" "$fold" >>"$MANIFEST"
     echo "  -> ${lab}  ${RUN}  ${hz:-?}Hz  ${laps}周  順位${pos}  禁止帯${ban}秒 帯畳み${fold}回"

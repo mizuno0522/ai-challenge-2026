@@ -471,8 +471,12 @@ def test_hold_gate_recommits_after_the_cooldown_expires():
 
 
 def test_hold_cooldown_default_and_off():
-    """既定 3.0秒。0.0 で無効（＝初版の挙動）。"""
-    assert TacticsConfig().gate_hold_cooldown_sec == 3.0
+    """既定 **15.0秒**（T6・2026-08-29 に 3.0 から）。0.0 で無効（＝初版の挙動）。
+
+    ⚠️ 3.0 では畳んだ直後に再着手して着手が +33% に増えた（畳み帯の16レース）。
+       15.0 で -5% に収まり、単独失点が -71%（実験1）／混成でも -100%（8本）。
+    """
+    assert TacticsConfig().gate_hold_cooldown_sec == 15.0
     t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
                                   gate_hold_cooldown_sec=0.0))
     wide, _, one_narrow = _refs()
@@ -516,10 +520,13 @@ def test_hold_gate_never_flips_side_during_overtake():
 
 
 def test_hold_gate_off_is_behaviour_identical():
-    """既定 OFF では一度も落ちない（＝run77 の挙動そのもの）。"""
-    assert TacticsConfig().pass_gate_hold is False
+    """**明示的に OFF にすれば**一度も落ちない（＝run77 の挙動そのもの）。
+
+    ⚠️ T6（2026-08-29）で**既定が True になった**ので、ここは既定ではなく
+       「OFF を指定したときに無効化できる」ことを固定する試験に変えた。
+    """
     assert TacticsConfig().pass_gate_hold_hyst == 0.3
-    t = RaceTactics(TacticsConfig(pass_gate_need=2.50))   # pass_gate_hold 既定 False
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=False))
     wide, both_narrow, _ = _refs()
     assert _in_overtake(t, wide, _RIVALS)
     _drive_on(t, both_narrow, _NOPASS_RIVALS, n=20)
@@ -702,9 +709,14 @@ def test_shadow_and_real_fire_at_the_same_place():
 
 
 def test_shadow_is_on_by_default_and_hold_is_off():
-    """影は**出荷する**（既定 True）。実際に畳むほうは既定 OFF のまま。"""
+    """影は出荷する（既定 True）。**実際に畳むほうも T6 で既定 True になった。**
+
+    ⚠️ 2026-08-29 まで `pass_gate_hold` は既定 False だった（8版すべて落ちたため）。
+       T6 で有効化した根拠: 実験1（各8）単独失点 -71%・壁 -57%・着手 -12%、
+       混成（d1のみ・8本）単独失点 **-100%**・脱出 13→0。
+    """
     assert TacticsConfig().pass_gate_hold_shadow is True
-    assert TacticsConfig().pass_gate_hold is False
+    assert TacticsConfig().pass_gate_hold is True
 
 
 def test_shadow_never_blocks_a_commit():
@@ -718,8 +730,12 @@ def test_shadow_never_blocks_a_commit():
        lead を消して FREE にする手も使えない（lead 不在 1.0秒 で冷却が解けるため）。
     """
     import numpy as np
+    # ⚠️ T6（2026-08-29）で `pass_gate_hold` の既定が **True** になったので、
+    #    影だけを切り分けるには**明示的に OFF** にする必要がある。
+    #    ここを既定任せにすると実の幅ゲートが FOLLOW へ落とし、この試験は
+    #    「影が着手を止めたか」ではなく実ゲートの挙動を見てしまう。
     cfg = dict(pass_gate_need=2.50, gate_hold_rival_min=4.0,
-               gate_hold_cooldown_sec=10.0)
+               gate_hold_cooldown_sec=10.0, pass_gate_hold=False)
     wide, both_narrow, _ = _refs()
     state = np.array([10.0, 0.0, 0.0, 5.0])
     out = {}
@@ -913,7 +929,10 @@ def test_ban_band_rival_min_is_a_separate_knob():
 def test_hold_band_folds_regardless_of_relative_speed():
     """★帯に入ったら rel/rival_min に関係なく畳む（`pass_gate_hold` は OFF のまま）。"""
     import numpy as np
-    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="20-40"))
+    # ⚠️ T6 で `pass_gate_hold` の既定が True になったので明示 OFF にする。
+    #    畳み帯が**幅ゲートと独立に**効くことを見る試験なので、混ぜてはいけない。
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, hold_ban_s="20-40",
+                                  pass_gate_hold=False))
     assert t.cfg.pass_gate_hold is False          # 幅で畳む版は使わない
     wide, _, _ = _refs()
     assert _in_overtake(t, wide, _PASSABLE)       # 相手 2.0m/s… ではなく速い相手で確認
@@ -1145,3 +1164,85 @@ def test_wide_clearance_off_by_default():
     #    `min(max(need, offset_min=1.0), max_offset)` で**床 1.0**に持ち上がる。
     #    ＝ この幾何では wide(2.0−1.0=1.0) と素(0.70→床1.0) が**同じ値**になる。
     assert abs(abs(t._target_offset) - 1.00) < 1e-6
+
+
+# --- 🧱 追い越し中断（壁が近いと降りる・2026-08-29） -----------------------
+
+def _wall_ref(ub, lb, n=60):
+    """左右の空きを一定にした参照。"""
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import ReferenceArrays, _NearestWaypointGrid
+    x = np.arange(n, dtype=float)
+    z = np.zeros(n)
+    return ReferenceArrays(x, z, z.copy(), z.copy(), x.copy(),
+                           np.full(n, ub), np.full(n, lb),
+                           _NearestWaypointGrid(x, z, 0.25))
+
+
+def _drive_to_overtake(t, ref, ego_lat=0.0, n=40, v=7.0):
+    """相手を前に置いて OVERTAKE まで持っていき、最後の出力を返す。"""
+    import numpy as np
+    out = None
+    for _ in range(n):
+        out = t.update(ref, np.array([10.0, ego_lat, 0.0, v]), 0.0, 0.0,
+                       [(20.0, 0.0, 2.0, 0.0)], 0.2, 8.0)
+    return out
+
+
+def _commit_then(t, wide, narrow, ego_lat=0.0, n=40, m=10):
+    """広い走路で着手させてから、狭い走路へ入れる。
+
+    ⚠️ 走路が最初から狭いと**着手そのものが起きない**（幅ゲートが拒否する）ので、
+       オフセットが無く中断条件（|off|>0.05）に届かない。実際の機構も
+       「広い所で当てて、狭い所へ持ち込む」なので、試験もその順で書く。
+    """
+    import numpy as np
+    st = np.array([10.0, ego_lat, 0.0, 7.0])
+    for _ in range(n):
+        t.update(wide, st, 0.0, 0.0, [(20.0, 0.0, 2.0, 0.0)], 0.2, 8.0)
+    committed = t.state == t.OVERTAKE
+    for _ in range(m):
+        t.update(narrow, st, 0.0, 0.0, [(20.0, 0.0, 2.0, 0.0)], 0.2, 8.0)
+    return committed
+
+
+def test_wall_abort_fires_when_wall_is_close():
+    """広い所で着手 → 狭い所へ入ると降りる。
+
+    余裕 = min(左, 右) − 半幅0.65 − ヨー0.35。lat=0 で ub=lb=1.2 なら
+    余裕 = 0.20 < 閾値 0.25 → 降りる。
+    """
+    t = RaceTactics(TacticsConfig(wall_abort_m=0.25, max_offset=2.5))
+    committed = _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=1.2, lb=-1.2))
+    assert committed, "前提が崩れている: 広い走路で着手していない"
+    assert t.wall_abort_n > 0, "壁が近いのに降りていない"
+    assert t.state != t.OVERTAKE
+    assert "🧱中断" in t.wall_abort_log
+
+
+def test_wall_abort_silent_when_wall_is_far():
+    """★対照: 同じ経路で走路が広いままなら発火しない。"""
+    t = RaceTactics(TacticsConfig(wall_abort_m=0.25, max_offset=2.5))
+    committed = _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=6.0, lb=-6.0))
+    assert committed
+    assert t.wall_abort_n == 0
+
+
+def test_wall_abort_off_by_default():
+    """既定 0.0 ＝ 無効。狭い所へ入れても一度も発火しない（挙動不変）。"""
+    t = RaceTactics(TacticsConfig(max_offset=2.5))
+    assert t.cfg.wall_abort_m == 0.0
+    _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=1.2, lb=-1.2))
+    assert t.wall_abort_n == 0
+
+
+def test_wall_abort_uses_our_side_not_the_reference_line():
+    """余裕は**自車の横位置**から測る。線が中央でなくても正しく効く。
+
+    ⚠️ ub/lb は参照線からの距離。左へ 1.8 寄っていれば左の余裕はその分減る。
+       線基準で書くと、寄っているのに「まだ広い」と誤判定する。
+       左 3.0 で lat=+1.8 なら左の余裕 1.2 → 0.20 < 0.25 で降りるはず。
+    """
+    t = RaceTactics(TacticsConfig(wall_abort_m=0.25, max_offset=2.5))
+    _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=3.0, lb=-3.0), ego_lat=1.8)
+    assert t.wall_abort_n > 0, "自車の横位置が効いていない（線基準で測っている）"

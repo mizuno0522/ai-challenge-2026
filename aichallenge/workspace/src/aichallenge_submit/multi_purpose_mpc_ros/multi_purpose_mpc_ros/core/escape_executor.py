@@ -168,6 +168,18 @@ class EscapeExecutorMixin:
     # 飛ばせば「壁と車を含む、いまここの空き」がそのまま出る。測るのはこちら、
     # 使うかどうかは bt_navigator が決める（判断を二重に持たないため）。
     FREE_SPACE_ANGLES_DEG = (0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0)
+    # 【★後退方向を後方の空きで決める・2026-08-29】0.0 で無効（従来どおり
+    # `escape_command` の舵をそのまま使う）。上位チームの `stuck_recovery` の
+    # "best opening" の写し。値は使う舵の大きさ[rad]。
+    # 【後退の舵の符号・導出】自転車モデル θ̇ = v·tanδ/L。後退は v<0 なので、
+    # **左舵（δ>0）だと θ が減る**。θ=0（+x を向く）で後退すると車体は -x へ
+    # 下がり、θ が減ると進む向きは (-x, -y) ＝ **右後ろ**。
+    # ＝ **後ろ左が空いているなら舵は右（負）**。直感と逆なので註釈を残す。
+    # ⚠️ 向きの推定は過去に外している（`-sign(κ)` が 58% 逆だった）。
+    #    試験 `test_escape_rev_dir_*` が幾何を固定している。
+    ESCAPE_REV_DIR_STEER = 0.0
+    # 後ろ左右の差がこれ未満なら「どちらでもない」として従来の舵を使う[m]
+    ESCAPE_REV_DIR_MARGIN_M = 0.5
     FREE_SPACE_MAX_M = 8.0
     FREE_SPACE_STEP_M = 0.05
     FREE_SPACE_EVERY_N = 4        # 制御周期を削らないよう間引く（40Hz なら 10Hz）
@@ -240,6 +252,10 @@ class EscapeExecutorMixin:
         self._gear_restore_until: Optional[rclpy.time.Time] = None
         # Steering angle to hold while escaping, sent by bt_navigator (rad).
         self._reverse_steer = 0.0
+        self._free_space_m = None     # 最後に測った8方向の空き[m]
+        self._reverse_steer_used = 0.0   # 実際に出した後退の舵
+        self.rev_dir_n = 0            # ★後方の空きで舵を決めた回数（陽性対照）
+        self.rev_dir_log = ""
         # +1 drive forward, -1 reverse. bt_navigator drives both halves of the
         # rocking maneuver directly: leaving the forward half to the MPC meant its
         # steer_rate_max (0.35 rad/s, ~1.3s to reach the escape angle) ate the whole
@@ -335,6 +351,32 @@ class EscapeExecutorMixin:
         relay.command = getattr(self, "_gear_command", GearCommand.DRIVE)
         pub.publish(relay)
 
+    def _reverse_steer_from_map(self, commanded: float) -> float:
+        """後方の空きから後退の舵を決める。既定（利得 0.0）では `commanded` をそのまま返す。
+
+        【符号の導出】自転車モデル θ̇ = v·tanδ/L。後退は v<0 なので**左舵（δ>0）で
+        θ が減る**。θ=0（+x を向く）で後退すると車体は -x へ下がり、θ が減ると
+        進む向きは (-x, -y) ＝ **右後ろ**。
+        ＝ **後ろ左が空いているなら舵は右（負）**。直感と逆。
+        ⚠️ 向きの推定は過去に外している（`-sign(κ)` が実測の 58% で逆だった）。
+           `test_escape_reverse_dir.py` が左右それぞれの期待符号を固定している。
+
+        ⚠️ ROS に触らないこと（試験がスタブで実コードを叩けなくなる）。
+        """
+        if self.ESCAPE_REV_DIR_STEER <= 0.0 or self._free_space_m is None \
+                or len(self._free_space_m) < 6:
+            return commanded
+        rear_l = float(self._free_space_m[3])   # 135deg ＝ 後ろ左
+        rear_r = float(self._free_space_m[5])   # 225deg ＝ 後ろ右
+        if abs(rear_l - rear_r) < self.ESCAPE_REV_DIR_MARGIN_M:
+            return commanded                    # どちらでもない＝余計なことをしない
+        steer = -self.ESCAPE_REV_DIR_STEER if rear_l > rear_r \
+            else self.ESCAPE_REV_DIR_STEER
+        self.rev_dir_n += 1
+        self.rev_dir_log = (
+            f"↩️向き 後ろ左={rear_l:.2f} 右={rear_r:.2f} → 舵{steer:+.3f}")
+        return steer
+
     def _publish_reverse_command(self) -> None:
         cmd = AckermannControlCommand()
         stamp = self.get_clock().now().to_msg()
@@ -345,8 +387,10 @@ class EscapeExecutorMixin:
         # leaves the heading unchanged, so resuming forward motion just drives into the
         # same wall or kart again -- observed as a repeating loop on the 3-car run.
         delta_max = self._escape_delta_max()
+        steer = self._reverse_steer_from_map(self._reverse_steer)
+        self._reverse_steer_used = steer
         cmd.lateral.steering_tire_angle = float(
-            np.clip(self._reverse_steer, -delta_max, delta_max))
+            np.clip(self._reverse_steer_used, -delta_max, delta_max))
         cmd.lateral.steering_tire_rotation_rate = 0.0
         cmd.longitudinal.stamp = stamp
         # Positive magnitudes: the REVERSE gear supplies the direction.
@@ -675,4 +719,5 @@ class EscapeExecutorMixin:
         first = np.where(blocked.any(axis=1), blocked.argmax(axis=1), len(steps) - 1)
         msg = Float32MultiArray()
         msg.data = [float(steps[i]) for i in first]
+        self._free_space_m = list(msg.data)      # ★後退方向の判断に使う
         self._free_space_pub.publish(msg)

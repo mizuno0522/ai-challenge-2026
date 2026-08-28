@@ -137,6 +137,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             track_bound_clearance=self.declare_parameter(
                 "track_bound_clearance", 0.85).value,
             a_max=self.declare_parameter("a_max", 1.5).value,
+            # 【★縦の指令上限・2026-08-29】v_max は `v_target_ref` の上限＝
+            # **指令速度の天井**（サンプル上限は v_cmd_max=12.5 で分離済み）。
+            # 2位チームの control_cmd は cmd_v 上限 **10.00**・cmd_acc max **2.05**
+            # に対し、我々は cmd_v 9.73-9.83（=v_max 9.72）・cmd_acc **+1.50 固定**。
+            # 直線 s30-90 の清走 v は 相手 9.8-9.9 対 我々 8.3-9.1。
+            # ⚠️ 既定は変えない（35 km/h・1.5）。env で上げて測るための配線。
+            v_max=self.declare_parameter("v_max", 35.0 / 3.6).value,
             # コスト重みは走行中に振れるようにする。MPPI の調整はここが主戦場で、
             # 再ビルドを挟むと1本8分かかるため ros2 param で回せることが効く。
             w_cte=self.declare_parameter("w_cte", 150.0).value,
@@ -226,9 +233,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 無かった**（[[dead_knobs_are_a_pattern]] の①到達しない型）。A/B を事前登録した
             # 時点で気づいた。L は clamp(pass_rel_disp_m·v/rel, min, max) の下限。
             pass_len_min_m=self.declare_parameter("pass_len_min_m", 8.0).value,
-            pass_gate_hold=self.declare_parameter("pass_gate_hold", False).value,
+            pass_gate_hold=self.declare_parameter("pass_gate_hold", True).value,
             gate_hold_cooldown_sec=self.declare_parameter(
-                "gate_hold_cooldown_sec", 3.0).value,
+                "gate_hold_cooldown_sec", 15.0).value,
             gate_hold_rel_mps=self.declare_parameter("gate_hold_rel_mps", 1.0).value,
             gate_hold_rel_sec=self.declare_parameter("gate_hold_rel_sec", 1.0).value,
             gate_hold_rel_hyst=self.declare_parameter("gate_hold_rel_hyst", 0.3).value,
@@ -240,6 +247,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             commit_ban_rival_min=self.declare_parameter(
                 "commit_ban_rival_min", 4.0).value,
             hold_ban_s=self.declare_parameter("hold_ban_s", "").value,
+            wall_abort_m=self.declare_parameter("wall_abort_m", 0.0).value,
+            wall_abort_yaw_m=self.declare_parameter(
+                "wall_abort_yaw_m", 0.35).value,
             pass_clearance_wide=self.declare_parameter("pass_clearance_wide", 0.0).value,
             commit_rel_min_mps=self.declare_parameter("commit_rel_min_mps", 2.0).value,
             commit_rival_min_mps=self.declare_parameter(
@@ -921,6 +931,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.pass_clearance_wide > 0.0 else "")
                    + (f" | 速度差不足 {self._tactics.commit_rel_block_sec:.1f}秒"
                       if self._tactics.cfg.commit_rel_min_mps > 0.0 else "")
+                   + (f" | 🧱中断 {self._tactics.wall_abort_n}回"
+                      if self._tactics.cfg.wall_abort_m > 0.0 else "")
                    + (f" | 帯畳み {self._tactics.gate_hold_band_n}回"
                       if self._tactics._hold_ban_bands else "")
                    + (f" | 禁止帯 {self._tactics.commit_ban_sec:.1f}秒"
