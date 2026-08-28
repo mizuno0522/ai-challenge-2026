@@ -36,7 +36,7 @@ def commits(run):
 
 def main(path):
     arms = defaultdict(lambda: dict(inc=[], walls=[], fin=[], ban=[], cm=[], hz=[]))
-    print(f"{'腕':<7} {'走行':<16} {'Hz':>5} {'禁止帯':>7} {'着手':>5}  車ごとの[事象/周]")
+    print(f"{'腕':<7} {'走行':<16} {'Hz':>5} {'発火':>7} {'着手':>5}  車ごとの[事象/周]")
     for ln in open(path):
         f = ln.rstrip("\n").split("\t")
         if len(f) < 4:
@@ -58,16 +58,25 @@ def main(path):
         note = ""
         if hz < 30.0:
             note += " ⚠️30Hz未満"
-        if lab != "base" and ban <= 0:
-            note += " ⚠️禁止帯0秒＝無処置"
-        if lab == "base" and ban > 0:
+        # ★処置の発火は腕の種類で見る列が違う。禁止帯は `ban`（秒）、畳み帯は
+        #   `fold`（回数）。⚠️ 2026-08-28 に `ban` だけを見て、畳み帯の 8本を
+        #   「無処置」として全部捨てた（実際は 5-8回 発火していた）。
+        #   **陽性対照は処置ごとに見る列が違う。**
+        try:
+            fold = float(kv.get("fold", "0"))
+        except ValueError:
+            fold = 0.0
+        fired = max(ban, fold)
+        if lab != "base" and fired <= 0:
+            note += " ⚠️発火0＝無処置"
+        if lab == "base" and fired > 0:
             note += " ⚠️base で発火"
-        print(f"{lab:<7} {run:<16} {hz:5.1f} {ban:7.1f} {cm:5d}  "
+        print(f"{lab:<7} {run:<16} {hz:5.1f} {fired:7.1f} {cm:5d}  "
               + "  ".join(f"[{a}/{c}]" for a, _, c in cars) + note)
         if note:
             continue
         a = arms[lab]
-        a["ban"].append(ban); a["cm"].append(cm); a["hz"].append(hz)
+        a["ban"].append(fired); a["cm"].append(cm); a["hz"].append(hz)
         for i, w, c in cars:
             a["inc"].append(i); a["walls"].append(w); a["fin"].append(1 if c >= 6 else 0)
 

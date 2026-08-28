@@ -81,9 +81,15 @@ except Exception:
             grep -ohE '禁止帯 [0-9.]+秒' "$dd" 2>/dev/null | grep -oE '[0-9.]+' | tail -1
           done | sort -g | tail -1)
     ban=${ban:-0}
-    printf '%s\t%s\tarm=%s\thz=%s\tlaps=%s\tpos=%s\tban=%s\n' \
-        "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${pos:-?}" "$ban" >>"$MANIFEST"
-    echo "  -> ${lab}  ${RUN}  ${hz:-?}Hz  ${laps}周  順位${pos}  禁止帯${ban}秒"
+    # ★畳み帯の陽性対照（🛑帯畳み の回数・全車の最大）
+    local fold
+    fold=$(for dd in output/${RUN}/d*/autoware.log; do
+             grep -ohE '帯畳み [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
+           done | sort -n | tail -1)
+    fold=${fold:-0}
+    printf '%s\t%s\tarm=%s\thz=%s\tlaps=%s\tpos=%s\tban=%s\tfold=%s\n' \
+        "$lab" "$RUN" "$val" "${hz:-?}" "${laps:-0}" "${pos:-?}" "$ban" "$fold" >>"$MANIFEST"
+    echo "  -> ${lab}  ${RUN}  ${hz:-?}Hz  ${laps}周  順位${pos}  禁止帯${ban}秒 帯畳み${fold}回"
     if [ -n "${hz-}" ] && awk "BEGIN{exit !($hz < 30)}"; then
         echo "     ⚠️ 30Hz未満。この走行は比較に使えない（CPU 飽和）"
     fi
