@@ -183,7 +183,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # ⚠️ 既定は不変。env で動かして測るための配線。
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
             steer_knots=int(self.declare_parameter("steer_knots", 8).value),
-            smooth_window=int(self.declare_parameter("smooth_window", 5).value),
+            smooth_window=int(self.declare_parameter("smooth_window", 9).value),
             lp_cutoff_hz=self.declare_parameter("lp_cutoff_hz", 0.0).value,
             # 【アクチュエータの較正・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)。
             # ワイヤへは gain(1.639) を掛けるので、内部δに対する実現率は 0.515*1.639。

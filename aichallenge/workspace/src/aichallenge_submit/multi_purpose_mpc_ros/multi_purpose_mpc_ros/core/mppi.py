@@ -49,7 +49,7 @@ class MPPIConfig:
     sigma_steer: float = 0.055  # [rad]
     sigma_vcmd: float = 1.5     # [m/s]
     steer_knots: int = 8        # 操舵列を少数ノットの線形補間で表現（高周波を探索から排除）
-    smooth_window: int = 5      # Savitzky-Golay 相当の時間方向平滑（0/1/2 で無効）
+    smooth_window: int = 9      # 【T7・2026-08-29】5→9: 混成 各4 で舵の反転 −55%・単独失点 −60%・崩れる本が消えた（analysis §11.2）# Savitzky-Golay 相当の時間方向平滑（0/1/2 で無効）
     # 【LP-MPPI・2026-08-02】サンプリングしたノイズを**ロールアウト前に**低域通過させる
     # (arXiv:2503.11717)。ノット方式(steer_knots)も高周波を排除するが、論文は
     # 「間接的で粗い周波数制御」と評価しており、通過帯域内まで歪める。LP は帯域内を

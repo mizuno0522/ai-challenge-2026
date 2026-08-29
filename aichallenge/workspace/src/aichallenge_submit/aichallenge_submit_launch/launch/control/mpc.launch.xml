@@ -401,7 +401,7 @@
            反転 0.2-0.8回/周（我々 2.7-2.8・15-17回）。ふらつきが上流の差。 -->
       <param name="sigma_steer" value="$(env MPPI_SIGMA_STEER 0.055)" type="float"/>
       <param name="steer_knots" value="$(env MPPI_STEER_KNOTS 8)" type="int"/>
-      <param name="smooth_window" value="$(env MPPI_SMOOTH_WINDOW 5)" type="int"/>
+      <param name="smooth_window" value="$(env MPPI_SMOOTH_WINDOW 9)" type="int"/>
       <param name="lp_cutoff_hz" value="$(env MPPI_LP_CUTOFF 0.0)" type="float"/>
       <!-- 【★出力側の舵レート上限・2026-08-29】計画側（steer_rate_max 等）とは別。
            ジッタの本体は毎tick 解き直した解の跳びなので、ワイヤへ出す直前で抑える。
