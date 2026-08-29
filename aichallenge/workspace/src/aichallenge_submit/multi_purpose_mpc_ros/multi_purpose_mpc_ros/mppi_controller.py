@@ -430,6 +430,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._pit_wps_str = str(self.declare_parameter("pit_exit_wps", "").value)
         self._pit_speed = float(self.declare_parameter("pit_speed_mps", 2.5).value)
         self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
+        self._pit_half_width = float(self.declare_parameter("pit_half_width_m", 1.0).value)
         self._pit_active = False
         self._pit_checked = False
         self._mppi_race = None
@@ -773,7 +774,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         s = np.cumsum(ds)
         n = len(x)
         # 幅 ±1.0 m: ピットの車線は幅 ≈2 m で、±2.0 だと MPPI が角を切って壁の足に当たる（探り G）
-        return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, 1.0), np.full(n, -1.0),
+        hw = float(getattr(self, "_pit_half_width", 1.0))
+        return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, hw), np.full(n, -hw),
                                _NearestWaypointGrid(x, y, 0.25))
 
     def _update_pit_mode(self, state) -> None:

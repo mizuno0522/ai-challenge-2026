@@ -314,6 +314,7 @@
       <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '')" type="str"/>
       <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.5)" type="float"/>
       <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 2.0)" type="float"/>
+      <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.0)" type="float"/>
       <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD true)" type="bool"/>
       <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 15.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>
