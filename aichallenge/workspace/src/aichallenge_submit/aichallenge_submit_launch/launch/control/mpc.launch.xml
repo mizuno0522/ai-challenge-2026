@@ -318,8 +318,8 @@
       <param name="adapt_k_default" value="$(env MPPI_ADAPT_K 0)" type="int"/>
       <param name="adapt_k_min" value="$(env MPPI_ADAPT_K_MIN 256)" type="int"/>
       <param name="adapt_k_max" value="$(env MPPI_ADAPT_K_MAX 768)" type="int"/>
-      <param name="adapt_k_down_ms" value="$(env MPPI_ADAPT_K_DOWN_MS 18.0)" type="float"/>
-      <param name="adapt_k_up_ms" value="$(env MPPI_ADAPT_K_UP_MS 12.0)" type="float"/>
+      <param name="adapt_k_down_ms" value="$(env MPPI_ADAPT_K_DOWN_MS 20.0)" type="float"/>
+      <param name="adapt_k_up_ms" value="$(env MPPI_ADAPT_K_UP_MS 10.0)" type="float"/>
       <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD true)" type="bool"/>
       <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 15.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>

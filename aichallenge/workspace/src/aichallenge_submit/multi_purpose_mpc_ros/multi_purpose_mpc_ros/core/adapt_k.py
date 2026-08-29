@@ -9,16 +9,20 @@ from typing import List, Optional, Sequence
 
 import numpy as np
 
-LEVELS_DEFAULT = (256, 512, 768)
+LEVELS_DEFAULT = (256, 384, 512, 768)
 
 
 def next_k(k_cur: int, recent_ms: Sequence[float], levels: Sequence[int] = LEVELS_DEFAULT,
-           down_ms: float = 18.0, up_ms: float = 12.0, short_n: int = 60, long_n: int = 300) -> Optional[int]:
+           down_ms: float = 20.0, up_ms: float = 10.0, short_n: int = 60, long_n: int = 600,
+           allow_up: bool = True) -> Optional[int]:
     """次の K を返す（変えないなら None）。
 
     - 直近 short_n 本の p95 > down_ms → 1 段下げる（下限あり）。短い窓で**即**落とす。
-    - 直近 long_n 本の p95 < up_ms  → 1 段上げる（上限あり）。長い窓で余裕が続くときだけ。
+    - 直近 long_n 本の p95 < up_ms  → 1 段上げる（上限あり・allow_up のときだけ）。長い窓で余裕が続くときだけ。
     - 窓が足りない間は何もしない。
+    【往復を防ぐ・2026-08-30 実測】ローカル 3 台では K=512 の p95 が 15-19 ms、256 が 10-11 ms で、
+    閾値 18/12 だと 20 秒ごとに往復した（1 レース 11 回）。段を 384 で刻み、上げは p95<10（1 段上で
+    ≈+40% しても down に届かない）、窓 600 本（≈20 秒）、宿主側で下げた直後 60 秒は上げない。
     """
     levels = sorted(levels)
     if k_cur not in levels:
@@ -30,7 +34,7 @@ def next_k(k_cur: int, recent_ms: Sequence[float], levels: Sequence[int] = LEVEL
         p95_s = float(np.percentile(np.asarray(recent_ms[-short_n:], dtype=float), 95))
         if p95_s > down_ms and i > 0:
             return levels[i - 1]
-    if n >= long_n:
+    if allow_up and n >= long_n:
         p95_l = float(np.percentile(np.asarray(recent_ms[-long_n:], dtype=float), 95))
         if p95_l < up_ms and i < len(levels) - 1:
             return levels[i + 1]

@@ -436,12 +436,15 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._adapt_k_default = int(self.declare_parameter("adapt_k_default", 0).value)
         self._adapt_k_min = int(self.declare_parameter("adapt_k_min", 256).value)
         self._adapt_k_max = int(self.declare_parameter("adapt_k_max", 768).value)
-        self._adapt_k_down_ms = float(self.declare_parameter("adapt_k_down_ms", 18.0).value)
-        self._adapt_k_up_ms = float(self.declare_parameter("adapt_k_up_ms", 12.0).value)
-        self._adapt_k_levels = tuple(sorted({self._adapt_k_min, 512, self._adapt_k_max} | {self._adapt_k_default}) if self._adapt_k_default > 0 else (256, 512, 768))
-        self._adapt_k_levels = tuple(v for v in self._adapt_k_levels if self._adapt_k_min <= v <= self._adapt_k_max) or (self._adapt_k_min,)
+        self._adapt_k_down_ms = float(self.declare_parameter("adapt_k_down_ms", 20.0).value)
+        self._adapt_k_up_ms = float(self.declare_parameter("adapt_k_up_ms", 10.0).value)
+        # 段は 256/384/512/768 を min..max で切る（384 は往復防止の中間段・実測でローカル 3 台はここに落ち着く）
+        self._adapt_k_levels = tuple(v for v in sorted({256, 384, 512, 768, self._adapt_k_min, self._adapt_k_max}
+                                                       | ({self._adapt_k_default} if self._adapt_k_default > 0 else set()))
+                                     if self._adapt_k_min <= v <= self._adapt_k_max) or (self._adapt_k_min,)
         self._solve_recent = []
         self._adapt_k_changes = 0
+        self._adapt_k_last_down = -1e9
         if self._adapt_k_default > 0:
             self._cfg.num_samples = int(self._adapt_k_default)
             self.get_logger().info(
@@ -773,15 +776,22 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         if len(self._solve_recent) < 60:
             return
         from multi_purpose_mpc_ros.core.adapt_k import next_k
+        now = time.perf_counter()
+        # 下げた直後 60 秒は上げない（往復防止）。起動直後の負荷（3 台同時起動）でも同じ。
+        allow_up = (now - self._adapt_k_last_down) > 60.0
         nk = next_k(self._cfg.num_samples, list(self._solve_recent), self._adapt_k_levels,
-                    self._adapt_k_down_ms, self._adapt_k_up_ms)
+                    self._adapt_k_down_ms, self._adapt_k_up_ms, allow_up=allow_up)
         if nk is None:
+            if len(self._solve_recent) > 1200:
+                del self._solve_recent[:-600]
             return
         old = self._cfg.num_samples
         self._cfg.num_samples = int(nk)       # 解く器は cfg を共有しているので次の solve から効く
         p95 = float(np.percentile(np.asarray(self._solve_recent[-60:]), 95))
         self._solve_recent.clear()            # 変えた直後の窓を混ぜない
         self._adapt_k_changes += 1
+        if nk < old:
+            self._adapt_k_last_down = now
         self.get_logger().warn(
             f"🎛️K {old}→{nk}（直近 solve p95 {p95:.1f} ms・閾値 下げ>{self._adapt_k_down_ms:.0f}/上げ<{self._adapt_k_up_ms:.0f}・変更 {self._adapt_k_changes} 回）")
 
