@@ -160,7 +160,7 @@ class MPPIConfig:
     # 【★T12・2026-08-30】いまの速度が cap をこれ以上超えているときだけ速度入力を cap でハードに切る。
     # ソフト cap（w_speed）は接近中に 3 m/s 以上の超過を許し（run117: cap 2.2 で 5.65）、追突した。
     # 追従が cap の近くにあるときは何もしない＝通常の追従は従来どおり。0.0 で無効。
-    hard_cap_excess_mps: float = 1.0   # 【T12・2026-08-30】
+    hard_cap_excess_mps: float = 0.0   # 【T12b・2026-08-30】ghost で単独でも +96 秒の臆病化＝OFF（§19.2）
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False

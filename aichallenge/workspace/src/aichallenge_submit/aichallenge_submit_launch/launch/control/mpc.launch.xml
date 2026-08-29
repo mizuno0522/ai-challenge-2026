@@ -310,8 +310,8 @@
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
       <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
-      <param name="closing_brake_dec" value="$(env MPPI_CLOSING_BRAKE_DEC 2.0)" type="float"/>
-      <param name="hard_cap_excess_mps" value="$(env MPPI_HARD_CAP_EXCESS 1.0)" type="float"/>
+      <param name="closing_brake_dec" value="$(env MPPI_CLOSING_BRAKE_DEC 0.0)" type="float"/>
+      <param name="hard_cap_excess_mps" value="$(env MPPI_HARD_CAP_EXCESS 0.0)" type="float"/>
       <param name="pit_exit_trigger_m" value="$(env MPPI_PIT_TRIGGER 0.0)" type="float"/>
       <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '')" type="str"/>
       <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.5)" type="float"/>

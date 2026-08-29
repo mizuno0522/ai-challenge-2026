@@ -183,7 +183,7 @@ class TacticsConfig:
     # 【★止まっている相手には制動距離で近づく・2026-08-30】減速度[m/s²]。0.0 で無効（従来と同一）
     stop_brake_dec: float = 0.0
     # 【★T12・2026-08-30】動いている相手にも制動距離で cap を頭打ちにする減速度[m/s²]。0.0 で無効
-    closing_brake_dec: float = 2.0     # 【T12・2026-08-30】
+    closing_brake_dec: float = 0.0     # 【T12b・2026-08-30】ghost で遅い相手の後ろ +147 秒の臆病化＝OFF（§19.1）
     # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
     pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
     pass_len_min_m: float = 8.0
