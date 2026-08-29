@@ -199,14 +199,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 【★M1 SDF 壁コスト・2026-08-29】0.0 で無効（挙動不変）。
             w_sdf=self.declare_parameter("w_sdf", 400.0).value,
             sdf_margin=self.declare_parameter("sdf_margin", 1.3).value,
-            obs_capsule=bool(self.declare_parameter("obs_capsule", False).value),
+            obs_capsule=bool(self.declare_parameter("obs_capsule", True).value),
             obs_cap_len=self.declare_parameter("obs_cap_len", 2.36).value,
             obs_cap_wid=self.declare_parameter("obs_cap_wid", 1.12).value,
             obs_lat_margin=self.declare_parameter("obs_lat_margin", 0.35).value,
             obs_clearance=self.declare_parameter("obs_clearance", 0.35).value,
-            obs_ignore_behind_m=self.declare_parameter("obs_ignore_behind_m", 0.0).value,
+            obs_ignore_behind_m=self.declare_parameter("obs_ignore_behind_m", 3.0).value,
             hard_stop_cap_mps=float(self.declare_parameter("hard_stop_cap_mps", 0.0).value),
-            hard_cap_excess_mps=float(self.declare_parameter("hard_cap_excess_mps", 0.0).value),
+            hard_cap_excess_mps=float(self.declare_parameter("hard_cap_excess_mps", 1.0).value),
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
             # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
             # だった。モデルの a_max=1.5 は AWSIM 実測 0.36-0.58m/s² の約3倍で、
@@ -243,7 +243,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # ★停止車列（安全ゲート 1）。0.0 で無効
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
-            closing_brake_dec=float(self.declare_parameter("closing_brake_dec", 0.0).value),
+            closing_brake_dec=float(self.declare_parameter("closing_brake_dec", 2.0).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
@@ -251,7 +251,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_ttc_sec=self.declare_parameter("pass_ttc_sec", 0.0).value,
             pass_len_shadow=self.declare_parameter("pass_len_shadow", False).value,
             gate_shadow_need=self.declare_parameter("gate_shadow_need", 0.0).value,
-            pass_gate_need=self.declare_parameter("pass_gate_need", 2.50).value,
+            pass_gate_need=self.declare_parameter("pass_gate_need", 1.9).value,
             gate_latch_sec=self.declare_parameter("gate_latch_sec", 0.0).value,
             # 【2026-08-26 配線】`pass_len_min_m` は dataclass にしか無く、**env も param も
             # 無かった**（[[dead_knobs_are_a_pattern]] の①到達しない型）。A/B を事前登録した

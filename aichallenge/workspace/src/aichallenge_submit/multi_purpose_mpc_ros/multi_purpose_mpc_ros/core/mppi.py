@@ -146,12 +146,12 @@ class MPPIConfig:
     # 横予測 0.35 m を余裕に足し、後方の相手は無視する（§10 M2）。ここはその写し。
     # コストは楕円と同じ尺度 w_obs·max(0, 1 − dist/safe)² で、safe＝相手半幅＋ディスク半径
     # ＋横予測余裕＋obs_clearance（中心間 1.8 相当は 0.56+0.56+0.35+0.33）。
-    obs_capsule: bool = False
+    obs_capsule: bool = True           # 【T12（T11 同梱）・2026-08-30】
     obs_cap_len: float = 2.36     # [m] 相手カプセルの全長
     obs_cap_wid: float = 1.12     # [m] 同 幅
     obs_lat_margin: float = 0.35  # [m] 横予測の不確かさを余裕に足す
     obs_clearance: float = 0.35   # [m] 車体の縁どうしで空けたい距離（ここからコストが立つ）
-    obs_ignore_behind_m: float = 0.0   # [m] 自車の t=0 で進行方向にこれより後ろの相手は無視（0 で無効）
+    obs_ignore_behind_m: float = 3.0   # [m] 自車の t=0 で進行方向にこれより後ろの相手は無視（0 で無効）
     # 【★止まれはハードに・2026-08-30 安全ゲート 1】ACC の cap は w_speed のソフト項でしか効かず、
     # 停止車の後ろで cap=0 でも 0.5-1.2 m/s で這って詰める（gate1 で接触・run70 の最接近 0-1.9 m も同型）。
     # cap がこの値未満（＝「止まれ」）のときだけ、速度入力チャネルを cap でハードに切る。
@@ -160,7 +160,7 @@ class MPPIConfig:
     # 【★T12・2026-08-30】いまの速度が cap をこれ以上超えているときだけ速度入力を cap でハードに切る。
     # ソフト cap（w_speed）は接近中に 3 m/s 以上の超過を許し（run117: cap 2.2 で 5.65）、追突した。
     # 追従が cap の近くにあるときは何もしない＝通常の追従は従来どおり。0.0 で無効。
-    hard_cap_excess_mps: float = 0.0
+    hard_cap_excess_mps: float = 1.0   # 【T12・2026-08-30】
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False

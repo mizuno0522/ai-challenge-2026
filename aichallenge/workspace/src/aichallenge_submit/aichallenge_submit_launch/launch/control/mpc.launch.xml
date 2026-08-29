@@ -291,7 +291,7 @@
       <param name="gate_shadow_need" value="$(env MPPI_GATE_SHADOW 0.0)" type="float"/>
       <!-- 【★処置】マニューバ長のあいだこの幅[m]を保つ側があるときだけ着手する。0.0 で無効。
            2.50 = 実測の接触距離1.85 + 自車半幅0.65。影計測: 拒否13.7秒・発進窓0.0秒・89%が通れない帯。 -->
-      <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
+      <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 1.9)" type="float"/>
       <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 0.0)" type="float"/>
       <param name="pass_len_min_m" value="$(env MPPI_PASS_LEN_MIN 8.0)" type="float"/>
       <param name="pass_len_max_m" value="$(env MPPI_PASS_LEN_MAX 15.0)" type="float"/>
@@ -299,19 +299,19 @@
            既存の走路境界は参照線に直交する ub/lb しか見ず、ヨーも先の壁の形も入らない。 -->
       <param name="w_sdf" value="$(env MPPI_W_SDF 400.0)" type="float"/>
       <param name="sdf_margin" value="$(env MPPI_SDF_MARGIN 1.3)" type="float"/>
-      <param name="obs_capsule" value="$(env MPPI_OBS_CAPSULE false)" type="bool"/>
+      <param name="obs_capsule" value="$(env MPPI_OBS_CAPSULE true)" type="bool"/>
       <param name="obs_cap_len" value="$(env MPPI_OBS_CAP_LEN 2.36)" type="float"/>
       <param name="obs_cap_wid" value="$(env MPPI_OBS_CAP_WID 1.12)" type="float"/>
       <param name="obs_lat_margin" value="$(env MPPI_OBS_LAT_MARGIN 0.35)" type="float"/>
       <param name="obs_clearance" value="$(env MPPI_OBS_CLEARANCE 0.35)" type="float"/>
-      <param name="obs_ignore_behind_m" value="$(env MPPI_OBS_IGNORE_BEHIND 0.0)" type="float"/>
+      <param name="obs_ignore_behind_m" value="$(env MPPI_OBS_IGNORE_BEHIND 3.0)" type="float"/>
       <param name="sdf_room_m" value="$(env MPPI_SDF_ROOM 1.0)" type="float"/>
       <param name="escape_hold_stopped_m" value="$(env MPPI_ESCAPE_HOLD_STOPPED 0.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
       <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
-      <param name="closing_brake_dec" value="$(env MPPI_CLOSING_BRAKE_DEC 0.0)" type="float"/>
-      <param name="hard_cap_excess_mps" value="$(env MPPI_HARD_CAP_EXCESS 0.0)" type="float"/>
+      <param name="closing_brake_dec" value="$(env MPPI_CLOSING_BRAKE_DEC 2.0)" type="float"/>
+      <param name="hard_cap_excess_mps" value="$(env MPPI_HARD_CAP_EXCESS 1.0)" type="float"/>
       <param name="pit_exit_trigger_m" value="$(env MPPI_PIT_TRIGGER 0.0)" type="float"/>
       <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '')" type="str"/>
       <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.5)" type="float"/>

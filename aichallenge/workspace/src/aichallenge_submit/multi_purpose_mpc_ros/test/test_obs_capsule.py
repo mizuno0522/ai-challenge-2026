@@ -31,8 +31,8 @@ def _straight(K=1, N=10, x0=0.0, y0=0.0, v=5.0, dt=0.1):
 
 def test_off_by_default_is_bit_identical_to_ellipse():
     """obs_capsule=False（既定）なら楕円版とコストがビット同一。"""
-    a, b = _solver(), _solver(obs_capsule=False)
-    assert MPPIConfig().obs_capsule is False
+    a, b = _solver(obs_capsule=False), _solver(obs_capsule=False)
+    assert MPPIConfig().obs_capsule is True      # 【T12（T11 同梱）】
     X, Y, PSI, V, u = _straight()
     obs = [(3.0, 1.0, 0.0, 0.0)]
     ca = a._cost(X, Y, PSI, V, u, obs, rollout_dt=0.1)

@@ -9,8 +9,8 @@ from multi_purpose_mpc_ros.core.mppi import MPPI, MPPIConfig, ReferenceArrays, _
 
 
 def test_defaults_off():
-    assert TacticsConfig().closing_brake_dec == 0.0
-    assert MPPIConfig().hard_cap_excess_mps == 0.0
+    assert TacticsConfig().closing_brake_dec == 2.0   # 【T12】
+    assert MPPIConfig().hard_cap_excess_mps == 1.0     # 【T12】
 
 
 def test_closing_law_numbers():
