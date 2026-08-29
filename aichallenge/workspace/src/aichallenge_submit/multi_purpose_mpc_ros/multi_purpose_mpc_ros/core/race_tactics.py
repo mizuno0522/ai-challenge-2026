@@ -1393,7 +1393,9 @@ class RaceTactics:
         if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps:
             # P 則（kp 小）は漸近的で 0.3 m/s の這いになり、止まる位置が決まらない（gate1 v5a）。
             # 止まった相手には制動則そのものを cap にする（v=0 になる位置＝target+0.5）。
-            cap = math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - target_gap - 0.5))
+            # 目標車間は stopped_min_gap_m があればそれ（min_gap 3.0 の max に潰されない）。v=0 は target+0.5、実測の遅れ +0.65。
+            tgt = cfg.stopped_min_gap_m if cfg.stopped_min_gap_m > 0.0 else target_gap
+            cap = math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - tgt - 0.5))
             self.stop_brake_sec = getattr(self, "stop_brake_sec", 0.0) + dt
 
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
