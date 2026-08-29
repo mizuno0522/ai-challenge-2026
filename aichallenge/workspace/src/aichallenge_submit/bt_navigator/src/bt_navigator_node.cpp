@@ -678,6 +678,12 @@ void BtNavigatorNode::init_behavior_tree()
   if (!enable_stuck_recovery) {
     RCLCPP_WARN(this->get_logger(), "⚙️ 脱出層を無効化した（enable_stuck_recovery=false）");
   }
+  // 【★壁擦り検知・2026-08-29】既定 0.0 ＝ 無効（挙動不変）。自車の左右の空き−半幅が
+  // これ未満の状態が scrape_duration 続き、かつ **v>0.5（動いている）** なら復帰へ。
+  // 速度だけの検知（v<0.3 が 2秒）では、壁を擦りながら 7-10m 動く型を永久に拾えない。
+  const double scrape_clearance = this->declare_parameter<double>("scrape_clearance", 0.0);
+  const double scrape_duration = this->declare_parameter<double>("scrape_duration", 1.5);
+  const double scrape_cooldown = this->declare_parameter<double>("scrape_cooldown", 10.0);
   const double stuck_speed_threshold = this->declare_parameter<double>("stuck_speed_threshold", 0.3);
   const double stuck_duration = this->declare_parameter<double>("stuck_duration", 2.0);
   const double stuck_release_speed_threshold = this->declare_parameter<double>("stuck_release_speed_threshold", 1.0);
@@ -1016,6 +1022,9 @@ void BtNavigatorNode::init_behavior_tree()
   blackboard_->set("param_rival_lateral_tolerance", rival_lateral_tolerance);
   blackboard_->set("param_enable_overtake", enable_overtake);
   blackboard_->set("param_enable_stuck_recovery", enable_stuck_recovery);
+  blackboard_->set("param_scrape_clearance", scrape_clearance);
+  blackboard_->set("param_scrape_duration", scrape_duration);
+  blackboard_->set("param_scrape_cooldown", scrape_cooldown);
   blackboard_->set("param_stuck_speed_threshold", stuck_speed_threshold);
   blackboard_->set("param_stuck_duration", stuck_duration);
   blackboard_->set("param_stuck_release_speed_threshold", stuck_release_speed_threshold);

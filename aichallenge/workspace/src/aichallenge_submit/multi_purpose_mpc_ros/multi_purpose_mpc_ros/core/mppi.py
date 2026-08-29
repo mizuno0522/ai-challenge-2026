@@ -131,6 +131,15 @@ class MPPIConfig:
     #   ＝ 速度は上がるのに追従は悪化しない。**目標は据え置きのまま**上限だけ分離する。
     # ⚠️ [[vehicle_width_is_not_read]] や safety_margin 0.906 と同じ「1つの数字に2つの役目」。
     # 0 で従来どおり（v_max を使う）。
+    # 【★M1 SDF 壁コスト・2026-08-29】占有格子から距離場を作り、ロールアウトの各点で
+    # 車体を **3 ディスク（r=0.56）** に近似して壁までの距離を引き、余裕を割った分だけ
+    # 2 乗で罰する。0.0 で無効（挙動不変）。
+    # 【なぜ要るか】既存の走路境界コストは**参照線に直交する ub/lb** で見ているので、
+    # 車体のヨーも、参照線から外れた先の壁の形も見ていない。上位チームは SDF を
+    # 持っており、0'（縦の上限）で速度だけ写したら失点で返したのはこれが無いため。
+    w_sdf: float = 0.0
+    sdf_margin: float = 0.90      # [m] これを割った分を罰する（半幅0.65＋余裕）
+    sdf_disc_r: float = 0.56      # [m] 3 ディスク近似の半径
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
@@ -290,6 +299,11 @@ class MPPI:
         self.u_nom[:, 1] = cfg.v_max
         self._total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
         self._close_active = False   # 直近の solve で近接広探索が効いたか（診断用）
+        # ★M1: 距離場（宿主が set_sdf で入れる）。None なら壁コストは効かない。
+        self._sdf = None             # [H, W] 各セルの最寄り占有までの距離[m]
+        self._sdf_res = None
+        self._sdf_ox = self._sdf_oy = None
+        self._sdf_h = self._sdf_w = 0
         self.last_diag = {}          # 直近の solve の内部量（壁項が効く条件に入っているか）
 
         # 入力リフティング用の補間行列。ノットのみサンプリングして N 点へ展開する。
@@ -319,6 +333,36 @@ class MPPI:
             cfg.v_min_corner, cfg.v_max)
 
     # ------------------------------------------------------------------
+    def set_sdf(self, occ_data, resolution, origin_x, origin_y):
+        """占有格子から距離場を1回だけ作る（★M1・2026-08-29）。
+
+        `occ_data` は `Map.data`（1=free / 0=occupied）。`distance_transform_edt` は
+        **0 でない画素からの距離**を返すので、free を 1 として渡せば
+        「各セルから最寄りの占有までの距離[px]」になる。解像度を掛けて [m] にする。
+
+        ⚠️ 起動時に1回だけ。毎tick作ると 247ms かかる（走路幅の実測で計測済み）。
+        ⚠️ 行は上下反転（画像座標）。`_sdf_at` の索引と対で合わせること。
+        """
+        from scipy.ndimage import distance_transform_edt
+        free = (np.asarray(occ_data) != 0)
+        self._sdf = distance_transform_edt(free).astype(np.float32) * float(resolution)
+        self._sdf_res = float(resolution)
+        self._sdf_ox, self._sdf_oy = float(origin_x), float(origin_y)
+        self._sdf_h, self._sdf_w = self._sdf.shape
+        return dict(shape=self._sdf.shape, res=self._sdf_res,
+                    d_max=float(self._sdf.max()), d_median=float(np.median(self._sdf)))
+
+    def _sdf_at(self, x, y):
+        """各点の壁までの距離[m]。格子外は 0（＝壁扱い）にして外へ出さない。"""
+        c = ((x - self._sdf_ox) / self._sdf_res + 0.5).astype(np.int32)
+        r = ((self._sdf_h - 1) - (y - self._sdf_oy) / self._sdf_res + 0.5).astype(np.int32)
+        inside = (c >= 0) & (c < self._sdf_w) & (r >= 0) & (r < self._sdf_h)
+        d = np.zeros(x.shape, dtype=np.float32)
+        cc = np.clip(c, 0, self._sdf_w - 1)
+        rr = np.clip(r, 0, self._sdf_h - 1)
+        d[inside] = self._sdf[rr[inside], cc[inside]]
+        return d
+
     def _lowpass(self, eps: np.ndarray) -> np.ndarray:
         """ノイズ列を時間方向に低域通過させる（LP-MPPI）。フィルタは起動時に1回作る。"""
         if self._sos is None:
@@ -464,6 +508,24 @@ class MPPI:
         ds = rs[:, -1] - rs[:, 0]
         ds = np.where(ds < -self._total_s / 2.0, ds + self._total_s, ds)
         cost -= cfg.w_prog * ds
+
+        # 【★M1 SDF 壁コスト・2026-08-29】車体を 3 ディスク（後・中・前）に近似し、
+        # 距離場から壁までの距離を引いて、余裕を割った分を 2 乗で罰する。
+        # 既存の走路境界コスト（下）は**参照線に直交する ub/lb** しか見ないので、
+        # ヨーも、参照線から外れた先の壁の形も入らない。SDF はそれを見る。
+        # ⚠️ w_sdf=0（既定）なら一切計算しない＝挙動もコストも不変。
+        if cfg.w_sdf > 0.0 and self._sdf is not None:
+            cs, sn = np.cos(PSI), np.sin(PSI)
+            sdf_pen = np.zeros_like(cte)
+            for dx in (cfg.body_rear + cfg.sdf_disc_r,
+                       0.5 * (cfg.body_rear + cfg.body_front),
+                       cfg.body_front - cfg.sdf_disc_r):
+                d = self._sdf_at(X + dx * cs, Y + dx * sn)
+                # ディスク半径ぶん食い込むので引く。余裕を割った分だけ罰する。
+                sdf_pen += np.maximum(0.0, cfg.sdf_margin - (d - cfg.sdf_disc_r)) ** 2
+            cost += cfg.w_sdf * np.sum(sdf_pen, axis=1)
+            self.last_diag["sdf_pen_max"] = float(sdf_pen.max())
+            self.last_diag["sdf_pen_mean"] = float(sdf_pen.mean())
 
         # 走路境界。定数の半幅ではなく実測の左右非対称な空きを使う。
         # 参照線が壁に近い区間で ub - clearance が負になるので床止めする。

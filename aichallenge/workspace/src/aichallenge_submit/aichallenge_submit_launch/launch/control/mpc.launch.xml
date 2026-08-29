@@ -294,8 +294,13 @@
       <param name="pass_gate_need" value="$(env MPPI_PASS_GATE 2.50)" type="float"/>
       <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 0.0)" type="float"/>
       <param name="pass_len_min_m" value="$(env MPPI_PASS_LEN_MIN 8.0)" type="float"/>
-      <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD false)" type="bool"/>
-      <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 3.0)" type="float"/>
+      <param name="pass_len_max_m" value="$(env MPPI_PASS_LEN_MAX 15.0)" type="float"/>
+      <!-- 【★M1 SDF 壁コスト・2026-08-29】0.0 で無効。上位チームが持つ機構の移植。
+           既存の走路境界は参照線に直交する ub/lb しか見ず、ヨーも先の壁の形も入らない。 -->
+      <param name="w_sdf" value="$(env MPPI_W_SDF 0.0)" type="float"/>
+      <param name="sdf_margin" value="$(env MPPI_SDF_MARGIN 0.90)" type="float"/>
+      <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD true)" type="bool"/>
+      <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 15.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>
       <param name="gate_hold_rel_sec" value="$(env MPPI_HOLD_REL_SEC 1.0)" type="float"/>
       <param name="gate_hold_rel_hyst" value="$(env MPPI_HOLD_REL_HYST 0.3)" type="float"/>
@@ -307,6 +312,25 @@
       <param name="commit_ban_rival_min" value="$(env MPPI_COMMIT_BAN_RIVAL_MIN 4.0)" type="float"/>
       <!-- 畳み帯。OVERTAKE 中にこの帯へ入ったら畳む。pass_gate_hold とは独立。 -->
       <param name="hold_ban_s" value="$(env MPPI_HOLD_BAN '')" type="str"/>
+      <!-- 【追い越し中断・2026-08-29】OVERTAKE 中に自車と壁の余裕がこれを割ったら
+           FOLLOW へ落とす。0.0 で無効＝挙動不変。上位チーム(race107/108)の写し。
+           4台16車の罰は 壁139/追突12 で、出所はオフセット中が 61-76%。
+           着手の禁止帯も畳みも効かなかったので「当てている最中に降りる」形。 -->
+      <!-- 【縦の指令上限・2026-08-29】既定は不変（a 1.5・v 35km/h）。
+           2位チームは cmd_acc max 2.05・cmd_v 上限 10.00 で、直線 s30-90 の
+           清走 v が 9.8-9.9（我々 8.3-9.1）。⚠️ 35 km/h に規則の根拠は
+           見つかっていない（race63 で 25→35 に上げた履歴があるだけ）。 -->
+      <param name="a_max" value="$(env MPPI_A_MAX 1.5)" type="float"/>
+      <param name="v_max" value="$(env MPPI_V_MAX 9.7222)" type="float"/>
+      <!-- 【冷却の例外・2026-08-29】畳んだ後の冷却中でも、相手がこの速度未満なら
+           着手を許す。0.0 で例外なし。冷却15秒の間に相手が止まっても仕掛けられない
+           のは損、という利用者の指摘への対処。 -->
+      <!-- 【冷却を距離で解除】畳んだ地点からこの距離[m]で解除。0.0 で無効（時間だけ）。
+           15秒は交通中 6-7m/s で 90-105m ＝ 周の 26-30% に相当する。 -->
+      <param name="hold_release_m" value="$(env MPPI_HOLD_RELEASE_M 0.0)" type="float"/>
+      <param name="hold_block_slow_exempt" value="$(env MPPI_HOLD_EXEMPT 0.0)" type="float"/>
+      <param name="wall_abort_m" value="$(env MPPI_WALL_ABORT 0.0)" type="float"/>
+      <param name="wall_abort_yaw_m" value="$(env MPPI_WALL_ABORT_YAW 0.35)" type="float"/>
       <!-- 同速の相手には着手しない。0.0 で無効（既定）。 -->
       <!-- 幅に応じた clearance。広い側でだけ 1.85 を実確保し、狭い側は着手しない。0.0 で無効。 -->
       <param name="pass_clearance_wide" value="$(env MPPI_CLEARANCE_WIDE 0.0)" type="float"/>
@@ -341,6 +365,13 @@
       <!-- 追い越しの曲率ゲート。**既定は現行値（挙動不変）**。
            見送り理由の43%が「曲率」で最大。その83%は既に hard(0.13) まで開いた状態で落ちる。
            ⚠️ 上げるリスクは壁ではなく相手との接触（壁は周回時間と r=-0.29 で無関係）。 -->
+      <!-- 【サンプル数と地平・2026-08-29】既定は不変（K=256・N=33）。
+           ⚠️ K を倍にすると計算量も倍。3台で 30Hz を割ったらその時点で不採用。
+           今夜の走行がすべて 30.0Hz なのは K=256 だから。 -->
+      <!-- 脱出の後退方向を後方レイで決める。0.0 で無効（挙動不変）。 -->
+      <param name="escape_rev_dir_steer" value="$(env MPPI_ESCAPE_REV_DIR 0.0)" type="float"/>
+      <param name="num_samples" value="$(env MPPI_NUM_SAMPLES 256)" type="int"/>
+      <param name="horizon" value="$(env MPPI_HORIZON 33)" type="int"/>
       <param name="kappa_max" value="$(env MPPI_KAPPA_MAX 0.20)" type="float"/>
       <param name="kappa_hard_max" value="$(env MPPI_KAPPA_HARD 0.28)" type="float"/>
       <!-- 前進の報酬。**既定 1.0 ＝ 現行（挙動不変）**。
@@ -366,6 +397,16 @@
            AWSIM の maxSteerRate は **1.40 rad/s** なので、MPPI は 10%以上の tick で
            **物理的に追えない舵**を計画している。ゲイン(0.844)と遅れ(τ0.25)は
            ロールアウトに入れたのに、レートだけ入れていなかった。 -->
+      <!-- 【★舵の平滑・2026-08-29】既定は不変。1位チームは舵速度 p95 0.7 rad/s・
+           反転 0.2-0.8回/周（我々 2.7-2.8・15-17回）。ふらつきが上流の差。 -->
+      <param name="sigma_steer" value="$(env MPPI_SIGMA_STEER 0.055)" type="float"/>
+      <param name="steer_knots" value="$(env MPPI_STEER_KNOTS 8)" type="int"/>
+      <param name="smooth_window" value="$(env MPPI_SMOOTH_WINDOW 5)" type="int"/>
+      <param name="lp_cutoff_hz" value="$(env MPPI_LP_CUTOFF 0.0)" type="float"/>
+      <!-- 【★出力側の舵レート上限・2026-08-29】計画側（steer_rate_max 等）とは別。
+           ジッタの本体は毎tick 解き直した解の跳びなので、ワイヤへ出す直前で抑える。
+           実測: 連続指令の |Δ舵| が 1位チームの 4倍。0.0 で無効。 -->
+      <param name="out_steer_rate" value="$(env MPPI_OUT_STEER_RATE 0.0)" type="float"/>
       <param name="steer_rate_max" value="$(env MPPI_STEER_RATE_MAX 0.0)" type="float"/>
     </node>
   </group>

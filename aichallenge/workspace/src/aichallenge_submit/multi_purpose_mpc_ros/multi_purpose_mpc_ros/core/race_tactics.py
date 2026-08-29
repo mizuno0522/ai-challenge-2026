@@ -235,7 +235,7 @@ class TacticsConfig:
     #    run77 は lead 9-12m・run74 も同様なので、この保護を足しても狙いは取り逃さない。
     # ⚠️ 側の入替は OVERTAKE 中には起きない（ゲートの枝は FOLLOW 側にあり、
     #    OVERTAKE の枝は手前で return する）。ここは「落とすか続けるか」の二択。
-    pass_gate_hold: bool = False
+    pass_gate_hold: bool = True     # ★T6 で有効化（2026-08-29）
     pass_gate_hold_hyst: float = 0.3   # [m] 落とす閾は need − これ
     # 【★畳んだ直後の再着手を禁じる・2026-08-27】0.0 で無効。
     # 初版は「落ちた後は通常ゲートで再着手」だったが、**それだと機能しない**。
@@ -245,7 +245,7 @@ class TacticsConfig:
     #   また着手、のループ。楔ハーネスで観測した 総秒 +39/+58秒 の正体はこれ。
     # ＝ 畳んだ直後に同じ相手へ再着手できる限り、継続ゲートは**振動を足すだけ**。
     # ⚠️ 私は当初この発火率を「オフライン代理の artifact」と読んだが**誤り**で、実態だった。
-    gate_hold_cooldown_sec: float = 3.0
+    gate_hold_cooldown_sec: float = 15.0   # ★T6（3.0 では畳み直後に再着手した）
     # 【★畳むのは「抜けない相手」のときだけ・2026-08-27 ピアの案】0.0 で無効（幅だけで畳む＝従来）。
     # `v_ego − v_rival < これ` が `_GATE_HOLD_REL_SEC` 続いているときだけ畳む。
     #
@@ -348,6 +348,36 @@ class TacticsConfig:
     #     着手側の禁止帯では止まらない。
     # ⚠️ 帯は全周の 6% 程度に限ること。広げるほど「畳むだけで何も取り返さない」空振りが増える。
     # ⚠️ 止まった相手は例外（`commit_ban_rival_min` を共用）。run75 の脱出口を塞がないため。
+    # 【★追い越し中断・2026-08-29】OVERTAKE 中に**自車と壁の余裕**がこれを割ったら
+    # FOLLOW へ落とす。0.0 で無効。上位チーム（race107/108）の
+    # `overtake: aborting, own wall clearance < 0.25` の写し。
+    # 【なぜ壁か】4台16車151件の罰の内訳は 壁139 / 追突12 で、出所は
+    # **オフセット中が 61-76%**（Overtake 35.7% ＋ Lane(オフセット) 25-40%）。
+    # 着手の禁止帯も畳みも効かなかった（帯の壁が -23%・畳みは逆効果で着手 +33%）。
+    # 残る形が「当てている最中に危なくなったら降りる」。
+    # ⚠️ 余裕は `ref.ub/lb`（占有格子の実測レイ）と自車の横位置から出す。
+    #    `ub` が左で正・`lb` が右で負・`ego_lat` も左が正で符号は揃っている。
+    #    4隅ではなく中心＋ヨー余裕の近似（ヨー張り出しの実測 p90 は 0.349m）。
+    # 【★冷却の例外・2026-08-29・利用者の指摘】畳んだ後の冷却（15秒）の間に
+    # **前の相手がミスして減速・停止しても仕掛けられない**のは明らかな損。
+    # 相手がこの速度**未満**なら冷却を無視して着手を許す。0.0 で例外なし（従来）。
+    # 禁止帯の免除（`commit_ban_rival_min`）と同じ形。
+    # ⚠️ 冷却そのものは要る（3.0 では畳み直後に再着手して着手 +33%・壁 +15%）。
+    #    ここで外すのは「相手が遅い＝再着手しても同じ失敗にならない」場面だけ。
+    # 【★冷却を距離で解除・2026-08-29・利用者の指摘】
+    # 「15秒あったらコースの1/3進む。その間レースに参加せず棄権状態はありえるか」
+    # 実測: 交通中 6-7 m/s × 15秒 = **90-105m ＝ 周の 26-30%**。畳み 2-4回/レースで
+    # **レース時間の 9-18%** 着手を封じている。run113（負け・395.2秒）は這う d3 の
+    # 後ろに6回・停止 84.6秒・畳み2回で、封じている間に損をしていた可能性がある。
+    # 畳むのは「**この帯では**抜けない」という判断なので、**帯を出たら終わるべき**。
+    # 畳んだ地点からこの距離[m]進んだら冷却を解除する。0.0 で無効（時間だけ＝従来）。
+    hold_release_m: float = 0.0
+    hold_block_slow_exempt: float = 0.0
+    wall_abort_m: float = 0.0
+    wall_abort_yaw_m: float = 0.35   # ヨーぶんの張り出しの見積り
+    # ⚠️ 戦術層には車体幅の定数が無かった（mppi.py 側の `body_half_width` 0.650）。
+    #    ここに持つ。両方を変えるときは**必ず揃えること**。
+    wall_abort_half_width: float = 0.650
     hold_ban_s: str = ""
     # 【★同速の相手には着手しない・2026-08-27 利用者の指示】0.0 で無効（既定＝挙動不変）。
     # `v_ego − rival_speed`（**生の速度差**）が `commit_rel_sec` の間 これ以上 続かないと着手しない。
@@ -638,6 +668,9 @@ class RaceTactics:
         self.gate_hold_sec = 0.0      # ★同・秒（落ちた tick を積む）
         self.gate_hold_log = ""       # 🛑継続落ちの1行（per-tick・落ちた s を帯に帰属させる）
         self._hold_block_t = 0.0      # 畳んだ後に再着手を禁じる残り秒
+        self._hold_block_s0 = None    # ★畳んだ地点の弧長（距離で解除するため）
+        self.hold_release_n = 0       # ★距離で冷却を解除した回数（陽性対照）
+        self.hold_release_log = ""
         self._hold_block_idle = 0.0   # そのあいだ lead を失っている連続秒
         self._hold_slow_t = 0.0       # 相対速度が足りていない連続秒（畳む条件）
         self.gate_hold_block_sec = 0.0  # ★再着手を禁じた秒（陽性対照）
@@ -650,6 +683,10 @@ class RaceTactics:
         self._ban_bands = self._parse_bands(cfg.commit_ban_s)
         self._hold_ban_bands = self._parse_bands(cfg.hold_ban_s)
         self.gate_hold_band_n = 0     # ★畳み帯で畳んだ回数（陽性対照）
+        self.wall_abort_n = 0         # ★壁が近くて追い越しを降りた回数（陽性対照）
+        self.hold_exempt_n = 0        # ★遅い相手なので冷却を無視した回数（陽性対照）
+        self.hold_exempt_log = ""
+        self.wall_abort_log = ""      # その1行
         self._commit_rel_t = 0.0      # rel が足りている連続秒
         self.commit_rel_block_sec = 0.0  # ★速度差不足で着手を見送った秒（陽性対照）
         self.clr_wide_sec = 0.0       # ★広い側と判定して need を上げた秒（陽性対照）
@@ -910,6 +947,18 @@ class RaceTactics:
             self._hold_shadow_block_t = max(0.0, self._hold_shadow_block_t - dt)
         if self._hold_block_t > 0.0:
             self._hold_block_t = max(0.0, self._hold_block_t - dt)
+            # ★畳んだ地点から十分離れたら解除する（帯を出れば判断はやり直し）。
+            if cfg.hold_release_m > 0.0 and self._hold_block_s0 is not None:
+                moved = ego_s - self._hold_block_s0
+                if moved < -total_s / 2.0:      # 折り返しを跨いだ
+                    moved += total_s
+                if moved >= cfg.hold_release_m:
+                    self.hold_release_n += 1
+                    self.hold_release_log = (
+                        f"🔓冷却解除（距離） s={ego_s:.0f} 進んだ={moved:.0f}m"
+                        f">={cfg.hold_release_m:.0f} 残っていた={self._hold_block_t:.1f}s")
+                    self._hold_block_t = 0.0
+                    self._hold_block_s0 = None
             if lead is None:
                 self._hold_block_idle += dt
                 if self._hold_block_idle > _GATE_LATCH_GRACE_SEC:
@@ -940,8 +989,35 @@ class RaceTactics:
             #    33ms の猶予で、`_target_offset` は既存のランプに乗せて 0 へ戻す
             #    （即 0 書きにすると舵が跳ねる）。
             hold_drop = False
+            # 【★追い越し中断】壁が近いときは帯や幅ゲートより先に降りる。
+            if cfg.wall_abort_m > 0.0 and not (abort or done) \
+                    and abs(self._target_offset) > 0.05 \
+                    and self._hold_block_t <= 0.0:
+                room_l = float(ref.ub[ego_wp]) - ego_lat
+                room_r = ego_lat - float(ref.lb[ego_wp])
+                wall_clr = min(room_l, room_r) - cfg.wall_abort_half_width \
+                    - cfg.wall_abort_yaw_m
+                if wall_clr < cfg.wall_abort_m:
+                    hold_drop = True
+                    self.wall_abort_n += 1
+                    self.wall_abort_log = (
+                        f"🧱中断 s={ego_s:.0f} 余裕={wall_clr:.2f}<{cfg.wall_abort_m:.2f} "
+                        f"off={self._target_offset:+.2f} lat={ego_lat:+.2f} "
+                        f"左={room_l:.2f} 右={room_r:.2f} v={v:.1f}")
+                    # ⚠️ 遷移は**ここで行う**。下の幅ゲートのブロックは
+                    #    `if not hold_drop and ...` で始まるので、ここで hold_drop を
+                    #    立てると**その中の `_enter(FOLLOW)` ごと飛ばされる**
+                    #    （2026-08-29 に踏んだ。発火数だけ増えて状態が変わらなかった）。
+                    #    畳み帯も同じ理由で自分のブロック内で遷移している。
+                    self._enter(self.FOLLOW)
+                    self._target_offset = 0.0
+                    self._hold_block_t = cfg.gate_hold_cooldown_sec
+                    self._hold_block_idle = 0.0
+                    self._hold_slow_t = 0.0
+                    self._hold_block_s0 = ego_s
             # 【★畳み帯】地図で固定した帯に入ったら畳む。`pass_gate_hold` とは独立。
-            if self._hold_ban_bands and lead is not None and not (abort or done) \
+            if not hold_drop and self._hold_ban_bands and lead is not None \
+                    and not (abort or done) \
                     and self._in_ban(ego_s, self._hold_ban_bands) \
                     and abs(self._target_offset) > 0.05 \
                     and abs(lead[0]) > cfg.overlap_active_m \
@@ -956,6 +1032,7 @@ class RaceTactics:
                 self._target_offset = 0.0
                 self._hold_block_t = cfg.gate_hold_cooldown_sec
                 self._hold_block_idle = 0.0
+                self._hold_block_s0 = ego_s
             if not hold_drop and (cfg.pass_gate_hold or cfg.pass_gate_hold_shadow) \
                     and cfg.pass_gate_need > 0.0 \
                     and lead is not None and not (abort or done):
@@ -1007,7 +1084,8 @@ class RaceTactics:
                     self._target_offset = 0.0
                     self._hold_block_t = cfg.gate_hold_cooldown_sec
                     self._hold_block_idle = 0.0
-                    self._hold_slow_t = 0.0    # 次の着手は改めて判定し直す
+                    self._hold_slow_t = 0.0
+                    self._hold_block_s0 = ego_s    # 次の着手は改めて判定し直す
             if abort or done:
                 self._enter(self.FREE)
                 self._target_offset = 0.0
@@ -1351,8 +1429,16 @@ class RaceTactics:
             reasons.append("見極め中")
         # 【畳んだ直後は同じ相手へ着手し直さない・2026-08-27】上のコメント参照。
         if self._hold_block_t > 0.0:
-            reasons.append(f"継続落ち直後({self._hold_block_t:.1f}s)")
-            self.gate_hold_block_sec += dt
+            # ★相手が十分遅ければ冷却を無視する（利用者の指摘・2026-08-29）。
+            if cfg.hold_block_slow_exempt > 0.0 \
+                    and rival_speed < cfg.hold_block_slow_exempt:
+                self.hold_exempt_n += 1
+                self.hold_exempt_log = (
+                    f"❄️冷却免除 s={ego_s:.0f} 相手={rival_speed:.2f}"
+                    f"<{cfg.hold_block_slow_exempt:.1f} 残り{self._hold_block_t:.1f}s")
+            else:
+                reasons.append(f"継続落ち直後({self._hold_block_t:.1f}s)")
+                self.gate_hold_block_sec += dt
         # 【★地図の禁止帯では着手しない・2026-08-27】上のコメント参照。
         # 畳みは足さない（帯の手前で着手済みのものは従来どおり続ける）。
         # 【★同速の相手には着手しない】上のコメント参照。生の速度差で見る。
