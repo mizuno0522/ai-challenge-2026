@@ -157,6 +157,10 @@ class MPPIConfig:
     # cap がこの値未満（＝「止まれ」）のときだけ、速度入力チャネルを cap でハードに切る。
     # 通常の追従（cap ≥ この値）は従来どおり＝レースの挙動は変えない。0.0 で無効。
     hard_stop_cap_mps: float = 0.0
+    # 【★T12・2026-08-30】いまの速度が cap をこれ以上超えているときだけ速度入力を cap でハードに切る。
+    # ソフト cap（w_speed）は接近中に 3 m/s 以上の超過を許し（run117: cap 2.2 で 5.65）、追突した。
+    # 追従が cap の近くにあるときは何もしない＝通常の追従は従来どおり。0.0 で無効。
+    hard_cap_excess_mps: float = 0.0
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
@@ -748,6 +752,10 @@ class MPPI:
         u = self._sample(sig)
         # ★止まれはハードに: cap が hard_stop_cap_mps 未満なら速度入力を cap で切る（0.0 で無効）
         hard_stop = cfg.hard_stop_cap_mps > 0.0 and speed_cap < cfg.hard_stop_cap_mps
+        # ★T12: cap を大きく超えて接近しているときだけハードに切る（有限の cap のみ）
+        if (cfg.hard_cap_excess_mps > 0.0 and np.isfinite(speed_cap)
+                and float(state[3]) > speed_cap + cfg.hard_cap_excess_mps):
+            hard_stop = True
         if hard_stop:
             u[:, :, 1] = np.minimum(u[:, :, 1], max(0.0, float(speed_cap)))
         X, Y, PSI, V = self._rollout(state, u, dt_c, steer0)
