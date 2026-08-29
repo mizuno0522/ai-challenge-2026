@@ -170,6 +170,13 @@ class TacticsConfig:
     # False で従来どおり。詳細は update() の該当箇所。
     side_room_clearance: float = 0.85  # [m] シフト先の外側に要る走路余裕（半幅0.725+余白）
     side_room_m: float = 15.0      # [m] 幅を確認する先読み距離（固定長・従来）
+    # 【★T9 SDF を知る幅ゲート・2026-08-29】0.0 で無効（従来と完全に同一）。
+    # `_side_room` は走路幅（ub/lb）しか見ないので、壁の形が変わる所（s=215 で左車線が消える等）
+    # で「通れる」と言い、SDF 壁コスト（有効余裕 1.86 m）に塞がれる線へ着手させる。
+    # run115（T8）はこれで消える車線へ着手→失速→反対側→失速の往復 20 秒。
+    # >0 なら、窓内の各点で「目標 offset 線上の車体 3 ディスクの壁距離 ≥ sdf_room_m」を満たす
+    # 最大の offset を幅とし、走路幅の値と小さい方を返す。壁距離関数は宿主が set_wall_fn で渡す。
+    sdf_room_m: float = 0.0
     # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
     pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
     pass_len_min_m: float = 8.0
@@ -917,8 +924,44 @@ class RaceTactics:
         cfg = self.cfg
         idx = self._window(ref, wp, cfg.side_room_m if span is None else span)
         if side > 0:
-            return max(0.0, float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
-        return max(0.0, -float(np.max(ref.lb[idx])) - cfg.side_room_clearance)
+            room = max(0.0, float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
+        else:
+            room = max(0.0, -float(np.max(ref.lb[idx])) - cfg.side_room_clearance)
+        # ★T9: SDF（壁の形）で同じ窓を見て、小さい方を採る。wall_fn が無ければ従来と同一。
+        wall_fn = getattr(self, "wall_fn", None)
+        if cfg.sdf_room_m > 0.0 and wall_fn is not None and room > 0.0:
+            room_sdf = self._side_room_sdf(ref, idx, side, wall_fn, room)
+            if room_sdf < room:
+                self.sdf_room_cut_n = getattr(self, "sdf_room_cut_n", 0) + 1
+                self.sdf_room_cut_m = max(getattr(self, "sdf_room_cut_m", 0.0), room - room_sdf)
+                room = room_sdf
+        return room
+
+    def set_wall_fn(self, fn):
+        """宿主が壁距離関数 fn(X, Y, PSI) -> 車体 3 ディスクの最小壁距離[m] を渡す（★T9）。"""
+        self.wall_fn = fn
+        self.sdf_room_cut_n = 0
+        self.sdf_room_cut_m = 0.0
+
+    def _side_room_sdf(self, ref, idx, side, wall_fn, room_max):
+        """窓内の全点で壁距離 ≥ sdf_room_m を満たす最大の横 offset（0.25 m 刻み・room_max まで）。"""
+        cfg = self.cfg
+        # 0.25 刻み＋走路幅そのもの（壁が遠ければ走路幅をそのまま返せるように）
+        offs = np.append(np.arange(0.0, room_max, 0.25), room_max)
+        idx = np.asarray(idx)
+        px, py, ps = ref.x[idx], ref.y[idx], ref.psi[idx]
+        # (n_off, n_pt) の格子で一度に引く
+        o = (offs * side)[:, None]
+        X = px[None, :] - np.sin(ps)[None, :] * o
+        Y = py[None, :] + np.cos(ps)[None, :] * o
+        PSI = np.broadcast_to(ps[None, :], X.shape)
+        d = np.asarray(wall_fn(X, Y, PSI))            # (n_off, n_pt)
+        ok = np.all(d >= cfg.sdf_room_m, axis=1)
+        if not ok.any():
+            return 0.0
+        # 0 から連続して満たす範囲の端（途中で一度切れたらそこまで）
+        k = int(np.argmin(ok)) if not ok.all() else len(ok)
+        return float(offs[k - 1]) if k > 0 else 0.0
 
     def _kappa_limit(self, gain):
         """稼げる速度差と詰まり時間から、許す曲率上限を連続的に開放する。"""

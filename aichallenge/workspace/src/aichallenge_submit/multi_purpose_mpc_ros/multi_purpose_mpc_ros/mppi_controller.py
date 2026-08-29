@@ -236,6 +236,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "stalled_lead_floor_skip", 1.2).value,
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
+            # ★T9: SDF を知る幅ゲート。0.0 で無効。>0 なら壁距離がこの値以上の offset までを幅とする
+            sdf_room_m=float(self.declare_parameter("sdf_room_m", 0.0).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
@@ -574,6 +576,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                     f"★SDF 壁コスト 有効 w={self._cfg.w_sdf} margin={self._cfg.sdf_margin} "
                     f"格子={info['shape']} 解像度={info['res']:.3f}m "
                     f"距離 中央{info['d_median']:.2f}m 最大{info['d_max']:.2f}m")
+                # ★T9: 戦術層の幅ゲートにも同じ距離場を渡す（sdf_room_m>0 のときだけ効く）
+                if self._tactics.cfg.sdf_room_m > 0.0:
+                    self._tactics.set_wall_fn(self._mppi.disc_wall_dist)
+                    self.get_logger().info(
+                        f"★SDF 幅ゲート 有効 sdf_room={self._tactics.cfg.sdf_room_m:.2f}m")
             except Exception as e:      # noqa: BLE001
                 self.get_logger().error(f"⚠️SDF の構築に失敗（壁コストは無効）: {e}")
         elif self._cfg.w_sdf > 0.0:
@@ -983,6 +990,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.hold_block_slow_exempt > 0.0 else "")
                    + (f" | 🧱中断 {self._tactics.wall_abort_n}回"
                       if self._tactics.cfg.wall_abort_m > 0.0 else "")
+                   + (f" | 🧱SDF幅 {getattr(self._tactics, 'sdf_room_cut_n', 0)}回"
+                      f"/最大-{getattr(self._tactics, 'sdf_room_cut_m', 0.0):.2f}m"
+                      if self._tactics.cfg.sdf_room_m > 0.0 else "")
                    + (f" | 帯畳み {self._tactics.gate_hold_band_n}回"
                       if self._tactics._hold_ban_bands else "")
                    + (f" | 禁止帯 {self._tactics.commit_ban_sec:.1f}秒"

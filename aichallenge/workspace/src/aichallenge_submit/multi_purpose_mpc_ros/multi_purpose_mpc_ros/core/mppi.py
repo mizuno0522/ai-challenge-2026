@@ -416,6 +416,22 @@ class MPPI:
         self.last_diag["obs_cap_pen_max"] = float(pen.max())
         return cfg.w_obs * np.sum(pen, axis=1)
 
+    def disc_wall_dist(self, X, Y, PSI):
+        """★T9: 車体 3 ディスク（後・中・前）の最小壁距離[m]（SDF・ディスク半径ぶん引く）。
+        SDF が無ければ None。戦術層の幅ゲートが壁の形を見るために使う（コストと同じ幾何）。"""
+        if self._sdf is None:
+            return None
+        cfg = self.cfg
+        X = np.asarray(X, dtype=float); Y = np.asarray(Y, dtype=float); PSI = np.asarray(PSI, dtype=float)
+        cs, sn = np.cos(PSI), np.sin(PSI)
+        out = None
+        for dx in (cfg.body_rear + cfg.sdf_disc_r,
+                   0.5 * (cfg.body_rear + cfg.body_front),
+                   cfg.body_front - cfg.sdf_disc_r):
+            d = self._sdf_at(X + dx * cs, Y + dx * sn) - cfg.sdf_disc_r
+            out = d if out is None else np.minimum(out, d)
+        return out
+
     def _lowpass(self, eps: np.ndarray) -> np.ndarray:
         """ノイズ列を時間方向に低域通過させる（LP-MPPI）。フィルタは起動時に1回作る。"""
         if self._sos is None:
