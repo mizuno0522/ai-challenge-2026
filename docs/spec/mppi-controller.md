@@ -524,3 +524,14 @@ publish している。shibuya は +4.23（r = 0.507）で本物の目標を出�
 - 否決した代替: `lp_cutoff_hz` 2.0（−20%・不合格）・出力側 `MPPI_OUT_STEER_RATE` 1.0（−73% だが総秒 +10.3＝鈍さ）
 - 戻し条件: クラウド 3 本で清走ラップ中央 >45／壁秒が T6 帯（0-7 秒）超え 2/3／30 Hz 割れ → T6（sw 5）
 - ⚠️ローカル eval は `docker-compose.yml` が `MPPI_SMOOTH_WINDOW` を注入するので、共有 checkout の compose が古いと 5 で走る。`ros2 param get /mppi_controller smooth_window` で確認する。
+
+## SDF 壁コスト（w_sdf / sdf_margin / sdf_disc_r）
+
+### 現在の扱い: **既定 ON・w_sdf 400・sdf_margin 1.3・3 ディスク r 0.56（T8・2026-08-29）**
+
+占有格子（`env/final_ver3/occupancy_grid_map.yaml`・0.1 m）から起動時に 1 回だけ距離変換を作り、ロールアウト各点の車体 3 ディスク（後・中・前）で壁距離 d を引いて `w_sdf·Σ max(0, margin − (d − r))²` を足す。既存の走路境界コスト（参照線に直交する ub/lb）が見ないヨーと壁の形を見る。1 位チーム（CUDA MPPI）の ObstacleCritic の写し（§10 M1）。
+- margin 0.9・w 200（M1）: 有効余裕 1.46 m が線の p10（2.0 m）より内側で、実軌跡での発火 0-2.6%＝**不活性**（判定不能・analysis §11.4）
+- margin 1.3・w 400（M1b）: 混成 ABBA 各 4 で壁ピン帯秒 中央 6.1→0.85（−86%）・総秒 286.2→283.4・反転不増・直線の壁距離 p10 不変・車体最小壁距離 0.0-1.2→1.2-1.75 m（§11.5）。eval 陽性対照 ラップ中央 41.9・30 Hz。
+- 計算量: +10%（p95 7.7→8.5 ms）。30 Hz は維持。
+- 戻し条件: クラウド 3 本で清走ラップ中央 >45／壁秒 T7 帯超え 2/3／30 Hz 割れ／発進 40 秒 −20 m → `MPPI_W_SDF=0`（T7 と同一挙動）。
+- ⚠️陽性対照は param と起動ログだけでは足りない。**実軌跡での発火率**（`sdf_offline.py`・ノードと同じ索引で再計算）で「立つ設定か」を見る。
