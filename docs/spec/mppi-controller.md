@@ -538,9 +538,24 @@ publish している。shibuya は +4.23（r = 0.507）で本物の目標を出�
 
 ## 追突の最終防衛線（closing_brake_dec / hard_cap_excess_mps）と相手の形（obs_capsule）・幅ゲート
 
-### 現在の扱い: **T12（2026-08-30）で既定 ON: closing_brake_dec 2.0・hard_cap_excess 1.0・obs_capsule true・obs_ignore_behind 3.0・pass_gate_need 1.9**
+### 現在の扱い（T12b・2026-08-30 08:30）: **obs_capsule true・obs_ignore_behind 3.0・pass_gate_need 1.9 は既定 ON／closing_brake_dec・hard_cap_excess_mps は 0.0（OFF）**
+
+⚠️ T12（提出済み・run119 勝ち）では制動則 2.0＋ハード cap 1.0 を ON にしたが、ghost（遅い実体の相手・10 km/h）で遅い相手の後ろ +96〜147 秒の臆病化（6 周 396→458-543 秒）＝両方とも OFF に戻した（T12b・analysis §19-19.2）。カプセル＋幅 1.9 単独は 6 周 396→344・相手の後ろ 93→57 秒・真横接触 24→4.6 秒で採用。
 
 - ACC の cap は P 則（kp 小）で「止まれる速度」を知らず、w_speed のソフト項なので接近中に 3 m/s 以上の超過を許した（run117: 5 m 先の 3.3 m/s へ 5.65 で接触・罰 9 秒／run118 も同型）。T12: 動いている相手にも `cap ≤ v_rival + √(2a(gap − target − 0.5))`（a=2.0）、現在速度が cap を 1.0 m/s 以上超えているときだけ速度入力を cap で切る。追従が cap 付近なら従来どおり。
 - 相手コストは楕円 2.6×1.8（向きなし）から、カプセル 2.36×1.12＋横余裕 0.35＋縁 0.35（safe 1.82・向きは速度から）× 自車 3 ディスクへ。後方 3 m より後ろの相手は無視。幅ゲート 2.50（生の幅 3.35 m 要求）→ 1.9（2.75 m）。1 位チーム（CUDA MPPI）の写し（analysis §17）。
 - 混成 ABBA 各 4（analysis §18）: 総秒 +2.6・単独失点 1→0・真横接触 0・最接近 1.88→2.42 m・発進 40 秒 +23 m・着手 同数。効果の側（這う車を抜く・クラウドの接触）はローカルでは測れない。
 - 戻し条件（クラウド 3 本）: 清走ラップ中央 >45／30 Hz 割れ／発進 40 秒 −20 m／真横接触が T9 帯を超える本が 2/3 → T9 tar。env での戻し: `MPPI_CLOSING_BRAKE_DEC=0 MPPI_HARD_CAP_EXCESS=0 MPPI_OBS_CAPSULE=false MPPI_PASS_GATE=2.50`。
+
+
+## 追突の最終防衛線・門つき（T13 候補・既定 OFF）
+
+`closing_brake_dec` は門つきに変更（2026-08-30）: `closing_brake_gap_m`（6.0）未満かつ接近速度 `closing_brake_min_mps`（1.5）超のときだけ `cap ≤ v_rival+√(2a(gap−target−0.5))` を効かせ、その周期だけ解く器で cap をハードに切る（`hard_cap_force`）。run117 の追突場面（gap 5・接近 2.35）では開き、ghost のじわじわ接近（<1.5）では閉じる。ghost 2 本で 344 帯に留まることを確認してから T12b に足す（analysis §20）。
+
+## K の自動調整（T10・閉じた）
+
+`adapt_k_default`（0＝OFF）。solve p95 で {256,384,512,768} を段階的に上下（下げ p95>20 ms/60 本・上げ p95<10 ms/600 本・下げ後 60 秒は上げない）。ローカル 3 台では K=512 の反転 −43% を確認したが、カプセル相手コスト（+1.7 ms）の上では K=256 の p95 が 15 ms（クラウド ≈12）で 256 に張り付き無情報＝**閉じた**（analysis §16.1）。再開条件: 相手コストを軽くして K=256 の p95 が 10 ms を切ったとき。
+
+## 脱出の後退距離（M3 候補・既定は従来値）
+
+`escape_rev_dist_m`（3.0）・`escape_rev_cap_m`（5.0）を env `ESCAPE_REV_DIST`/`ESCAPE_REV_CAP` で振れる。1 位チームの「4 秒で検知・空きの方へ 2 m・最大 3 回」の写しを ghost 停止版（`RIVAL_VMAX=0`）で復帰秒/事象で測る（analysis §21）。
