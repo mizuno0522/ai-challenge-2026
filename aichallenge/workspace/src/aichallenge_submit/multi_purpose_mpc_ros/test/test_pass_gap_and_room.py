@@ -1246,3 +1246,107 @@ def test_wall_abort_uses_our_side_not_the_reference_line():
     t = RaceTactics(TacticsConfig(wall_abort_m=0.25, max_offset=2.5))
     _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=3.0, lb=-3.0), ego_lat=1.8)
     assert t.wall_abort_n > 0, "自車の横位置が効いていない（線基準で測っている）"
+
+
+# --- ❄️ 冷却の例外（遅い相手には冷却を無視・2026-08-29） -------------------
+
+def _fold_then_commit(t, wide, narrow, rivals_after, n=40, m=8, k=12):
+    """広い所で着手 → 狭い所で畳む → その直後に `rivals_after` で着手を試みる。"""
+    import numpy as np
+    st = np.array([10.0, 0.0, 0.0, 7.0])
+    for _ in range(n):
+        t.update(wide, st, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    folded_from = t.state
+    for _ in range(m):
+        t.update(narrow, st, 0.0, 0.0, _NOPASS_RIVALS, 0.2, 8.0)
+    folded = t.gate_hold_n >= 1 or t.state != folded_from
+    for _ in range(k):
+        t.update(wide, st, 0.0, 0.0, rivals_after, 0.2, 8.0)
+    return folded
+
+
+def test_cooldown_exempts_a_slow_rival():
+    """畳んだ直後でも**相手が止まっていれば**着手できる（利用者の指摘）。
+
+    冷却 15 秒の間に前の相手がミスして減速・停止しても仕掛けられないのは損。
+    """
+    wide, _, one_narrow = _refs()
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=15.0,
+                                  hold_block_slow_exempt=4.0))
+    # 畳んだ後の相手は **0.5 m/s**（ほぼ停止）
+    slow = [(20.0, 0.0, 0.5, 0.0)]
+    assert _fold_then_commit(t, wide, one_narrow, slow), "前提: 畳めていない"
+    assert t.hold_exempt_n > 0, "遅い相手なのに冷却が免除されていない"
+    assert "❄️冷却免除" in t.hold_exempt_log
+
+
+def test_cooldown_still_blocks_a_fast_rival():
+    """★対照: 相手が速ければ冷却はそのまま効く（免除は無条件ではない）。"""
+    wide, _, one_narrow = _refs()
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=15.0,
+                                  hold_block_slow_exempt=4.0))
+    assert _fold_then_commit(t, wide, one_narrow, _RIVALS)
+    assert t.hold_exempt_n == 0, "速い相手まで免除している"
+    assert t.gate_hold_block_sec > 0.0, "冷却が効いていない"
+
+
+def test_cooldown_exempt_off_by_default():
+    """既定 0.0 ＝ 例外なし（T6 の挙動そのもの）。"""
+    assert TacticsConfig().hold_block_slow_exempt == 0.0
+    wide, _, one_narrow = _refs()
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=15.0))
+    _fold_then_commit(t, wide, one_narrow, [(20.0, 0.0, 0.5, 0.0)])
+    assert t.hold_exempt_n == 0
+    assert t.gate_hold_block_sec > 0.0        # 遅い相手でも冷却が効く＝従来
+
+
+# --- 🔓 冷却を距離で解除（利用者の指摘・2026-08-29） ----------------------
+
+def test_cooldown_released_by_distance():
+    """畳んだ地点から離れたら冷却は終わる。
+
+    【なぜ要るか・利用者の指摘】「15秒あったらコースの1/3進む。その間レースに
+    参加せず棄権状態はありえるか」。交通中 6-7 m/s × 15秒 = 90-105m ＝ 周の 26-30%。
+    畳むのは「**この帯では**抜けない」判断なので、帯を出れば判断はやり直すべき。
+    """
+    import numpy as np
+    wide, _, one_narrow = _refs()
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=15.0, hold_release_m=30.0))
+    st = np.array([10.0, 0.0, 0.0, 7.0])
+    for _ in range(40):
+        t.update(wide, st, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    for _ in range(8):
+        t.update(one_narrow, st, 0.0, 0.0, _NOPASS_RIVALS, 0.2, 8.0)
+    assert t._hold_block_t > 0.0, "前提: 畳んで冷却に入っていない"
+    # 40m 先へ進める（wp は 1m 刻み）
+    far = np.array([50.0, 0.0, 0.0, 7.0])
+    t.update(wide, far, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    assert t.hold_release_n > 0, "距離で解除されていない"
+    assert t._hold_block_t == 0.0
+    assert "🔓冷却解除" in t.hold_release_log
+
+
+def test_cooldown_not_released_when_still_near():
+    """★対照: まだ近ければ解除しない（無条件に外しているのではない）。"""
+    import numpy as np
+    wide, _, one_narrow = _refs()
+    t = RaceTactics(TacticsConfig(pass_gate_need=2.50, pass_gate_hold=True,
+                                  gate_hold_cooldown_sec=15.0, hold_release_m=30.0))
+    st = np.array([10.0, 0.0, 0.0, 7.0])
+    for _ in range(40):
+        t.update(wide, st, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    for _ in range(8):
+        t.update(one_narrow, st, 0.0, 0.0, _NOPASS_RIVALS, 0.2, 8.0)
+    near = np.array([15.0, 0.0, 0.0, 7.0])      # 5m しか進んでいない
+    t.update(wide, near, 0.0, 0.0, _RIVALS, 0.2, 8.0)
+    assert t.hold_release_n == 0
+    assert t._hold_block_t > 0.0
+
+
+def test_distance_release_off_by_default():
+    """既定 0.0 ＝ 時間だけ（T6 の挙動そのもの）。"""
+    assert TacticsConfig().hold_release_m == 0.0

@@ -460,6 +460,65 @@ BT::NodeStatus IsStuck::tick()
     wrong_way_elapsed_ = 0.0;
   }
 
+  // 【★壁擦りもスタックとして扱う・2026-08-29】速度で見るだけでは、**壁に沿って
+  // 擦りながら動いている**状態を拾えない（速度が出ているので v<0.3 に落ちない）。
+  // 上位チーム（race107/108）の `STUCK #2-#4` はこの型で、7-10m 動きながら壁の中を
+  // 3 秒過ごしたところで復帰に入っている。我々は永久に発火せず擦り続ける。
+  // 逆走検知（上）と同じく「速度以外の条件で同じ engaged_ 経路へ入る」形にする。
+  // ⚠️ **動いていること（v > kScrapeMinSpeed）を条件に含める**ので、既存の停止検知
+  //    （v<0.3 が 2 秒）とは**排他**。ログ行で「擦り」と「停止」を区別して数える。
+  // ⚠️ 既定 0.0 ＝ 無効（挙動不変）。
+  // ⚠️ ポートの既定値は env から動かせない（wrong_way_* は yaml でも xml でも
+  //    供給されておらず既定のまま）。この node で実績のある **blackboard の
+  //    `param_*` 経由**にする（bt_navigator_node.cpp が declare_parameter して set）。
+  const double scrape_clearance = get_blackboard_double(
+    config().blackboard, "param_scrape_clearance", 0.0);
+  const double scrape_duration = get_blackboard_double(
+    config().blackboard, "param_scrape_duration", 1.5);
+  // ⚠️【2026-08-29 実測で 0.5 → 2.0】0.5 では**罰速度の這い（1.39 m/s）を拾う**。
+  //    壁の罰で 1.39 に固定された車を「動いている」と判定 → 脱出 → 3.5秒で解除 →
+  //    同じ壁で再検知、の無限ループになり、12回発火した本が 331.0秒（base 288.5）。
+  //    罰速度 1.39 の**上**に置くこと。冷却（scrape_cooldown）と両方要る。
+  constexpr double kScrapeMinSpeed = 2.0;   // これ以下は「停止」「罰の這い」側の担当
+  constexpr double kScrapeHalfWidth = 0.65; // 車体半幅
+  // 【★検知の冷却・2026-08-29】同じ壁で連続検知して**脱出に何度も入る**のを防ぐ。
+  // ⚠️ 初版は冷却が無く、混成8本で発火12回の本が 331.0秒（base 288.5）になった
+  //    ＝ 擦りながら脱出を繰り返して悪化。検知そのものは正しく再現できていたので、
+  //    問題は「入る回数」だった。
+  const double scrape_cooldown_sec = get_blackboard_double(
+    config().blackboard, "param_scrape_cooldown", 10.0);
+  if (scrape_cooldown_ > 0.0 && is_new_tree_tick) {
+    scrape_cooldown_ = std::max(0.0, scrape_cooldown_ - dt);
+  }
+  if (scrape_clearance > 0.0 && scrape_cooldown_ <= 0.0) {
+    const double room_l = get_blackboard_double(config().blackboard,
+                                                "ego_room_left", 9.0);
+    const double room_r = get_blackboard_double(config().blackboard,
+                                                "ego_room_right", 9.0);
+    const double clr = std::min(room_l, room_r) - kScrapeHalfWidth;
+    const double spd = get_blackboard_double(config().blackboard, "ego_speed", 0.0);
+    if (clr < scrape_clearance && spd > kScrapeMinSpeed) {
+      if (is_new_tree_tick) { scrape_elapsed_ += dt; }
+      if (!engaged_ && scrape_elapsed_ >= scrape_duration) {
+        engaged_ = true;
+        engaged_elapsed_ = 0.0;
+        has_engage_pos_ = false;
+        uint64_t episode = 0;
+        config().blackboard->get("stuck_episode", episode);
+        config().blackboard->set("stuck_episode", episode + 1);
+        static rclcpp::Clock scrape_clock(RCL_STEADY_TIME);
+        scrape_cooldown_ = scrape_cooldown_sec;   // ★次の検知まで置く
+        RCLCPP_WARN_THROTTLE(rclcpp::get_logger("bt_navigator"), scrape_clock, 500,
+                             "🧱擦り検知（余裕=%.2f < %.2f が %.1fs・v=%.2f で"
+                             "**動いている**）。復帰動作を開始します（冷却 %.1fs）。",
+                             clr, scrape_clearance, scrape_elapsed_, spd,
+                             scrape_cooldown_sec);
+      }
+    } else {
+      scrape_elapsed_ = 0.0;
+    }
+  }
+
   // 【ラッチ】一度スタックと判定したら、release_speed_thresholdまで回復するまで解除しない。
   if (engaged_) {
     // 【脱出を諦める・2026-08-07 本番敗北で追加】

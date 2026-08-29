@@ -177,7 +177,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # ここは**縦位置の関数**なので、真横だけ緩めて後方斜めは守る。
             r_safe_lat_beside=self.declare_parameter("r_safe_lat_beside", 0.0).value,
             beside_lon_m=self.declare_parameter("beside_lon_m", 1.0).value,
+            # 【★舵の平滑・2026-08-29】1位チームとの最大の差は**舵**だった:
+            # 舵速度 p95 我々 2.7-2.8 rad/s 対 彼ら 0.7、舵の反転 15-17回/周 対 0.2-0.8。
+            # 減速の急さと直線の壁距離は同等なので、差は「ふらつき」に絞られる。
+            # ⚠️ 既定は不変。env で動かして測るための配線。
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
+            steer_knots=int(self.declare_parameter("steer_knots", 8).value),
+            smooth_window=int(self.declare_parameter("smooth_window", 5).value),
+            lp_cutoff_hz=self.declare_parameter("lp_cutoff_hz", 0.0).value,
             # 【アクチュエータの較正・2026-08-20】実現タイヤ角 = 0.515*ワイヤ(t-0.25s)。
             # ワイヤへは gain(1.639) を掛けるので、内部δに対する実現率は 0.515*1.639。
             # core の既定は 1.0/0.0（＝無効）だが、実車ではこれを入れないと
@@ -189,6 +196,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 1.40rad/s だが、まず**保守側**の 1.0 から測る。実測で MPPI は p90 2.33rad/s。
             steer_rate_max=self.declare_parameter("steer_rate_max", 0.0).value,
             # 速度サンプルの上限。目標(v_max)と分けないと平均が目標を下回る（core の注記参照）。
+            # 【★M1 SDF 壁コスト・2026-08-29】0.0 で無効（挙動不変）。
+            w_sdf=self.declare_parameter("w_sdf", 0.0).value,
+            sdf_margin=self.declare_parameter("sdf_margin", 0.90).value,
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
             # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
             # だった。モデルの a_max=1.5 は AWSIM 実測 0.36-0.58m/s² の約3倍で、
@@ -233,6 +243,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 無かった**（[[dead_knobs_are_a_pattern]] の①到達しない型）。A/B を事前登録した
             # 時点で気づいた。L は clamp(pass_rel_disp_m·v/rel, min, max) の下限。
             pass_len_min_m=self.declare_parameter("pass_len_min_m", 8.0).value,
+            # 【★先読みの上限・2026-08-29】速いと畳む時間が足りない
+            # （15m は 8.9 m/s で 1.7秒）。0' の単独失点 5件中3件が
+            # 「オフセットを保持したまま狭い所へ」だった。
+            pass_len_max_m=self.declare_parameter("pass_len_max_m", 15.0).value,
             pass_gate_hold=self.declare_parameter("pass_gate_hold", True).value,
             gate_hold_cooldown_sec=self.declare_parameter(
                 "gate_hold_cooldown_sec", 15.0).value,
@@ -247,6 +261,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             commit_ban_rival_min=self.declare_parameter(
                 "commit_ban_rival_min", 4.0).value,
             hold_ban_s=self.declare_parameter("hold_ban_s", "").value,
+            # 【★冷却を距離で解除・利用者の指摘】15秒は周の 26-30%。
+            hold_release_m=self.declare_parameter("hold_release_m", 0.0).value,
+            hold_block_slow_exempt=self.declare_parameter(
+                "hold_block_slow_exempt", 0.0).value,
             wall_abort_m=self.declare_parameter("wall_abort_m", 0.0).value,
             wall_abort_yaw_m=self.declare_parameter(
                 "wall_abort_yaw_m", 0.35).value,
@@ -388,6 +406,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._gear_pub = self.create_publisher(GearCommand, "/control/command/gear_cmd", 1)
         self._suppress_gear = False
         self._init_escape()
+        # 【★脱出の後退方向・2026-08-29】クラス定数を ROS パラメータで上書きする。
+        # ⚠️ 定数のままだと env から動かせない（C 前半を配線し忘れて1本無駄にした）。
+        self.ESCAPE_REV_DIR_STEER = float(
+            self.declare_parameter("escape_rev_dir_steer", 0.0).value)
         # 【空振りの前進相を待たずに後退へ返す・2026-08-25】0.0 で無効（従来動作）。
         # 詳細は core/escape_executor.py の ESCAPE_FWD_STALL_SEC のコメント。
         self.ESCAPE_FWD_STALL_SEC = self.declare_parameter(
@@ -531,7 +553,25 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         ref = ReferenceArrays(x, y, psi, kappa, s, ub, lb,
                               _NearestWaypointGrid(x, y, 0.25))
+        # ★出力側の舵レート上限[rad/s]。0.0 で無効（挙動不変）。
+        self._out_steer_rate = float(
+            self.declare_parameter("out_steer_rate", 0.0).value)
+        self._out_steer_prev = None
+        self._out_steer_t = None
         self._mppi = MPPI(self._cfg, ref)
+        # ★M1: 距離場を1回だけ作って渡す。起動ログが陽性対照（格子と距離の分布）。
+        if self._cfg.w_sdf > 0.0 and self._map is not None:
+            try:
+                info = self._mppi.set_sdf(self._map.data, self._map.resolution,
+                                          self._map.origin[0], self._map.origin[1])
+                self.get_logger().info(
+                    f"★SDF 壁コスト 有効 w={self._cfg.w_sdf} margin={self._cfg.sdf_margin} "
+                    f"格子={info['shape']} 解像度={info['res']:.3f}m "
+                    f"距離 中央{info['d_median']:.2f}m 最大{info['d_max']:.2f}m")
+            except Exception as e:      # noqa: BLE001
+                self.get_logger().error(f"⚠️SDF の構築に失敗（壁コストは無効）: {e}")
+        elif self._cfg.w_sdf > 0.0:
+            self.get_logger().error("⚠️w_sdf>0 だが占有格子が無い＝**壁コストは効かない**")
         self._ref_built_from = sig
         self.get_logger().info(
             f"MPPI 参照経路を再構築: {n} 点 ({1e3*(time.perf_counter()-t0):.0f}ms)")
@@ -931,6 +971,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.pass_clearance_wide > 0.0 else "")
                    + (f" | 速度差不足 {self._tactics.commit_rel_block_sec:.1f}秒"
                       if self._tactics.cfg.commit_rel_min_mps > 0.0 else "")
+                   + (f" | 🔓冷却解除 {self._tactics.hold_release_n}回"
+                      if self._tactics.cfg.hold_release_m > 0.0 else "")
+                   + (f" | ❄️冷却免除 {self._tactics.hold_exempt_n}回"
+                      if self._tactics.cfg.hold_block_slow_exempt > 0.0 else "")
                    + (f" | 🧱中断 {self._tactics.wall_abort_n}回"
                       if self._tactics.cfg.wall_abort_m > 0.0 else "")
                    + (f" | 帯畳み {self._tactics.gate_hold_band_n}回"
@@ -972,6 +1016,26 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             if getattr(self._cfg, name) != v:
                 setattr(self._cfg, name, v)
                 self.get_logger().warn(f"[mppi] {name} -> {v}")
+
+        # 【★出力側の舵レート制限・2026-08-29】既定 0.0 で無効（挙動不変）。
+        # 【なぜ計画側の平滑では足りないか】`sigma_steer` / `smooth_window` /
+        # `steer_knots` / `lp_cutoff_hz` / `steer_rate_max` は**すべてロールアウトの
+        # 計画**に効く。ジッタの本体は「**毎tick 解き直した解が跳ぶ**」ことなので、
+        # 1tick の中を滑らかにしても出力は滑らかにならない。実測（ピア・1位チームと対比）:
+        #   連続する指令の |Δ舵|  彼ら p50 0.010 / p95 0.039（45ms）
+        #                         我々 p50 0.026 / p95 0.090（28ms）＝毎秒 4 倍のジッタ
+        #   `lp_cutoff_hz=2.0` は反転 -20% にしか効かず（陽性対照 不合格）
+        #   K=512 でも反転 18回/周 ＝ サンプル数でもない
+        # ⚠️ 上限を掛けるのは**ワイヤへ出す直前**。gain を掛ける前の内部δで制限する。
+        if self._out_steer_rate > 0.0:
+            now_s = self.get_clock().now().nanoseconds * 1e-9
+            if self._out_steer_prev is not None and self._out_steer_t is not None:
+                dt_out = max(1e-3, min(0.5, now_s - self._out_steer_t))
+                lim = self._out_steer_rate * dt_out
+                steer = float(np.clip(steer, self._out_steer_prev - lim,
+                                      self._out_steer_prev + lim))
+            self._out_steer_prev = steer
+            self._out_steer_t = now_s
 
         msg = AckermannControlCommand()
         msg.stamp = self.get_clock().now().to_msg()

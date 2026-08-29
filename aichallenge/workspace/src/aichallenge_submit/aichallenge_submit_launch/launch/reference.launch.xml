@@ -252,6 +252,12 @@
              なり、追い越しが原理的に成立しない（2026-07-28 実測、詳細は racing.yaml 冒頭）。
              Safety Gate を回すときは bt_navigator_params を dry_aggressive.yaml に戻すこと。 -->
         <param from="$(var bt_navigator_params)"/>
+        <!-- 【★壁擦り検知・2026-08-29】既定 0.0 ＝ 無効。yaml の後に置いて上書き。
+             速度だけの検知では壁を擦りながら 7-10m 動く型を拾えない
+             （上位チームの STUCK #2-#4 はこの型）。 -->
+        <param name="scrape_clearance" value="$(env BT_SCRAPE_CLEARANCE 0.0)"/>
+        <param name="scrape_duration" value="$(env BT_SCRAPE_DURATION 1.5)"/>
+        <param name="scrape_cooldown" value="$(env BT_SCRAPE_COOLDOWN 10.0)"/>
         <!-- 【復帰の2件・2026-08-23】クラウド run32（1回の壁接触から219秒・停止176秒・
              36サイクル）の分析から。**どちらも既定 0 ＝ 挙動不変**。yaml の後に置いて上書き。
              ⚠️ この種の事象は**ローカルで再現が難しい**ので効果の A/B は行わない。

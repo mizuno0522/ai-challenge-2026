@@ -128,6 +128,12 @@ public:
         "進行方向のズレ[rad]がこれを超えた状態が続いたら逆走とみなし復帰動作に入る"),
       BT::InputPort<double>("wrong_way_duration", 1.0,
         "逆走と判定するまでの継続時間[s]"),
+      BT::InputPort<double>("scrape_clearance", 0.0,
+        "【★壁擦り検知・2026-08-29】自車の左右の空き−半幅がこれ未満の状態が "
+        "scrape_duration 続いたら復帰へ。0.0 で無効（挙動不変）。"
+        "⚠️ v>0.5 も条件なので既存の停止検知（v<0.3 が 2秒）とは排他。"),
+      BT::InputPort<double>("scrape_duration", 1.5,
+        "壁擦りとみなすまでの継続時間[s]。"),
       BT::InputPort<double>("moving_threshold", 2.0,
         "起動後に一度でもこの速度[m/s]を超えるまでは判定自体を無効化する"
         "（発走待ちの静止をスタック誤検知しないため）")
@@ -173,6 +179,8 @@ private:
   double giveup_suppress_s_ = 8.0;
   // 逆走（進行方向のズレが大きい状態）の継続時間[s]
   double wrong_way_elapsed_ = 0.0;  // 低速が連続している経過時間[s]
+  double scrape_elapsed_ = 0.0;     // ★壁を擦りながら動いている経過時間[s]
+  double scrape_cooldown_ = 0.0;    // ★検知後の冷却の残り[s]（同じ壁で連続検知しない）
   // このノードは MainTree のゲート（Inverter配下）と RecoveryLayer の二箇所に現れ、
   // 1回のツリーtickで最大2回tickされる。経過時間を二重加算して stuck_duration の
   // 半分で誤検知しないよう、ツリーtick番号が変わったときだけ時間を進める。
