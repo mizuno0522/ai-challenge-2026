@@ -422,6 +422,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._gear_pub = self.create_publisher(GearCommand, "/control/command/gear_cmd", 1)
         self._suppress_gear = False
         self._init_escape()
+        # 【★M3 短い回復・2026-08-30】後退の基本距離と上限を env で振れるように（既定は従来値 3.0/5.0）。
+        # 1 位チームは 4 秒で検知・空きの方へ 2 m・最大 3 回。ghost の停止版で復帰秒を測って決める。
+        self.REVERSE_MAX_DISTANCE = float(self.declare_parameter("escape_rev_dist_m", 3.0).value)
+        self.REVERSE_DIST_CAP = float(self.declare_parameter("escape_rev_cap_m", 5.0).value)
         # ★停止保持（安全ゲート 1）の距離[m]。0.0 で無効（既定・従来と同一）
         self._escape_hold_stopped_m = float(
             self.declare_parameter("escape_hold_stopped_m", 0.0).value)
