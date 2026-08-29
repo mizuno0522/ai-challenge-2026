@@ -535,3 +535,12 @@ publish している。shibuya は +4.23（r = 0.507）で本物の目標を出�
 - 計算量: +10%（p95 7.7→8.5 ms）。30 Hz は維持。
 - 戻し条件: クラウド 3 本で清走ラップ中央 >45／壁秒 T7 帯超え 2/3／30 Hz 割れ／発進 40 秒 −20 m → `MPPI_W_SDF=0`（T7 と同一挙動）。
 - ⚠️陽性対照は param と起動ログだけでは足りない。**実軌跡での発火率**（`sdf_offline.py`・ノードと同じ索引で再計算）で「立つ設定か」を見る。
+
+## 追突の最終防衛線（closing_brake_dec / hard_cap_excess_mps）と相手の形（obs_capsule）・幅ゲート
+
+### 現在の扱い: **T12（2026-08-30）で既定 ON: closing_brake_dec 2.0・hard_cap_excess 1.0・obs_capsule true・obs_ignore_behind 3.0・pass_gate_need 1.9**
+
+- ACC の cap は P 則（kp 小）で「止まれる速度」を知らず、w_speed のソフト項なので接近中に 3 m/s 以上の超過を許した（run117: 5 m 先の 3.3 m/s へ 5.65 で接触・罰 9 秒／run118 も同型）。T12: 動いている相手にも `cap ≤ v_rival + √(2a(gap − target − 0.5))`（a=2.0）、現在速度が cap を 1.0 m/s 以上超えているときだけ速度入力を cap で切る。追従が cap 付近なら従来どおり。
+- 相手コストは楕円 2.6×1.8（向きなし）から、カプセル 2.36×1.12＋横余裕 0.35＋縁 0.35（safe 1.82・向きは速度から）× 自車 3 ディスクへ。後方 3 m より後ろの相手は無視。幅ゲート 2.50（生の幅 3.35 m 要求）→ 1.9（2.75 m）。1 位チーム（CUDA MPPI）の写し（analysis §17）。
+- 混成 ABBA 各 4（analysis §18）: 総秒 +2.6・単独失点 1→0・真横接触 0・最接近 1.88→2.42 m・発進 40 秒 +23 m・着手 同数。効果の側（這う車を抜く・クラウドの接触）はローカルでは測れない。
+- 戻し条件（クラウド 3 本）: 清走ラップ中央 >45／30 Hz 割れ／発進 40 秒 −20 m／真横接触が T9 帯を超える本が 2/3 → T9 tar。env での戻し: `MPPI_CLOSING_BRAKE_DEC=0 MPPI_HARD_CAP_EXCESS=0 MPPI_OBS_CAPSULE=false MPPI_PASS_GATE=2.50`。
