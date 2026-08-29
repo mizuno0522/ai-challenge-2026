@@ -55,7 +55,8 @@ def main(src, dst):
         row = {vid: (x, y) for vid, x, y in vs if math.hypot(x - ex[k], y - ey[k]) > 0.5}
         riv_t.append(t - t0)
         riv_xy.append([row.get(vid, (np.nan, np.nan)) for vid in ids if True])
-    riv_xy = np.array(riv_xy, dtype=float)      # (N, len(ids), 2)  自車スロットは NaN
+    # 単独走行（eval）は ids が空で 1 次元になるので (N,0,2) に整形する（harshness 等の単独指標のため）
+    riv_xy = np.array(riv_xy, dtype=float).reshape(len(riv_t), len(ids), 2)      # (N, len(ids), 2)  自車スロットは NaN
     # 自車 id は「常に NaN の列」ではなく「ほぼ常に NaN」の列。その列は落とす。
     keep = [j for j in range(len(ids)) if np.isfinite(riv_xy[:, j, 0]).mean() > 0.5]
     riv_xy = riv_xy[:, keep, :]
