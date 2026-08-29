@@ -140,6 +140,18 @@ class MPPIConfig:
     w_sdf: float = 400.0        # 【T8 候補・2026-08-29】混成 ABBA 各 4 でピン帯秒 −86%・総秒不増（§11.5）
     sdf_margin: float = 1.3       # [m] これを割った分を罰する。0.9 は線の p10（2.0）より内側で発火 0-2.6%＝不活性、1.3 で成形する（§11.4-11.5）
     sdf_disc_r: float = 0.56      # [m] 3 ディスク近似の半径
+    # 【★M2 カプセル相手コスト・2026-08-29】既定 False＝従来の楕円と完全に同一。
+    # 楕円（自車を点・相手を 2.6×1.8 の楕円）は相手の向きも自車の車体も見ない。
+    # 1 位チーム（CUDA MPPI）は相手をカプセル（2.36×1.12）、自車を 3 ディスクで見て、
+    # 横予測 0.35 m を余裕に足し、後方の相手は無視する（§10 M2）。ここはその写し。
+    # コストは楕円と同じ尺度 w_obs·max(0, 1 − dist/safe)² で、safe＝相手半幅＋ディスク半径
+    # ＋横予測余裕＋obs_clearance（中心間 1.8 相当は 0.56+0.56+0.35+0.33）。
+    obs_capsule: bool = False
+    obs_cap_len: float = 2.36     # [m] 相手カプセルの全長
+    obs_cap_wid: float = 1.12     # [m] 同 幅
+    obs_lat_margin: float = 0.35  # [m] 横予測の不確かさを余裕に足す
+    obs_clearance: float = 0.35   # [m] 車体の縁どうしで空けたい距離（ここからコストが立つ）
+    obs_ignore_behind_m: float = 0.0   # [m] 自車の t=0 で進行方向にこれより後ろの相手は無視（0 で無効）
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
@@ -362,6 +374,47 @@ class MPPI:
         rr = np.clip(r, 0, self._sdf_h - 1)
         d[inside] = self._sdf[rr[inside], cc[inside]]
         return d
+
+    def _capsule_obs_cost(self, X, Y, PSI, ox, oy, ovx, ovy, px, py):
+        """★M2（2026-08-29）相手をカプセル・自車を 3 ディスクで見た相手コスト [K]。
+
+        相手の向きは速度（>1 m/s）から、遅ければ相手位置の参照線の向きから取る。
+        カプセル＝中心線分（全長−幅）＋半径 幅/2。各ディスク中心から線分までの距離 dist に対し
+        safe = 幅/2 + ディスク半径 + 横予測余裕 + obs_clearance で
+        pen = max(0, 1 − dist/safe)² を 3 ディスクの最大で取り、w_obs を掛ける（楕円と同じ尺度）。
+        `obs_ignore_behind_m` > 0 なら、t=0 の自車進行方向でそれより後ろの相手は 0。
+        """
+        cfg, ref = self.cfg, self.ref
+        K, N = X.shape
+        if cfg.obs_ignore_behind_m > 0.0:
+            c0, s0 = np.cos(PSI[0, 0]), np.sin(PSI[0, 0])
+            lon0 = c0 * (ox - X[0, 0]) + s0 * (oy - Y[0, 0])
+            if lon0 < -cfg.obs_ignore_behind_m:
+                return np.zeros(K)
+        sp = float(np.hypot(ovx, ovy))
+        if sp > 1.0:
+            opsi = float(np.arctan2(ovy, ovx))
+        else:
+            opsi = float(ref.psi[int(ref.grid.query(np.array([ox]), np.array([oy]))[0])])
+        half = max(0.0, 0.5 * (cfg.obs_cap_len - cfg.obs_cap_wid))
+        ax, ay = np.cos(opsi) * half, np.sin(opsi) * half       # 線分の半ベクトル
+        safe = 0.5 * cfg.obs_cap_wid + cfg.sdf_disc_r + cfg.obs_lat_margin + cfg.obs_clearance
+        cs, sn = np.cos(PSI), np.sin(PSI)
+        pen = np.zeros_like(X)
+        seg2 = max(1e-9, 4.0 * (ax * ax + ay * ay))
+        for dx in (cfg.body_rear + cfg.sdf_disc_r,
+                   0.5 * (cfg.body_rear + cfg.body_front),
+                   cfg.body_front - cfg.sdf_disc_r):
+            cx = X + dx * cs; cy = Y + dx * sn
+            # 線分 P0=(px−a, py−a) → P1=(px+a, py+a) への射影パラメータ u∈[0,1]
+            p0x = px[None, :] - ax; p0y = py[None, :] - ay
+            u = ((cx - p0x) * (2.0 * ax) + (cy - p0y) * (2.0 * ay)) / seg2
+            u = np.clip(u, 0.0, 1.0)
+            qx = p0x + u * 2.0 * ax; qy = p0y + u * 2.0 * ay
+            dist = np.hypot(cx - qx, cy - qy)
+            pen = np.maximum(pen, np.maximum(0.0, 1.0 - dist / safe) ** 2)
+        self.last_diag["obs_cap_pen_max"] = float(pen.max())
+        return cfg.w_obs * np.sum(pen, axis=1)
 
     def _lowpass(self, eps: np.ndarray) -> np.ndarray:
         """ノイズ列を時間方向に低域通過させる（LP-MPPI）。フィルタは起動時に1回作る。"""
@@ -606,6 +659,10 @@ class MPPI:
                 lat_scale = cfg.obs_pred_lat_tau * (1.0 - np.exp(-t / cfg.obs_pred_lat_tau))
                 px = ox + ovx * t
                 py = oy + ovy * lat_scale
+                if cfg.obs_capsule:
+                    # ★M2: 相手カプセル × 自車 3 ディスク。False なら下の楕円と完全に同一。
+                    cost += self._capsule_obs_cost(X, Y, PSI, ox, oy, ovx, ovy, px, py)
+                    continue
                 ddx = X - px[None, :]; ddy = Y - py[None, :]
                 # 他車位置の参照方位で縦横に分解する
                 c, s_ = np.cos(rpsi), np.sin(rpsi)
