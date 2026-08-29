@@ -205,6 +205,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             obs_lat_margin=self.declare_parameter("obs_lat_margin", 0.35).value,
             obs_clearance=self.declare_parameter("obs_clearance", 0.35).value,
             obs_ignore_behind_m=self.declare_parameter("obs_ignore_behind_m", 0.0).value,
+            hard_stop_cap_mps=float(self.declare_parameter("hard_stop_cap_mps", 0.0).value),
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
             # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
             # だった。モデルの a_max=1.5 は AWSIM 実測 0.36-0.58m/s² の約3倍で、

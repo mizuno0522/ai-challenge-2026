@@ -152,6 +152,11 @@ class MPPIConfig:
     obs_lat_margin: float = 0.35  # [m] 横予測の不確かさを余裕に足す
     obs_clearance: float = 0.35   # [m] 車体の縁どうしで空けたい距離（ここからコストが立つ）
     obs_ignore_behind_m: float = 0.0   # [m] 自車の t=0 で進行方向にこれより後ろの相手は無視（0 で無効）
+    # 【★止まれはハードに・2026-08-30 安全ゲート 1】ACC の cap は w_speed のソフト項でしか効かず、
+    # 停止車の後ろで cap=0 でも 0.5-1.2 m/s で這って詰める（gate1 で接触・run70 の最接近 0-1.9 m も同型）。
+    # cap がこの値未満（＝「止まれ」）のときだけ、速度入力チャネルを cap でハードに切る。
+    # 通常の追従（cap ≥ この値）は従来どおり＝レースの挙動は変えない。0.0 で無効。
+    hard_stop_cap_mps: float = 0.0
     v_cmd_max: float = 0.0
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
@@ -741,6 +746,10 @@ class MPPI:
             else:
                 self._close_active = False
         u = self._sample(sig)
+        # ★止まれはハードに: cap が hard_stop_cap_mps 未満なら速度入力を cap で切る（0.0 で無効）
+        hard_stop = cfg.hard_stop_cap_mps > 0.0 and speed_cap < cfg.hard_stop_cap_mps
+        if hard_stop:
+            u[:, :, 1] = np.minimum(u[:, :, 1], max(0.0, float(speed_cap)))
         X, Y, PSI, V = self._rollout(state, u, dt_c, steer0)
         cost = self._cost(X, Y, PSI, V, u, obstacles, lateral_offset, speed_cap, dt_c, lane)
 
@@ -757,6 +766,8 @@ class MPPI:
                     np.pad(self.u_nom[:, j], (cfg.smooth_window // 2,), mode='edge'),
                     k, mode='valid')[:cfg.horizon]
 
+        if hard_stop:
+            self.u_nom[:, 1] = np.minimum(self.u_nom[:, 1], max(0.0, float(speed_cap)))
         steer = float(np.clip(self.u_nom[0, 0], -cfg.delta_max, cfg.delta_max))
         accel = float(np.clip(cfg.throttle_kp * (self.u_nom[0, 1] - state[3]),
                               cfg.a_min, cfg.a_max))
