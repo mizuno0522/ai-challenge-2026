@@ -746,7 +746,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             dx, dy = ox - st[0], oy - st[1]
             lon = c * dx + s * dy
             lat = -s * dx + c * dy
-            if 0.0 < lon < hold_m and abs(lat) < 1.6:
+            # 横 2.5 m: 横一列の停止車は中心間 1.7-2.1 m で並ぶ（gate1）。止まっている自車の
+            # 前方にそれだけ近い停止車が居れば「意図した停止」とみなす。
+            if 0.0 < lon < hold_m and abs(lat) < 2.5:
                 return True
         return False
 

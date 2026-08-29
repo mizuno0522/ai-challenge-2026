@@ -1391,7 +1391,9 @@ class RaceTactics:
         # 上の P 則は「止まれる速度」を知らない: 停止車 7.7 m で cap 3.7 → 4.4 m/s で 1.3 m まで詰めて接触。
         # 相手が止まっているときだけ v ≤ sqrt(2·a·(gap − target − 0.5)) で頭を押さえる。
         if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps:
-            cap = min(cap, math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - target_gap - 0.5)))
+            # P 則（kp 小）は漸近的で 0.3 m/s の這いになり、止まる位置が決まらない（gate1 v5a）。
+            # 止まった相手には制動則そのものを cap にする（v=0 になる位置＝target+0.5）。
+            cap = math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - target_gap - 0.5))
             self.stop_brake_sec = getattr(self, "stop_brake_sec", 0.0) + dt
 
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
