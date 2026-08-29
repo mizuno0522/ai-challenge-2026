@@ -177,6 +177,9 @@ class TacticsConfig:
     # >0 なら、窓内の各点で「目標 offset 線上の車体 3 ディスクの壁距離 ≥ sdf_room_m」を満たす
     # 最大の offset を幅とし、走路幅の値と小さい方を返す。壁距離関数は宿主が set_wall_fn で渡す。
     sdf_room_m: float = 1.0       # 【T9 候補・2026-08-29】1.3 は臆病化（再生でほぼ全拒否）・1.0 で消える車線だけ拒否
+    # 【★停止車列・2026-08-30 安全ゲート 1】止まった lead の側に横 これ以内で別の停止車が居れば
+    # その側は通れない（車幅 1.12＋余裕）。0.0 で無効（従来と同一）。
+    stopped_row_m: float = 0.0
     # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
     pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
     pass_len_min_m: float = 8.0
@@ -771,6 +774,7 @@ class RaceTactics:
         best = None
         self._blockers = []
         self._blocker_idx = []
+        self._all_ahead = []
         for ri, (rx, ry, rvx, rvy) in enumerate(rivals):
             wp, s, lat = self._project(ref, rx, ry)
             ds = s - ego_s
@@ -784,6 +788,8 @@ class RaceTactics:
             c, sn = math.cos(ref.psi[wp]), math.sin(ref.psi[wp])
             lat_rate = -sn * rvx + c * rvy
             lat_pred = lat + lat_rate * cfg.lead_predict_time
+            # ★車線フィルタの**前**に全部を残す（停止車列の判定は車線の外の車も要る・gate1）
+            self._all_ahead.append((ds, lat, math.hypot(rvx, rvy)))
             if min(abs(lat), abs(lat_pred)) > cfg.lane_halfwidth + abs(ego_lat):
                 continue
             speed = math.hypot(rvx, rvy)
@@ -915,6 +921,22 @@ class RaceTactics:
         spacing = max(1e-3, float(ref.s[1] - ref.s[0]))
         k = max(2, int(dist_m / spacing))
         return [(wp + i) % n for i in range(k)]
+
+    def _stopped_row_blocks(self, lead_ds, lead_lat, lead_speed, side):
+        """★停止車列（安全ゲート 1・2026-08-30）: 止まっている lead の `side` 側に、縦 3 m 以内で
+        横 stopped_row_m 以内に**別の止まっている車**が居れば、その側は車幅ぶんの隙間が無い＝通れない。
+        gate1 では横一列 3 台（中心間 2.4 m）の外側 2 台が車線フィルタの外で見えず、隙間へ着手して接触した。
+        0.0 で無効（従来と同一）。"""
+        cfg = self.cfg
+        if cfg.stopped_row_m <= 0.0 or lead_speed >= cfg.stopped_rival_mps:
+            return False
+        for ds, lat, sp in getattr(self, "_all_ahead", []):
+            if sp >= cfg.stopped_rival_mps or abs(ds - lead_ds) > 3.0:
+                continue
+            d_lat = side * (lat - lead_lat)
+            if 0.3 < d_lat < cfg.stopped_row_m:
+                return True
+        return False
 
     def _side_room(self, ref, wp, side, span=None):
         """シフト先に何m出せるか。先読み窓の最も狭い1点で決める。
@@ -1527,6 +1549,10 @@ class RaceTactics:
                 self.gate_latch_sec_total += dt
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
+            # ★停止車列: その側に止まった隣車が居れば幅 0 として扱う（反対側の判定へ回す）
+            if self._stopped_row_blocks(gap, lat, rival_speed, side):
+                room_gate = 0.0
+                self.stopped_row_block_sec = getattr(self, "stopped_row_block_sec", 0.0) + dt
             room_gate_log, L_gate_log = room_gate, L_gate
             # 【影計測: 緩い版なら通ったか・2026-08-26】指令は変えない。
             # 出荷した 2.50 は `_side_room`（= ub − 0.85）に対する値なので、**生の幅 3.35m** 要求
@@ -1550,6 +1576,8 @@ class RaceTactics:
                 # ⚠️ この穴は c8dd813（＝現在の出荷）にもある。run72/73/74 で出なかったのは
                 #    狭い帯で止まった d3 に会わなかっただけ。
                 other_gate = self._side_room(ref, ego_wp, -side, span=L_gate)
+                if self._stopped_row_blocks(gap, lat, rival_speed, -side):
+                    other_gate = 0.0     # ★停止車列は反対側も塞いでいる
                 if other_gate >= cfg.pass_gate_need and not latched:
                     # 反対側なら通り切れる → そちらへ入れ替えて着手する
                     side = -side

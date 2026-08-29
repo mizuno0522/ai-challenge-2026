@@ -238,6 +238,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             # ★T9: SDF を知る幅ゲート。0.0 で無効。>0 なら壁距離がこの値以上の offset までを幅とする
             sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
+            # ★停止車列（安全ゲート 1）。0.0 で無効
+            stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
@@ -1022,6 +1024,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       if self._tactics.cfg.hold_block_slow_exempt > 0.0 else "")
                    + (f" | 🧱中断 {self._tactics.wall_abort_n}回"
                       if self._tactics.cfg.wall_abort_m > 0.0 else "")
+                   + (f" | 🚧停止車列 {getattr(self._tactics, 'stopped_row_block_sec', 0.0):.1f}秒"
+                      if self._tactics.cfg.stopped_row_m > 0.0 else "")
                    + (f" | 🧱SDF幅 {getattr(self._tactics, 'sdf_room_cut_n', 0)}回"
                       f"/最大-{getattr(self._tactics, 'sdf_room_cut_m', 0.0):.2f}m"
                       if self._tactics.cfg.sdf_room_m > 0.0 else "")
