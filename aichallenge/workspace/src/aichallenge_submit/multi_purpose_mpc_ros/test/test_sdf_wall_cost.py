@@ -50,10 +50,15 @@ def test_outside_the_grid_is_treated_as_wall():
     assert (d == 0.0).all(), "格子外が壁扱いになっていない"
 
 
-def test_w_sdf_off_by_default():
-    """★既定 0.0 ＝ 無効（挙動もコストも不変）。"""
-    assert MPPIConfig().w_sdf == 0.0
-    assert MPPIConfig().sdf_margin == pytest.approx(0.90)
+def test_w_sdf_on_by_default_t8():
+    """★T8（2026-08-29）で既定 ON: w 400・margin 1.3（混成 ABBA でピン帯秒 −86%・総秒不増）。
+    margin 0.9 は線の p10 より内側で発火 0-2.6%＝不活性だった（analysis §11.4-11.5）。"""
+    assert MPPIConfig().w_sdf == pytest.approx(400.0)
+    assert MPPIConfig().sdf_margin == pytest.approx(1.3)
+
+
+
+
     assert MPPIConfig().sdf_disc_r == pytest.approx(0.56)
 
 

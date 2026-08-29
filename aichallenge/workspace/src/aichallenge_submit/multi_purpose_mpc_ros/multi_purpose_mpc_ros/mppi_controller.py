@@ -197,8 +197,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             steer_rate_max=self.declare_parameter("steer_rate_max", 0.0).value,
             # 速度サンプルの上限。目標(v_max)と分けないと平均が目標を下回る（core の注記参照）。
             # 【★M1 SDF 壁コスト・2026-08-29】0.0 で無効（挙動不変）。
-            w_sdf=self.declare_parameter("w_sdf", 0.0).value,
-            sdf_margin=self.declare_parameter("sdf_margin", 0.90).value,
+            w_sdf=self.declare_parameter("w_sdf", 400.0).value,
+            sdf_margin=self.declare_parameter("sdf_margin", 1.3).value,
             v_cmd_max=self.declare_parameter("v_cmd_max", 12.5).value,
             # 【予測にだけ使う加速上限・2026-08-22 有効化】core に用意されていたが既定0＝無効
             # だった。モデルの a_max=1.5 は AWSIM 実測 0.36-0.58m/s² の約3倍で、
