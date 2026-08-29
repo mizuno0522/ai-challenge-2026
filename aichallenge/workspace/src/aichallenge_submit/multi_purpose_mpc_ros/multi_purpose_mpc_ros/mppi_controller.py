@@ -431,6 +431,21 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._pit_speed = float(self.declare_parameter("pit_speed_mps", 2.5).value)
         self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
         self._pit_half_width = float(self.declare_parameter("pit_half_width_m", 1.0).value)
+        # 【★K の自動調整・2026-08-30 T10 候補】adapt_k_default 0 ＝ 無効（num_samples 固定・従来と同一）。
+        # >0 なら起動時に K をその値にし、solve 時間の窓で {min..max} の段を上下する（core/adapt_k.py）。
+        self._adapt_k_default = int(self.declare_parameter("adapt_k_default", 0).value)
+        self._adapt_k_min = int(self.declare_parameter("adapt_k_min", 256).value)
+        self._adapt_k_max = int(self.declare_parameter("adapt_k_max", 768).value)
+        self._adapt_k_down_ms = float(self.declare_parameter("adapt_k_down_ms", 18.0).value)
+        self._adapt_k_up_ms = float(self.declare_parameter("adapt_k_up_ms", 12.0).value)
+        self._adapt_k_levels = tuple(sorted({self._adapt_k_min, 512, self._adapt_k_max} | {self._adapt_k_default}) if self._adapt_k_default > 0 else (256, 512, 768))
+        self._adapt_k_levels = tuple(v for v in self._adapt_k_levels if self._adapt_k_min <= v <= self._adapt_k_max) or (self._adapt_k_min,)
+        self._solve_recent = []
+        self._adapt_k_changes = 0
+        if self._adapt_k_default > 0:
+            self._cfg.num_samples = int(self._adapt_k_default)
+            self.get_logger().info(
+                f"🎛️K 自動調整 有効: 開始 K={self._adapt_k_default} 段={self._adapt_k_levels} 下げ p95>{self._adapt_k_down_ms:.0f}ms(60 本)・上げ p95<{self._adapt_k_up_ms:.0f}ms(300 本)")
         self._pit_active = False
         self._pit_checked = False
         self._mppi_race = None
@@ -750,6 +765,26 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         self._bt_speed_cap = max(float(p.longitudinal_velocity_mps) for p in msg.points)
 
+    def _adapt_k_tick(self, ms: float) -> None:
+        """★K の自動調整（core/adapt_k.py の純関数に窓を渡すだけ）。adapt_k_default 0 なら何もしない。"""
+        if self._adapt_k_default <= 0:
+            return
+        self._solve_recent.append(float(ms))
+        if len(self._solve_recent) < 60:
+            return
+        from multi_purpose_mpc_ros.core.adapt_k import next_k
+        nk = next_k(self._cfg.num_samples, list(self._solve_recent), self._adapt_k_levels,
+                    self._adapt_k_down_ms, self._adapt_k_up_ms)
+        if nk is None:
+            return
+        old = self._cfg.num_samples
+        self._cfg.num_samples = int(nk)       # 解く器は cfg を共有しているので次の solve から効く
+        p95 = float(np.percentile(np.asarray(self._solve_recent[-60:]), 95))
+        self._solve_recent.clear()            # 変えた直後の窓を混ぜない
+        self._adapt_k_changes += 1
+        self.get_logger().warn(
+            f"🎛️K {old}→{nk}（直近 solve p95 {p95:.1f} ms・閾値 下げ>{self._adapt_k_down_ms:.0f}/上げ<{self._adapt_k_up_ms:.0f}・変更 {self._adapt_k_changes} 回）")
+
     def _pit_reference(self):
         """埋め込み経路（"x,y;x,y;…"）を 0.5 m で補間して ReferenceArrays にする。幅は ±2.0 m。"""
         pts = []
@@ -1022,6 +1057,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             lateral_offset=offset, speed_cap=(min(cap, self._pit_speed) if self._pit_active else cap), steer0=steer0,
             lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
+        self._adapt_k_tick(self._solve_ms[-1])
         self._check_prediction(state, pred)
         if getattr(self._tactics, "gate_strict_only_log", ""):
             self.get_logger().warn(self._tactics.gate_strict_only_log, throttle_duration_sec=1.0)
@@ -1063,6 +1099,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             a = np.array(self._solve_ms); self._solve_ms = []
             self.get_logger().info(
                 f"[mppi] solve 中央値{np.median(a):.2f}ms p95 {np.percentile(a,95):.2f}ms "
+                f"K={self._cfg.num_samples} "
                 f"engaged={self._engaged} 稼働率"
                 f"{100.0 * self._engaged_ticks / max(1, self._total_ticks):.1f}%"
                 f"[追越{100.0 * self._duty_commit / max(1, self._total_ticks):.1f}"
