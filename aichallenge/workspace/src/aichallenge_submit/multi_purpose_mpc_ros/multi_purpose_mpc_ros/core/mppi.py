@@ -756,6 +756,9 @@ class MPPI:
         if (cfg.hard_cap_excess_mps > 0.0 and np.isfinite(speed_cap)
                 and float(state[3]) > speed_cap + cfg.hard_cap_excess_mps):
             hard_stop = True
+        # ★T13: 戦術層が「近距離で速く接近中」と言っている周期だけ、cap をハードに切る
+        if getattr(self, "hard_cap_force", False) and np.isfinite(speed_cap):
+            hard_stop = True
         if hard_stop:
             u[:, :, 1] = np.minimum(u[:, :, 1], max(0.0, float(speed_cap)))
         X, Y, PSI, V = self._rollout(state, u, dt_c, steer0)

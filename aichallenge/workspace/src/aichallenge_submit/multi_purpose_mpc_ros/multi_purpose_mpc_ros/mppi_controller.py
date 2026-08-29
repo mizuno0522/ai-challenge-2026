@@ -244,6 +244,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
             closing_brake_dec=float(self.declare_parameter("closing_brake_dec", 0.0).value),
+            closing_brake_gap_m=float(self.declare_parameter("closing_brake_gap_m", 6.0).value),
+            closing_brake_min_mps=float(self.declare_parameter("closing_brake_min_mps", 1.5).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,
@@ -1064,6 +1066,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             steer0 = math.atan(wz * self._cfg.length / v_now)
 
         t0 = time.perf_counter()
+        # ★T13: 戦術層の「近距離で速く接近中」をその周期だけ解く器へ渡す（門が閉じていれば False）
+        self._mppi.hard_cap_force = bool(getattr(self._tactics, "closing_active", False)) if not self._use_bt_tactics else False
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
             lateral_offset=offset, speed_cap=(min(cap, self._pit_speed) if self._pit_active else cap), steer0=steer0,

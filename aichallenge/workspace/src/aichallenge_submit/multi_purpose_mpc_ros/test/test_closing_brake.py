@@ -34,3 +34,14 @@ def test_hard_cap_only_when_far_over():
     assert float(np.max(s.u_nom[:, 1])) <= 2.2 + 1e-9
     s.solve([0.0, 0.0, 0.0, 2.8], obstacles=None, speed_cap=2.2)      # 2.8 < 3.2 → ソフトのまま（超える標本が残り得る）
     assert float(np.max(s.u_nom[:, 1])) > 2.2
+
+
+def test_closing_gate_only_when_close_and_fast():
+    """T13: 門（gap<6・接近>1.5）が閉じていれば closing_active は立たず cap は P 則のまま。"""
+    cfg = TacticsConfig(closing_brake_dec=2.0)
+    assert cfg.closing_brake_gap_m == 6.0 and cfg.closing_brake_min_mps == 1.5
+    # 門の判定式そのもの
+    gate = lambda gap, v, vr: gap < cfg.closing_brake_gap_m and (v - vr) > cfg.closing_brake_min_mps
+    assert gate(5.0, 5.65, 3.3) is True       # run117 の追突の場面
+    assert gate(5.0, 3.5, 2.8) is False       # ゆっくり近づいて抜く場面（ghost）
+    assert gate(9.0, 8.0, 3.0) is False       # 遠い

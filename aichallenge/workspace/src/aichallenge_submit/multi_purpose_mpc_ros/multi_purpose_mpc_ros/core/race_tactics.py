@@ -183,7 +183,9 @@ class TacticsConfig:
     # 【★止まっている相手には制動距離で近づく・2026-08-30】減速度[m/s²]。0.0 で無効（従来と同一）
     stop_brake_dec: float = 0.0
     # 【★T12・2026-08-30】動いている相手にも制動距離で cap を頭打ちにする減速度[m/s²]。0.0 で無効
-    closing_brake_dec: float = 0.0     # 【T12b・2026-08-30】ghost で遅い相手の後ろ +147 秒の臆病化＝OFF（§19.1）
+    closing_brake_dec: float = 0.0
+    closing_brake_gap_m: float = 6.0       # [m] この距離未満で
+    closing_brake_min_mps: float = 1.5     # [m/s] この接近速度を超えているときだけ制動則を効かせる     # 【T12b・2026-08-30】ghost で遅い相手の後ろ +147 秒の臆病化＝OFF（§19.1）
     # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
     pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
     pass_len_min_m: float = 8.0
@@ -1393,9 +1395,17 @@ class RaceTactics:
         # run117: 5 m 先の d2（3.3 m/s）へ 5.65 m/s で接近し接触（9 秒の罰）。P 則の cap（kp 小）は
         # 「止まれる速度」を知らない。動いている相手にも v ≤ v_rival + √(2a(gap − target − 0.5))。
         # 遠ければ効かず（gap 9 m・a 2.0 で +4.6 m/s）、近づくほど相手の速度へ収束する。
+        # 【★T13 で門を足した・2026-08-30】ghost（10 km/h の相手）で常時の制動則は遅い相手の後ろで
+        # +147 秒の臆病化。**近距離で速く接近しているときだけ**（gap < closing_brake_gap_m かつ
+        # 接近速度 > closing_brake_min_mps）効かせる＝追突の直前だけの最終防衛線。ゆっくり近づいて
+        # 抜く場面には触れない。門が閉じていれば従来と同一。
+        self.closing_active = False
         if cfg.closing_brake_dec > 0.0:
-            cap = min(cap, rival_speed + math.sqrt(2.0 * cfg.closing_brake_dec * max(0.0, gap - target_gap - 0.5)))
-            self.closing_brake_sec = getattr(self, "closing_brake_sec", 0.0) + dt
+            closing = v - rival_speed
+            if gap < cfg.closing_brake_gap_m and closing > cfg.closing_brake_min_mps:
+                cap = min(cap, rival_speed + math.sqrt(2.0 * cfg.closing_brake_dec * max(0.0, gap - target_gap - 0.5)))
+                self.closing_active = True
+                self.closing_brake_sec = getattr(self, "closing_brake_sec", 0.0) + dt
         # 【★止まっている相手には制動距離で近づく・2026-08-30 安全ゲート 1】0.0 で無効（従来と同一）。
         # 上の P 則は「止まれる速度」を知らない: 停止車 7.7 m で cap 3.7 → 4.4 m/s で 1.3 m まで詰めて接触。
         # 相手が止まっているときだけ v ≤ sqrt(2·a·(gap − target − 0.5)) で頭を押さえる。
