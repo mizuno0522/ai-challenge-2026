@@ -1558,7 +1558,8 @@ class RaceTactics:
             L_gate = pass_length(v, rival_speed, cfg)
             room_gate = self._side_room(ref, ego_wp, side, span=L_gate)
             # ★停止車列: その側に止まった隣車が居れば幅 0 として扱う（反対側の判定へ回す）
-            if self._stopped_row_blocks(gap, lat, rival_speed, side):
+            row_blocked = self._stopped_row_blocks(gap, lat, rival_speed, side)
+            if row_blocked:
                 room_gate = 0.0
                 self.stopped_row_block_sec = getattr(self, "stopped_row_block_sec", 0.0) + dt
             room_gate_log, L_gate_log = room_gate, L_gate
@@ -1584,7 +1585,8 @@ class RaceTactics:
                 # ⚠️ この穴は c8dd813（＝現在の出荷）にもある。run72/73/74 で出なかったのは
                 #    狭い帯で止まった d3 に会わなかっただけ。
                 other_gate = self._side_room(ref, ego_wp, -side, span=L_gate)
-                if self._stopped_row_blocks(gap, lat, rival_speed, -side):
+                other_row_blocked = self._stopped_row_blocks(gap, lat, rival_speed, -side)
+                if other_row_blocked:
                     other_gate = 0.0     # ★停止車列は反対側も塞いでいる
                 if other_gate >= cfg.pass_gate_need and not latched:
                     # 反対側なら通り切れる → そちらへ入れ替えて着手する
@@ -1595,7 +1597,8 @@ class RaceTactics:
                     self._gate_latch_side = side   # 入れ替えた側をラッチする
                     self._gate_latch_t = 0.0
                     self._gate_latch_idle = 0.0
-                elif rival_speed < cfg.stopped_rival_mps:
+                elif rival_speed < cfg.stopped_rival_mps and not (row_blocked or other_row_blocked):
+                    # ★停止車**列**（隣に停止車）なら「狭い通過」の抜け道は使わない（gate1: 隙間 1.3 m へ突入して接触）
                     # 【止まった相手の後ろで両側とも拒否なら、無期限に待たない】
                     # 止まった車の後ろで待ち続けるより、狭い通過のほうが損が小さい（run75: 57秒）。
                     # ＝ ゲート導入前の判定（`room < need`）に落とす。
