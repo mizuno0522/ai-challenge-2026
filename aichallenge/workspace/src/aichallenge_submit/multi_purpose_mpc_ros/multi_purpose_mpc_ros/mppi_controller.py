@@ -422,6 +422,18 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._escape_hold_stopped_m = float(
             self.declare_parameter("escape_hold_stopped_m", 0.0).value)
         self._escape_hold = False
+        # 【★ピット出口モード・2026-08-30 安全ゲート 3】既定 OFF（trigger 0.0）。
+        # 発進位置が参照線から pit_exit_trigger_m 以上離れているときだけ、埋め込みの経路
+        # （pit_exit_wps "x,y;x,y;…"）を参照線にして SDF/走路境界を外し、pit_speed_mps で
+        # 最終点の pit_exit_done_m 以内に入るまで走る。レースのグリッドは参照線上なので開かない。
+        self._pit_trigger_m = float(self.declare_parameter("pit_exit_trigger_m", 0.0).value)
+        self._pit_wps_str = str(self.declare_parameter("pit_exit_wps", "").value)
+        self._pit_speed = float(self.declare_parameter("pit_speed_mps", 2.5).value)
+        self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
+        self._pit_active = False
+        self._pit_checked = False
+        self._mppi_race = None
+        self._mppi_pit = None
         # 【★脱出の後退方向・2026-08-29】クラス定数を ROS パラメータで上書きする。
         # ⚠️ 定数のままだと env から動かせない（C 前半を配線し忘れて1本無駄にした）。
         self.ESCAPE_REV_DIR_STEER = float(
@@ -730,6 +742,61 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         self._bt_speed_cap = max(float(p.longitudinal_velocity_mps) for p in msg.points)
 
+    def _pit_reference(self):
+        """埋め込み経路（"x,y;x,y;…"）を 0.5 m で補間して ReferenceArrays にする。幅は ±2.0 m。"""
+        pts = []
+        for tok in self._pit_wps_str.split(";"):
+            tok = tok.strip().strip("'\"")
+            if not tok or "," not in tok:
+                continue
+            a, b = tok.split(",")[:2]
+            pts.append((float(a), float(b)))
+        if len(pts) < 2:
+            return None
+        xs, ys = [], []
+        for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
+            n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 0.5))
+            for i in range(n):
+                t = i / n
+                xs.append(x0 + (x1 - x0) * t); ys.append(y0 + (y1 - y0) * t)
+        xs.append(pts[-1][0]); ys.append(pts[-1][1])
+        x = np.array(xs); y = np.array(ys)
+        psi = np.arctan2(np.diff(y, append=y[-1] + (y[-1] - y[-2])), np.diff(x, append=x[-1] + (x[-1] - x[-2])))
+        ds = np.hypot(np.diff(x, prepend=x[0]), np.diff(y, prepend=y[0]))
+        s = np.cumsum(ds)
+        n = len(x)
+        return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, 2.0), np.full(n, -2.0),
+                               _NearestWaypointGrid(x, y, 0.25))
+
+    def _update_pit_mode(self, state) -> None:
+        """発進時に 1 回だけ判定し、ピット出口モードの出入りで解く器（self._mppi）を入れ替える。"""
+        if self._pit_trigger_m <= 0.0:
+            return
+        if not self._pit_checked:
+            self._pit_checked = True
+            ref = self._mppi.ref
+            k = int(ref.grid.query(np.array([state[0]]), np.array([state[1]]))[0])
+            d = math.hypot(state[0] - ref.x[k], state[1] - ref.y[k])
+            if d >= self._pit_trigger_m:
+                pit_ref = self._pit_reference()
+                if pit_ref is None:
+                    self.get_logger().error("🅿️ピット出口: 発進が参照線から離れているが経路が無い（pit_exit_wps）")
+                    return
+                self._mppi_race = self._mppi
+                self._mppi_pit = MPPI(self._cfg, pit_ref)      # SDF は渡さない＝壁コスト無し・幅 ±2.0
+                self._mppi = self._mppi_pit
+                self._pit_active = True
+                self.get_logger().warn(
+                    f"🅿️ピット出口モード ON: 参照線まで {d:.1f} m・経路 {len(pit_ref.x)} 点・速度 {self._pit_speed:.1f} m/s")
+            return
+        if self._pit_active:
+            ref = self._mppi_pit.ref
+            d_end = math.hypot(state[0] - ref.x[-1], state[1] - ref.y[-1])
+            if d_end <= self._pit_done_m:
+                self._mppi = self._mppi_race
+                self._pit_active = False
+                self.get_logger().warn(f"🅿️ピット出口モード OFF: 終点まで {d_end:.1f} m・通常の参照線へ")
+
     def _stopped_behind_stopped_vehicle(self) -> bool:
         """★停止保持（安全ゲート 1）: 自車が止まっていて、車体前方 escape_hold_stopped_m 以内・
         横 1.6 m 以内に速度 0.3 m/s 未満の他車が居るか。0.0 で常に False（従来と同一）。"""
@@ -847,6 +914,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
     def _tick(self):
         if self._odom is None or self._mppi is None:
             return
+        # ★ピット出口モード（既定 OFF）: 発進時に 1 回判定し、出入りで解く器を入れ替える
+        self._update_pit_mode(self._ego_state())
         # 【bt_navigator へ空き情報を配る・2026-08-22 追加】
         # ⚠️ **これが抜けていた**。`/localization/free_space` は bt_navigator が
         #    脱出の相（前進できるか）と後退の打ち切りに使う信号で、MPC 構成では
@@ -938,7 +1007,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
-            lateral_offset=offset, speed_cap=cap, steer0=steer0,
+            lateral_offset=offset, speed_cap=(min(cap, self._pit_speed) if self._pit_active else cap), steer0=steer0,
             lane=(None if self._use_bt_tactics else self._tactics.lane))
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._check_prediction(state, pred)
