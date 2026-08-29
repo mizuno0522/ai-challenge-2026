@@ -414,6 +414,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._gear_pub = self.create_publisher(GearCommand, "/control/command/gear_cmd", 1)
         self._suppress_gear = False
         self._init_escape()
+        # ★停止保持（安全ゲート 1）の距離[m]。0.0 で無効（既定・従来と同一）
+        self._escape_hold_stopped_m = float(
+            self.declare_parameter("escape_hold_stopped_m", 0.0).value)
+        self._escape_hold = False
         # 【★脱出の後退方向・2026-08-29】クラス定数を ROS パラメータで上書きする。
         # ⚠️ 定数のままだと env から動かせない（C 前半を配線し忘れて1本無駄にした）。
         self.ESCAPE_REV_DIR_STEER = float(
@@ -722,6 +726,26 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         self._bt_speed_cap = max(float(p.longitudinal_velocity_mps) for p in msg.points)
 
+    def _stopped_behind_stopped_vehicle(self) -> bool:
+        """★停止保持（安全ゲート 1）: 自車が止まっていて、車体前方 escape_hold_stopped_m 以内・
+        横 1.6 m 以内に速度 0.3 m/s 未満の他車が居るか。0.0 で常に False（従来と同一）。"""
+        hold_m = float(getattr(self, "_escape_hold_stopped_m", 0.0))
+        if hold_m <= 0.0 or self._odom is None:
+            return False
+        st = self._ego_state()
+        if abs(float(st[3])) > 0.3:
+            return False
+        c, s = math.cos(st[2]), math.sin(st[2])
+        for ox, oy, ovx, ovy in (self._rivals or []):
+            if math.hypot(ovx, ovy) > 0.3:
+                continue
+            dx, dy = ox - st[0], oy - st[1]
+            lon = c * dx + s * dy
+            lat = -s * dx + c * dy
+            if 0.0 < lon < hold_m and abs(lat) < 1.6:
+                return True
+        return False
+
     def _escape_delta_max(self) -> float:
         return float(self._cfg.delta_max)
 
@@ -828,6 +852,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 脱出の判定より前に配る（MPC 側と同じ順序）。
         pose = self._escape_pose()
         self._publish_free_space(pose)
+
+        # 【★停止保持・2026-08-30 安全ゲート 1】停止車の直後で止まっているあいだは
+        # 脱出要求を受け付けない（core/escape_executor.py の入口で見る）。0.0 で無効。
+        hold = self._stopped_behind_stopped_vehicle()
+        if hold != getattr(self, "_escape_hold", False):
+            self._escape_hold = hold
+            self.get_logger().warn("🛑停止保持: 停止車の直後で停止中＝脱出要求を抑止"
+                                   if hold else "🛑停止保持 解除")
 
         # 【脱出が最優先・2026-08-21】判断は bt_navigator が持ち、ここは実行係。
         # 握っている周期は MPPI を回さない（MPC 側と同じ順序・同じ扱い）。

@@ -297,6 +297,12 @@ class EscapeExecutorMixin:
         # cannot leave the car reversing indefinitely.
         if len(msg.data) < 2:
             return
+        # 【★停止保持・2026-08-30 安全ゲート 1】宿主が「停止車の直後で意図して止まっている」と
+        # 判定しているあいだは脱出要求を受け付けない。gate1 では停止 1.5 秒後に🧱検知→後退が
+        # 発火して「停止」と認められず（1 本目）／後退中に接触（2・3 本目）した。
+        # 既定は宿主側のつまみが 0.0 で _escape_hold は常に False＝従来と同一。
+        if getattr(self, "_escape_hold", False):
+            return
         self._reverse_request_time = self.get_clock().now()
         self._escape_direction = 1.0 if float(msg.data[0]) >= 0.0 else -1.0
         # 空振りで後退へ返した直後は、BT が前進を要求しても**窓のあいだは後退を保つ**。
