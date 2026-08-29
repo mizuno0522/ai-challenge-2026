@@ -772,7 +772,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         ds = np.hypot(np.diff(x, prepend=x[0]), np.diff(y, prepend=y[0]))
         s = np.cumsum(ds)
         n = len(x)
-        return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, 2.0), np.full(n, -2.0),
+        # 幅 ±1.0 m: ピットの車線は幅 ≈2 m で、±2.0 だと MPPI が角を切って壁の足に当たる（探り G）
+        return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, 1.0), np.full(n, -1.0),
                                _NearestWaypointGrid(x, y, 0.25))
 
     def _update_pit_mode(self, state) -> None:
