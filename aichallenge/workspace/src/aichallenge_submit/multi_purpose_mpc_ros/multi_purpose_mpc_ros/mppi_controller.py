@@ -237,7 +237,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             # ★T9: SDF を知る幅ゲート。0.0 で無効。>0 なら壁距離がこの値以上の offset までを幅とする
-            sdf_room_m=float(self.declare_parameter("sdf_room_m", 0.0).value),
+            sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,

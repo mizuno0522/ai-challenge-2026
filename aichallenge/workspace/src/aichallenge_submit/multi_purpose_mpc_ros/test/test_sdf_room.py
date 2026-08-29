@@ -27,12 +27,13 @@ def _wall_fn_left_wall_from_x(x_wall_from, wall_y):
     return fn
 
 
-def test_default_off_is_identical():
-    t0 = RaceTactics(TacticsConfig()); t1 = RaceTactics(TacticsConfig(sdf_room_m=0.0))
+def test_default_is_t9_and_zero_is_identical_to_legacy():
+    """既定は T9（1.0・2026-08-29）。0.0 を明示すれば wall_fn があっても従来（走路幅だけ）と同一。"""
+    assert TacticsConfig().sdf_room_m == pytest.approx(1.0)
+    t0 = RaceTactics(TacticsConfig(sdf_room_m=0.0)); t1 = RaceTactics(TacticsConfig(sdf_room_m=0.0))
     t1.set_wall_fn(_wall_fn_left_wall_from_x(5.0, 1.0))
     ref = _Ref()
-    assert TacticsConfig().sdf_room_m == 0.0
-    assert t0._side_room(ref, 0, +1, span=15.0) == t1._side_room(ref, 0, +1, span=15.0)
+    assert t0._side_room(ref, 0, +1, span=15.0) == t1._side_room(ref, 0, +1, span=15.0) == pytest.approx(2.15)
 
 
 def test_wall_ahead_in_window_shrinks_room():
