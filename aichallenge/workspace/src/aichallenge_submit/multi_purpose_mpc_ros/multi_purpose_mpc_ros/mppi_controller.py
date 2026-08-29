@@ -241,6 +241,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
             # ★停止車列（安全ゲート 1）。0.0 で無効
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
+            stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
             # 影計測用の比較 clearance。0.0 で無効。指令には一切使わない。
             clearance_shadow_m=self.declare_parameter("clearance_shadow_m", 0.0).value,
             pass_clear_shadow_m=self.declare_parameter("pass_clear_shadow_m", 0.0).value,

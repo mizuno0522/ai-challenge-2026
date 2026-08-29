@@ -180,6 +180,8 @@ class TacticsConfig:
     # 【★停止車列・2026-08-30 安全ゲート 1】止まった lead の側に横 これ以内で別の停止車が居れば
     # その側は通れない（車幅 1.12＋余裕）。0.0 で無効（従来と同一）。
     stopped_row_m: float = 0.0
+    # 【★止まっている相手には制動距離で近づく・2026-08-30】減速度[m/s²]。0.0 で無効（従来と同一）
+    stop_brake_dec: float = 0.0
     # 【相対速度で決まるマニューバ長・2026-08-25】0.0 で無効（＝固定長のまま）。
     pass_rel_disp_m: float = 6.0   # 追い越しに要る相対変位（車長+余白）
     pass_len_min_m: float = 8.0
@@ -1385,6 +1387,12 @@ class RaceTactics:
             target_gap = max(target_gap, cfg.stopped_min_gap_m)
             self.stopped_gap_sec += dt
         cap = max(0.0, rival_speed + cfg.gap_kp * (gap - target_gap))
+        # 【★止まっている相手には制動距離で近づく・2026-08-30 安全ゲート 1】0.0 で無効（従来と同一）。
+        # 上の P 則は「止まれる速度」を知らない: 停止車 7.7 m で cap 3.7 → 4.4 m/s で 1.3 m まで詰めて接触。
+        # 相手が止まっているときだけ v ≤ sqrt(2·a·(gap − target − 0.5)) で頭を押さえる。
+        if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps:
+            cap = min(cap, math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - target_gap - 0.5)))
+            self.stop_brake_sec = getattr(self, "stop_brake_sec", 0.0) + dt
 
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
         # 相手が線の近くに居るときは前回の側を保つ。符号だけで決め直すと、

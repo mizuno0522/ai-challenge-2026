@@ -309,6 +309,7 @@
       <param name="escape_hold_stopped_m" value="$(env MPPI_ESCAPE_HOLD_STOPPED 0.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
+      <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
       <param name="pass_gate_hold" value="$(env MPPI_PASS_GATE_HOLD true)" type="bool"/>
       <param name="gate_hold_cooldown_sec" value="$(env MPPI_HOLD_COOLDOWN 15.0)" type="float"/>
       <param name="gate_hold_rel_mps" value="$(env MPPI_HOLD_REL 1.0)" type="float"/>
