@@ -608,6 +608,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._ref_built_from = sig
         self.get_logger().info(
             f"MPPI 参照経路を再構築: {n} 点 ({1e3*(time.perf_counter()-t0):.0f}ms)")
+        # ★ピット出口モード: 参照線が差し替わっても pit 中なら pit の器を使い続け、
+        #   pit でなければ発進判定をやり直す（最初の参照が短い局所経路だった場合に備える）
+        if self._pit_active:
+            self._mppi_race = self._mppi
+            self._mppi = self._mppi_pit
+        else:
+            self._pit_checked = False
 
     # ------------------------------------------------------------------
     def _measure_track_width(self, x, y, psi):
@@ -777,6 +784,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             ref = self._mppi.ref
             k = int(ref.grid.query(np.array([state[0]]), np.array([state[1]]))[0])
             d = math.hypot(state[0] - ref.x[k], state[1] - ref.y[k])
+            self.get_logger().info(
+                f"🅿️ピット出口判定: 参照線まで {d:.1f} m（閾値 {self._pit_trigger_m:.1f}・参照 {len(ref.x)} 点）")
             if d >= self._pit_trigger_m:
                 pit_ref = self._pit_reference()
                 if pit_ref is None:
