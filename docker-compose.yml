@@ -60,6 +60,7 @@ x-autoware-base: &autoware-base
     # 寄せる側を「相手の体」で決める距離[m]。0.0=無効（既定・挙動不変）
     - MPPI_LANE_PICK_M=${MPPI_LANE_PICK_M:-10.0}
     - MPPI_RIVAL_BOUND=${MPPI_RIVAL_BOUND:-0.0}
+    - MPPI_OT_ACC_CLEAR=${MPPI_OT_ACC_CLEAR:-0.0}
     - MPPI_R_SAFE_LAT=${MPPI_R_SAFE_LAT:-1.8}
     - MPPI_R_LAT_BESIDE=${MPPI_R_LAT_BESIDE:-0.0}
     - ESCAPE_FWD_STALL=${ESCAPE_FWD_STALL:-0.0}

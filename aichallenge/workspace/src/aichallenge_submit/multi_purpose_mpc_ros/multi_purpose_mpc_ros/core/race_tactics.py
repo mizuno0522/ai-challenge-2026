@@ -68,6 +68,15 @@ class TacticsConfig:
     #    実機の「追い越しモード中にほぼ動かない 36-38%」は再現していない。
     #    狙った効果そのものは測れていない＝実ハーネスで再評価する余地は残る。
     trigger_dist: float = 14.0     # [m] この車間以内で始動を検討する
+    # 【★寄り切るまで ACC を残す・2026-08-31】0.0 で無効（既定＝挙動不変）。
+    # OVERTAKE に入ると cap=inf になり車間管理が丸ごと外れる（「突っ込んでから急減速」）。
+    # 実測（クラウド 120-128・区間単位の帰属）: 遅い時間の 56-99% が「相手の後ろ」で、
+    # その大半が **A-stop＝抜けずに 1 m/s 未満まで落ちる 23-83 秒**。相手（CUDA）は A-slow 0 秒。
+    # 相手は着手（OvertakePlanner）を横オフセットの計画としか結び付けておらず、速度制御は外さない。
+    # ここでは **横に寄り切る（|ego_lat - lat_rival| >= この値）まで FOLLOW と同じ cap を残す**。
+    # ⚠️ trigger_dist を 14→20 に早める案は「ACC の無い区間が伸びる」ので否決されている。
+    #    先にこの処置を入れるのが記録の指す順番（race_tactics.py の trigger_dist コメント参照）。
+    overtake_acc_clear_m: float = 0.0   # 【2026-08-31】対照実験で不採用（v<4 +34%）＝既定 OFF。実装は残す
     commit_time: float = 0.6       # [s] これだけ追従してから仕掛ける（相手を見極める）
     pass_clearance: float = 1.7    # [m] ⚠️1.45 は A/B 不採用（主指標が逆に動いた・2026-08-25）
     offset_min: float = 1.0        # [m] これ未満は「別のライン」にならない
@@ -176,7 +185,7 @@ class TacticsConfig:
     # run115（T8）はこれで消える車線へ着手→失速→反対側→失速の往復 20 秒。
     # >0 なら、窓内の各点で「目標 offset 線上の車体 3 ディスクの壁距離 ≥ sdf_room_m」を満たす
     # 最大の offset を幅とし、走路幅の値と小さい方を返す。壁距離関数は宿主が set_wall_fn で渡す。
-    sdf_room_m: float = 0.0       # 【T9 候補・2026-08-29】1.3 は臆病化（再生でほぼ全拒否）・1.0 で消える車線だけ拒否
+    sdf_room_m: float = 1.0       # 【T9 候補・2026-08-29】1.3 は臆病化（再生でほぼ全拒否）・1.0 で消える車線だけ拒否
     # 【★停止車列・2026-08-30 安全ゲート 1】止まった lead の側に横 これ以内で別の停止車が居れば
     # その側は通れない（車幅 1.12＋余裕）。0.0 で無効（従来と同一）。
     stopped_row_m: float = 0.0
@@ -1170,6 +1179,14 @@ class RaceTactics:
             # 「ACC の無い区間」が長くなるので、この副作用が効いてくる。
             # 横に寄り切るまでは FOLLOW と同じ cap を残し、寄り切ってから開放する。
             cap = float("inf")
+            # 【★寄り切るまで ACC を残す・2026-08-31】上のコメントが述べている処置の実装。
+            # 横に寄り切るまでは FOLLOW と同じ車間 cap を使う。寄り切ったら inf に開放。
+            if cfg.overtake_acc_clear_m > 0.0 and lead is not None:
+                g_, lat_, rv_ = lead
+                if abs(self.offset - lat_) < cfg.overtake_acc_clear_m:
+                    tg_ = cfg.min_gap + cfg.time_gap * v
+                    cap = max(0.0, rv_ + cfg.gap_kp * (g_ - tg_))
+                    self.acc_hold_sec = getattr(self, "acc_hold_sec", 0.0) + dt
             # ⚠️【2026-08-24 削除】ここには `overtake_acc_until_clear` に囲まれた
             #    追い越し中の ACC ブロックがあった。この旗は **env にも yaml にも無く
             #    恒久 False** で、中の `no_fallback_while_passing`（既定 True）と

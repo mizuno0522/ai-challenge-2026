@@ -239,7 +239,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             # ★T9: SDF を知る幅ゲート。0.0 で無効。>0 なら壁距離がこの値以上の offset までを幅とする
-            sdf_room_m=float(self.declare_parameter("sdf_room_m", 0.0).value),
+            sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
             # ★停止車列（安全ゲート 1）。0.0 で無効
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
@@ -296,6 +296,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             gate_loose_shadow=self.declare_parameter("gate_loose_shadow", False).value,
             stopped_min_gap_m=self.declare_parameter("stopped_min_gap_m", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
+            overtake_acc_clear_m=self.declare_parameter("overtake_acc_clear_m", 0.0).value,   # 【2026-08-31】寄り切るまで ACC を残す
             rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,

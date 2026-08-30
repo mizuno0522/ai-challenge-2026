@@ -236,6 +236,8 @@
       <!-- 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。1.45 で有効。
            OVERTAKE 中、相手の所の残り幅が非負なら相手の弧長区間に半平面を課し、横に出切ったら
            その相手の楕円を外す（膠着＝並んだまま這う の本体）。A/B は MPPI_RIVAL_BOUND で。 -->
+      <!-- 寄り切るまで ACC の cap を残す。0.0 で無効（従来＝OVERTAKE 中は cap=inf） -->
+      <param name="overtake_acc_clear_m" value="$(env MPPI_OT_ACC_CLEAR 0.0)" type="float"/>
       <param name="rival_bound_m" value="$(env MPPI_RIVAL_BOUND 0.0)" type="float"/>
       <!-- 【横の閾値を1本に・2026-08-25】同じ量が 1.8(コスト) / 1.7(ゲート) / 1.30(物理) と
            3箇所で食い違い、物理的に通れる幅でも止まっていた。1.45 = 1.30 + 0.15
@@ -305,7 +307,7 @@
       <param name="obs_lat_margin" value="$(env MPPI_OBS_LAT_MARGIN 0.35)" type="float"/>
       <param name="obs_clearance" value="$(env MPPI_OBS_CLEARANCE 0.35)" type="float"/>
       <param name="obs_ignore_behind_m" value="$(env MPPI_OBS_IGNORE_BEHIND 3.0)" type="float"/>
-      <param name="sdf_room_m" value="$(env MPPI_SDF_ROOM 0.0)" type="float"/>
+      <param name="sdf_room_m" value="$(env MPPI_SDF_ROOM 1.0)" type="float"/>
       <param name="escape_hold_stopped_m" value="$(env MPPI_ESCAPE_HOLD_STOPPED 0.0)" type="float"/>
       <param name="escape_rev_dist_m" value="$(env ESCAPE_REV_DIST 3.0)" type="float"/>
       <param name="escape_rev_cap_m" value="$(env ESCAPE_REV_CAP 5.0)" type="float"/>
