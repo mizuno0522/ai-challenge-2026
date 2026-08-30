@@ -136,14 +136,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 幾何的には 半幅0.650 + ヨー張り出しp90 0.349 = 0.999 が要る（実測の接触点 0.98m）。
             track_bound_clearance=self.declare_parameter(
                 "track_bound_clearance", 0.85).value,
-            a_max=self.declare_parameter("a_max", 1.5).value,
+            a_max=self.declare_parameter("a_max", 2.0).value,   # 【T15・2026-08-30】eval で −0.47 秒/周・壁不変
             # 【★縦の指令上限・2026-08-29】v_max は `v_target_ref` の上限＝
             # **指令速度の天井**（サンプル上限は v_cmd_max=12.5 で分離済み）。
             # 2位チームの control_cmd は cmd_v 上限 **10.00**・cmd_acc max **2.05**
             # に対し、我々は cmd_v 9.73-9.83（=v_max 9.72）・cmd_acc **+1.50 固定**。
             # 直線 s30-90 の清走 v は 相手 9.8-9.9 対 我々 8.3-9.1。
             # ⚠️ 既定は変えない（35 km/h・1.5）。env で上げて測るための配線。
-            v_max=self.declare_parameter("v_max", 35.0 / 3.6).value,
+            v_max=self.declare_parameter("v_max", 10.0).value,   # 【T15・2026-08-30】2 位チームの指令値
             # コスト重みは走行中に振れるようにする。MPPI の調整はここが主戦場で、
             # 再ビルドを挟むと1本8分かかるため ros2 param で回せることが効く。
             w_cte=self.declare_parameter("w_cte", 150.0).value,

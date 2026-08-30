@@ -347,8 +347,8 @@
            2位チームは cmd_acc max 2.05・cmd_v 上限 10.00 で、直線 s30-90 の
            清走 v が 9.8-9.9（我々 8.3-9.1）。⚠️ 35 km/h に規則の根拠は
            見つかっていない（race63 で 25→35 に上げた履歴があるだけ）。 -->
-      <param name="a_max" value="$(env MPPI_A_MAX 1.5)" type="float"/>
-      <param name="v_max" value="$(env MPPI_V_MAX 9.7222)" type="float"/>
+      <param name="a_max" value="$(env MPPI_A_MAX 2.0)" type="float"/>
+      <param name="v_max" value="$(env MPPI_V_MAX 10.0)" type="float"/>
       <!-- 【冷却の例外・2026-08-29】畳んだ後の冷却中でも、相手がこの速度未満なら
            着手を許す。0.0 で例外なし。冷却15秒の間に相手が止まっても仕掛けられない
            のは損、という利用者の指摘への対処。 -->

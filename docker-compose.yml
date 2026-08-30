@@ -123,8 +123,8 @@ x-autoware-base: &autoware-base
     - MPPI_COMMIT_BAN=${MPPI_COMMIT_BAN:-}
     - MPPI_COMMIT_BAN_RIVAL_MIN=${MPPI_COMMIT_BAN_RIVAL_MIN:-4.0}
     - MPPI_HOLD_BAN=${MPPI_HOLD_BAN:-}
-    - MPPI_A_MAX=${MPPI_A_MAX:-1.5}
-    - MPPI_V_MAX=${MPPI_V_MAX:-9.7222}
+    - MPPI_A_MAX=${MPPI_A_MAX:-2.0}
+    - MPPI_V_MAX=${MPPI_V_MAX:-10.0}
     # 【★壁擦り検知（bt_navigator）・2026-08-29】既定 0.0 ＝ 無効。
     # ⚠️ compose は env を**明示列挙**して渡すので、ここに書かないと
     #    ホストで設定してもコンテナへ届かない。
