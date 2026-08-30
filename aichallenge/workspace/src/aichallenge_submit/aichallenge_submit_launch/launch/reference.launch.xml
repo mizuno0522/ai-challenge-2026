@@ -270,6 +270,8 @@
         <param name="escape_forward_clear_gate_m" value="$(env ESCAPE_FWD_GATE 2.0)" type="float"/>
         <param name="escape_reverse_blocked_skip_on_abort"
                value="$(env ESCAPE_REV_SKIP 1.0)" type="float"/>
+               <!-- IsStuck の武装速度（一度この速度を超えるまでスタック判定しない）。既定 2.0＝従来どおり。スタック再現ハーネスだけ 0.3 にする -->
+               <param name="stuck_moving_threshold" value="$(env BT_STUCK_MOVING 2.0)" type="float"/>
         <!-- 【③ 発進の寄せの据え置き・2026-08-24】寄せ先の側の箱[m]に相手が居るあいだ
              applied_offset を据え置く。0.0 で無効。yaml と同値にしておくこと
              （yaml の後に置くのでこちらが勝つ。A/B のために env を通してある）。 -->
