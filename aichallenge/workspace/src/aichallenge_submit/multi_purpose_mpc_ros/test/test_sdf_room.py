@@ -29,7 +29,8 @@ def _wall_fn_left_wall_from_x(x_wall_from, wall_y):
 
 def test_default_is_t9_and_zero_is_identical_to_legacy():
     """既定は T9（1.0・2026-08-29）。0.0 を明示すれば wall_fn があっても従来（走路幅だけ）と同一。"""
-    assert TacticsConfig().sdf_room_m == pytest.approx(1.0)
+    # 【T20・2026-08-31】既定を 0.0 へ戻した（T9 の幅ゲートは v<4 を +60-100 秒/レース悪化させていた）
+    assert TacticsConfig().sdf_room_m == pytest.approx(0.0)
     t0 = RaceTactics(TacticsConfig(sdf_room_m=0.0)); t1 = RaceTactics(TacticsConfig(sdf_room_m=0.0))
     t1.set_wall_fn(_wall_fn_left_wall_from_x(5.0, 1.0))
     ref = _Ref()

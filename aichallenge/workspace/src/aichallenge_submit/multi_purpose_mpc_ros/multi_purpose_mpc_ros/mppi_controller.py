@@ -239,7 +239,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             pass_min_gap_m=self.declare_parameter("pass_min_gap_m", 0.0).value,
             lane_room_aware=self.declare_parameter("lane_room_aware", True).value,
             # ★T9: SDF を知る幅ゲート。0.0 で無効。>0 なら壁距離がこの値以上の offset までを幅とする
-            sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
+            sdf_room_m=float(self.declare_parameter("sdf_room_m", 0.0).value),
             # ★停止車列（安全ゲート 1）。0.0 で無効
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
