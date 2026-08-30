@@ -239,6 +239,11 @@
       <!-- 寄り切るまで ACC の cap を残す。0.0 で無効（従来＝OVERTAKE 中は cap=inf） -->
       <param name="overtake_acc_clear_m" value="$(env MPPI_OT_ACC_CLEAR 0.0)" type="float"/>
       <param name="rival_bound_m" value="$(env MPPI_RIVAL_BOUND 0.0)" type="float"/>
+      <!-- 【着手を早める組・2026-08-31】相手(CUDA)は 20 m 手前で着手する。既定は現行値＝挙動不変。
+           大小関係 lookahead > stalk > trigger を必ず保つこと（壊すとノードが警告を出す）。 -->
+      <param name="trigger_dist_ot" value="$(env MPPI_TRIG_OT 14.0)" type="float"/>
+      <param name="stalk_dist" value="$(env MPPI_STALK 18.0)" type="float"/>
+      <param name="lookahead_ot" value="$(env MPPI_LOOKAHEAD_OT 20.0)" type="float"/>
       <!-- 【横の閾値を1本に・2026-08-25】同じ量が 1.8(コスト) / 1.7(ゲート) / 1.30(物理) と
            3箇所で食い違い、物理的に通れる幅でも止まっていた。1.45 = 1.30 + 0.15
            （0.15 は横の追従誤差 p90 0.121m を覆う）。**2つ同時でないと効かない。**
