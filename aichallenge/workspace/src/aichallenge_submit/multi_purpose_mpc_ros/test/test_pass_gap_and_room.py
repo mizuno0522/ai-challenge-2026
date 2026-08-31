@@ -1228,10 +1228,11 @@ def test_wall_abort_silent_when_wall_is_far():
     assert t.wall_abort_n == 0
 
 
-def test_wall_abort_off_by_default():
-    """既定 0.0 ＝ 無効。狭い所へ入れても一度も発火しない（挙動不変）。"""
-    t = RaceTactics(TacticsConfig(max_offset=2.5))
-    assert t.cfg.wall_abort_m == 0.0
+def test_wall_abort_off_when_zero():
+    """0.0 ＝ 無効。狭い所へ入れても一度も発火しない。
+    ⚠️ 既定は 2026-08-31 に 0.25 へ（3 点セットで採用）。無効の経路はここで明示的に作る。"""
+    assert TacticsConfig().wall_abort_m == 0.25    # 採用した既定
+    t = RaceTactics(TacticsConfig(max_offset=2.5, wall_abort_m=0.0))
     _commit_then(t, _wall_ref(ub=6.0, lb=-6.0), _wall_ref(ub=1.2, lb=-1.2))
     assert t.wall_abort_n == 0
 

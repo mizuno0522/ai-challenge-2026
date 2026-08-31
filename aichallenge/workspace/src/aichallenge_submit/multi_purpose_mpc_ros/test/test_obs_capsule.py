@@ -43,7 +43,9 @@ def test_off_by_default_is_bit_identical_to_ellipse():
 def test_capsule_distance_depends_on_rival_heading():
     """相手が x 向き（線分が x 沿い）のとき、真横 1.0 m は縁が近く、真後ろ 3.0 m は縁が遠い。
     楕円（点対楕円）は向きを知らないので、この差はカプセルでしか出ない。"""
-    s = _solver(obs_capsule=True, w_obs=1.0)
+    # ⚠️ 既定の obs_lat_margin は 2026-08-31 に 1.0 へ上げた（3 点セット）。ここは
+    #    「向きで距離が変わる」という幾何の主張なので、margin は 0.35 に固定して読む。
+    s = _solver(obs_capsule=True, w_obs=1.0, obs_lat_margin=0.35)
     # 自車の 3 ディスクを 1 点に潰して幾何を読みやすくする
     s.cfg.body_front = s.cfg.sdf_disc_r; s.cfg.body_rear = -s.cfg.sdf_disc_r
     K, N = 1, 1
