@@ -519,19 +519,47 @@
         <div class="grid2">
           <div><h5>押す側（本命）</h5><dl>
             <dt><code>ABEAM_RETURN_RATE</code></dt><dd>OFF / 1.0 / 0.6 / 0.3 / 0.0 m/s</dd>
-            <dt><code>ABEAM_LAT</code></dt><dd>1.5 / 2.0 / 2.5 / 3.0 m</dd>
+            <dt><code>ABEAM_LAT</code></dt><dd>1.5 / 2.0 / 3.0 / <b>4.0</b> m</dd>
+            <dt><code>ABEAM_CLOSE_RATE</code></dt><dd>OFF / 1.5 / 1.0 / 0.5 m/s</dd>
             <dt><code>ABEAM_LON</code></dt><dd>3 / 6 / 9 m</dd>
             <dt><code>ABEAM_LAP1_ONLY</code></dt><dd>true / false</dd>
           </dl></div>
-          <div><h5>押される側（⚠️仮説が弱い）</h5><dl>
-            <dt><code>ABEAM_WALL_PRIORITY</code></dt><dd>OFF / 1.0 / 1.3 / 1.6 m</dd>
+          <div><h5>押される側</h5><dl>
             <dt><code>ABEAM_YIELD_DEC</code></dt><dd>OFF / 0.5 / 1.0 m/s²</dd>
+            <dt><s><code>ABEAM_WALL_PRIORITY</code></s></dt><dd style="color:var(--red)">削除（下で反証）</dd>
           </dl></div>
         </div>
 
         <div class="verdict" style="margin-top:1rem">
-          <h4>★探索の前に30分で確かめること</h4>
-          <p>P3の横位置は <b>t0→t3で+0.38m、t3→t4で+0.55m</b> 動いている。t≈3秒が接触時刻なので、<b>左壁へ寄った分の大半は接触の物理（押された）で、自分の舵ではない可能性が高い</b>。接触前のP3の<b>指令</b>をbagとログで読み、「自分で寄っている」のか「押されている」のかを先に決める。自分で寄っていないなら <code>ABEAM_WALL_PRIORITY</code> は空振りするので、押される側は <code>ABEAM_YIELD_DEC</code>（先に行かせる）だけに絞る。</p>
+          <h4><span class="tag ok">確認済</span>押される側は「壁へ避けている」のではなく「相手を検知していない」</h4>
+          <p>探索の前提として、bagの <code>/control/command/control_cmd</code> をCDRで直接読んで決着させた（31レース・舵は正が左）。</p>
+          <div class="scroll">
+          <table class="tbl">
+            <thead><tr><th>区間</th><th>P3の舵</th><th>P4の舵</th><th>P3の横位置</th></tr></thead>
+            <tbody>
+              <tr><td>t0→3秒</td><td><b>+0.096（31/31が左）</b></td><td><b>+0.329（31/31が左）</b></td><td>−0.17 → +0.20</td></tr>
+              <tr><td>t3→5秒</td><td><b>−0.704（0/31が左＝全部が右へ切り返し）</b></td><td>−0.055</td><td>+0.20 → +0.76</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p><b>接触前にP3も自分で左へ舵を切っていた</b>（s35-50の曲率は −0.012〜+0.002 でほぼ直線なので線追従では説明できない）。ではなぜか——P3の診断は <code>cte −0.34 / off +0.00 / 並走回避 0.0秒（発火は1/31だけ）</code>。<b>P3はP4を並走相手として検知していない。</b><code>off=0</code>（線へ戻れ）で cte −0.34 を詰めていて、それがたまたま左＝P4の来る方向だった。</p>
+          <p style="margin-top:.6rem;color:var(--red)"><b>⚠️「避ける先に壁があるから壁へ寄った」は誤り。</b><code>ABEAM_WALL_PRIORITY</code> は空振りするので取り下げた。</p>
+        </div>
+
+        <div class="verdict">
+          <h4>両方の役は「ひとつの機構」で止まる。ただし直しは2段ある</h4>
+          <div class="scroll">
+          <table class="tbl">
+            <thead><tr><th></th><th>P4（押す側）</th><th>P3（押される側）</th></tr></thead>
+            <tbody>
+              <tr><td>cte</td><td>−3.25 m</td><td>−0.34 m</td></tr>
+              <tr><td>指令</td><td><code>off≈0</code>＝<b>3.25m左へ寄れ</b></td><td><code>off≈0</code>＝<b>0.34m左へ寄れ</b></td></tr>
+              <tr><td>並走回避</td><td><b>26.9秒 発火</b>（見送りの理由もこれ）</td><td><b>0.0秒＝未発火</b></td></tr>
+              <tr><td>問題</td><td>検知しているのに<b>横の指令を止められない</b></td><td>そもそも<b>検知していない</b></td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p>どちらも「<b>相手が横に居る間は線へ戻らない</b>」で止まる。処置はひとつでよいが、直しは2段ある：<b>①権限</b>（P4側・並走回避に横の目標への権限を与える）と<b>②検知</b>（P3側・並走の窓が狭すぎる。t=0の横の差は3.39m、接触時のt=3でようやく1.21m＝<b>現在の距離だけで判定すると必ず手遅れ</b>）。<code>ABEAM_LAT</code>を4.0mまで広げ、接近率を条件に加える。<b>2段は別々に切れる形で実装し、第1段の探索は「権限だけ／検知だけ／両方」の3通りから始める。</b></p>
         </div>
 
         <h4 style="margin:1.2rem 0 .4rem;font-size:.95rem">手順（2段階・夜1回ぶんで終わる）</h4>
@@ -697,7 +725,8 @@
     <h3 style="margin:1.6rem 0 .4rem;font-size:1rem">更新履歴</h3>
     <div class="hist">
       <div><span>9/1 22:33</span><span>初版。計画（9/1版）を公式ルール2ページと突き合わせ、7点の食い違いを起こした。</span></div>
-      <div><span>9/2 03:10 v4</span><span>P1b（押す側／押される側の両方に効かせるパラメータ探索）を追加。役ごとの計器のばらつきを実測し、<b>押す側は追突件数では測れない（249本）が最接近距離なら2本で測れる</b>（sd 0.11m）ことが分かった。役を分離する <code>[base,base,treat,treat]</code> 配置と2段階の手順、止め時（9/9）を決めた。</span></div>
+      <div><span>9/2 03:35 v5</span><span>P1bの前提確認を実施し、<b>仮説を1つ反証した</b>。bagの制御指令をCDRで直接読んだ結果、押される側(P3)は「壁へ避けていた」のではなく<b>相手をまったく検知しないまま線へ戻っていた</b>（並走回避 0.0秒が30/31）。<code>ABEAM_WALL_PRIORITY</code>を削除し、代わりに<b>検知の直し</b>（ABEAM_LATを4.0mへ・接近率の項を追加）を入れた。両方の役はひとつの機構で止まるが、直しは「権限」と「検知」の2段。</span></div>
+    <div><span>9/2 03:10 v4</span><span>P1b（押す側／押される側の両方に効かせるパラメータ探索）を追加。役ごとの計器のばらつきを実測し、<b>押す側は追突件数では測れない（249本）が最接近距離なら2本で測れる</b>（sd 0.11m）ことが分かった。役を分離する <code>[base,base,treat,treat]</code> 配置と2段階の手順、止め時（9/9）を決めた。</span></div>
     <div><span>9/2 02:52 v3</span><span>夜間32レースの結果を追加。<b>T8をベースにする案は不採用</b>（62台ぶんで罰回数246対243・p=0.851／中間15レースでは逆に見えていた）。<b>発進1周目の真因を特定</b>——グリッド左列がポール車に押されている、並走回避は着手を止めるが横の指令を止めない。計器を3つ整備（duel4_report改訂・lap1_grid・stopped_wall）。P1の処置を「並走中は線への復帰を遅らせる」に差し替え。</span></div>
     <div><span>9/1 深夜 v2</span><span>原典の原文とローカル424本の result で裏取り。判定順を確定（完走順→生の罰回数→秒差→発火）、生の罰回数の18レース分布（T8 が最少）、<code>over</code> 0件、走行窓 600 対 480、リポジトリ既定の修正を追記。運営への確認5項目を起こした。計画 md を v2 に改訂。</span></div>
     </div>
