@@ -1,0 +1,718 @@
+<title>決勝ブラッシュアップ台帳 — 自動運転AIチャレンジ2026 Sim to Real</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#E6EAEC;
+    --card:#F6F8F9;
+    --ink:#14202A;
+    --soft:#51636F;
+    --line:#C2CBD1;
+    --line-strong:#8D9BA5;
+    --blue:#17439B;
+    --green:#0E7048;
+    --amber:#A96C00;
+    --red:#AF2718;
+    --sp:clamp(1rem,3.5vw,2rem);
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font-family:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+    font-size:16px;
+    line-height:1.85;
+    font-feature-settings:"palt" 1;
+  }
+  .num{font-family:"Barlow Semi Condensed","Zen Kaku Gothic New",sans-serif;font-weight:600;letter-spacing:.01em}
+  .wrap{max-width:62rem;margin:0 auto;padding:0 var(--sp)}
+  .prose{max-width:44rem}
+
+  /* ---- hero ---- */
+  header.hero{
+    background:var(--ink);
+    color:#EAEFF2;
+    padding:clamp(2.5rem,7vw,4.5rem) 0 0;
+    border-bottom:6px solid var(--blue);
+  }
+  .kicker{color:#8FA6B6;font-size:.82rem;letter-spacing:.04em;margin:0 0 .6rem}
+  h1{
+    font-weight:900;
+    font-size:clamp(1.9rem,5.6vw,3.1rem);
+    line-height:1.22;
+    margin:0 0 1.1rem;
+    letter-spacing:-.01em;
+  }
+  .thesis{
+    font-size:clamp(1rem,2.4vw,1.2rem);
+    color:#C9D6DE;
+    max-width:40rem;
+    margin:0 0 2.2rem;
+    border-left:3px solid var(--blue);
+    padding-left:1rem;
+  }
+  .thesis b{color:#fff;font-weight:700}
+
+  /* penalty anatomy bar */
+  .anatomy{margin:0 0 2.4rem;max-width:46rem}
+  .anatomy h2{font-size:.9rem;font-weight:700;color:#8FA6B6;margin:0 0 .9rem}
+  .bar{display:flex;height:2.6rem;border:1px solid #3C5162;background:#1C2C39}
+  .bar span{display:flex;align-items:center;justify-content:center;font-size:.8rem;white-space:nowrap;overflow:hidden}
+  .seg-stop{flex:0 0 51.7%;background:var(--red);color:#fff;font-weight:700}
+  .seg-wall{flex:0 0 40.3%;background:#5C7385;color:#F1F5F7}
+  .seg-other{flex:1;background:#263644;color:#93A6B3}
+  .anatomy p{font-size:.85rem;color:#9DB1BE;margin:.7rem 0 0;line-height:1.7}
+  .anatomy p b{color:#EAEFF2}
+
+  .facts{display:flex;flex-wrap:wrap;gap:0;border-top:1px solid #34495A}
+  .fact{flex:1 1 10rem;padding:1.1rem 1.2rem 1.6rem;border-right:1px solid #34495A}
+  .fact:last-child{border-right:0}
+  .fact .v{font-family:"Barlow Semi Condensed",sans-serif;font-weight:700;font-size:2.1rem;line-height:1;color:#fff}
+  .fact .v em{font-style:normal;font-size:.95rem;color:#8FA6B6;font-family:"Zen Kaku Gothic New",sans-serif;font-weight:500;margin-left:.25rem}
+  .fact .k{font-size:.78rem;color:#8FA6B6;margin-top:.35rem}
+
+  /* ---- sections ---- */
+  section{padding:clamp(2.4rem,6vw,3.8rem) 0;border-bottom:1px solid var(--line)}
+  section:last-of-type{border-bottom:0}
+  h2.sec{
+    font-size:clamp(1.25rem,3.2vw,1.6rem);
+    font-weight:900;margin:0 0 .4rem;line-height:1.35;
+  }
+  .lede{color:var(--soft);margin:0 0 1.8rem;max-width:42rem}
+  h3{font-size:1.02rem;font-weight:700;margin:2rem 0 .6rem}
+  p{margin:0 0 1rem}
+  a{color:var(--blue)}
+  code{
+    font-family:"Barlow Semi Condensed",ui-monospace,monospace;
+    background:#DCE2E6;padding:.05em .35em;border-radius:2px;font-size:.95em;
+  }
+
+  /* rule cards */
+  .rules{display:grid;grid-template-columns:repeat(auto-fit,minmax(15rem,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+  .rule{background:var(--card);padding:1.1rem 1.2rem}
+  .rule dt{font-size:.8rem;color:var(--soft);margin-bottom:.3rem}
+  .rule dd{margin:0;font-weight:700;line-height:1.6}
+  .rule dd small{display:block;font-weight:400;font-size:.82rem;color:var(--soft);margin-top:.35rem;line-height:1.65}
+
+  /* gap list */
+  .gap{background:var(--card);border-left:4px solid var(--amber);padding:1.1rem 1.3rem;margin:0 0 1rem}
+  .gap.hot{border-left-color:var(--red)}
+  .gap h4{margin:0 0 .4rem;font-size:1rem;font-weight:700}
+  .gap p{margin:0;font-size:.93rem;color:#2C3B46}
+  .gap .src{display:block;margin-top:.6rem;font-size:.78rem;color:var(--soft)}
+
+  /* tables */
+  .tbl{width:100%;border-collapse:collapse;font-size:.92rem;margin:0 0 1.2rem}
+  .tbl th,.tbl td{text-align:left;padding:.6rem .7rem;border-bottom:1px solid var(--line);vertical-align:top}
+  .tbl th{font-size:.8rem;color:var(--soft);font-weight:700;border-bottom:1px solid var(--line-strong)}
+  .tbl td b{font-weight:700}
+  .scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+  .st{display:inline-block;font-size:.75rem;font-weight:700;padding:.1rem .5rem;border-radius:2px;white-space:nowrap}
+  .st-ok{background:#D6EBE0;color:var(--green)}
+  .st-ng{background:#F3D9D5;color:var(--red)}
+  .st-wip{background:#F3E5C8;color:var(--amber)}
+
+  /* priority blocks */
+  .pri{border-top:2px solid var(--ink);padding-top:1rem;margin:0 0 2.2rem}
+  .pri-head{display:flex;align-items:baseline;gap:.7rem;flex-wrap:wrap;margin-bottom:.5rem}
+  .pri-tag{font-family:"Barlow Semi Condensed",sans-serif;font-weight:700;font-size:1.5rem;color:var(--blue);line-height:1}
+  .pri-title{font-weight:700;font-size:1.08rem}
+  .pri-when{font-size:.82rem;color:var(--soft);margin-left:auto;font-family:"Barlow Semi Condensed",sans-serif;font-size:.95rem}
+  .pri-body{max-width:44rem}
+  .pri ol,.pri ul{margin:.3rem 0 1rem;padding-left:1.3rem}
+  .pri li{margin-bottom:.35rem}
+  .meas{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin-top:.6rem}
+  .meas div{background:var(--card);padding:.7rem .9rem}
+  .meas span{display:block;font-size:.75rem;color:var(--soft)}
+  .meas strong{font-weight:700;font-size:.92rem;line-height:1.55;display:block}
+
+  /* gantt */
+  .gantt{min-width:40rem;border:1px solid var(--line);background:var(--card)}
+  .grow{display:grid;grid-template-columns:8.5rem 1fr;align-items:center;border-bottom:1px solid var(--line)}
+  .grow:last-child{border-bottom:0}
+  .glabel{font-size:.82rem;font-weight:700;padding:.45rem .7rem;border-right:1px solid var(--line)}
+  .gtrack{display:grid;grid-template-columns:repeat(18,1fr);height:2.1rem;position:relative}
+  .gtrack i{border-right:1px solid #DFE5E8}
+  .gbar{grid-row:1;align-self:center;height:1.25rem;background:var(--blue);color:#fff;font-size:.72rem;display:flex;align-items:center;padding:0 .5rem;white-space:nowrap;overflow:hidden}
+  .gbar.g2{background:#3E6BC4}
+  .gbar.g3{background:#5B85D6}
+  .gbar.g4{background:#25324A}
+  .gbar.res{background:#9DAAB4;color:#1B2833}
+  .gbar.prac{background:var(--amber)}
+  .gbar.race{background:var(--red);font-weight:700}
+  .gaxis{display:grid;grid-template-columns:repeat(18,1fr);font-family:"Barlow Semi Condensed",sans-serif;font-size:.7rem;color:var(--soft);border-top:1px solid var(--line-strong)}
+  .gaxis span{text-align:center;padding:.25rem 0;border-right:1px solid #DFE5E8}
+  .gaxis-wrap{display:grid;grid-template-columns:8.5rem 1fr}
+  .gaxis-wrap .glabel{border-right:1px solid var(--line);border-top:1px solid var(--line-strong)}
+
+  /* discipline */
+  .disc{counter-reset:d;list-style:none;margin:0;padding:0;max-width:44rem}
+  .disc li{counter-increment:d;position:relative;padding-left:2.6rem;margin-bottom:1.15rem}
+  .disc li::before{
+    content:counter(d);position:absolute;left:0;top:.15rem;
+    font-family:"Barlow Semi Condensed",sans-serif;font-weight:700;font-size:1.1rem;color:#fff;
+    background:var(--ink);width:1.7rem;height:1.7rem;display:flex;align-items:center;justify-content:center;
+  }
+  .disc b{display:block;font-weight:700}
+  .disc span{font-size:.93rem;color:#2C3B46}
+
+  .runbook{border:1px solid var(--line-strong);background:var(--card);padding:1.2rem 1.4rem;max-width:44rem}
+  .runbook ol{margin:.4rem 0 0;padding-left:1.3rem}
+  .runbook li{margin-bottom:.45rem;font-size:.94rem}
+
+  .verified{border-left:4px solid var(--green);background:var(--card);padding:1rem 1.3rem;margin:0 0 1.2rem;max-width:44rem}
+  .verified h4{margin:0 0 .35rem;font-size:1rem}
+  .verified p{margin:0 0 .4rem;font-size:.95rem}
+  .verified .src{display:block;font-size:.8rem;color:var(--soft)}
+  .ask{border:1px dashed var(--line-strong);padding:.9rem 1.2rem;max-width:44rem;background:#fff}
+  .ask ol{margin:.3rem 0 0;padding-left:1.3rem}
+  .ask li{font-size:.93rem;margin-bottom:.3rem}
+  .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(16rem,1fr));gap:1px;background:var(--line);border:1px solid var(--line);margin:0 0 1.2rem}
+  .grid2>div{background:var(--card);padding:1rem 1.1rem}
+  .grid2 h5{margin:0 0 .5rem;font-size:.95rem;font-weight:700}
+  .grid2 dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;font-size:.88rem}
+  .grid2 dt{color:var(--soft)}
+  .grid2 dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+  .verdict{border:2px solid var(--ink);padding:1.1rem 1.3rem;max-width:44rem;margin:0 0 1.2rem;background:#fff}
+  .verdict h4{margin:0 0 .4rem;font-size:1.05rem}
+  .verdict .tag{display:inline-block;font-size:.72rem;font-weight:700;padding:.1rem .5rem;background:var(--red);color:#fff;margin-right:.5rem;vertical-align:.1em}
+  .verdict .tag.ok{background:var(--green)}
+  .hist{max-width:44rem;border-top:1px solid var(--line-strong)}
+  .hist div{display:grid;grid-template-columns:9rem 1fr;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--line);font-size:.93rem}
+  .hist div span:first-child{font-family:"Barlow Semi Condensed",sans-serif;font-weight:600;color:var(--soft)}
+  footer{background:var(--ink);color:#9DB1BE;padding:2.4rem 0;font-size:.85rem}
+  footer a{color:#A9C6E8}
+  footer ul{list-style:none;padding:0;margin:.6rem 0 0}
+  footer li{margin-bottom:.35rem}
+
+  @media (max-width:600px){
+    .fact{flex:1 1 45%;border-bottom:1px solid #34495A}
+    .pri-when{margin-left:0;width:100%}
+  }
+  @media print{
+    body{background:#fff}
+    header.hero{background:#fff;color:#000;border-bottom:2px solid #000}
+    h1,.fact .v{color:#000}
+    section{page-break-inside:avoid}
+  }
+</style>
+
+<header class="hero">
+  <div class="wrap">
+    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real部門 一般クラス / SIM決勝 2026-09-19</p>
+    <h1>決勝ブラッシュアップ台帳</h1>
+    <p class="thesis">予選は<b>11位</b>で通過。決勝は<b>4台・這う車なし・安全ゲート必須</b>。勝ち筋は「速く走る」ことではなく、<b>崩れる本を無くす</b>ことにある。</p>
+
+    <div class="anatomy">
+      <h2>罰の解剖 — 151件をどこで失っているか</h2>
+      <div class="bar">
+        <span class="seg-stop">停止中に積算された壁の秒 78件</span>
+        <span class="seg-wall">走行中の壁 61件</span>
+        <span class="seg-other">他 12</span>
+      </div>
+      <p>罰の <b>92%</b> が壁（151件中139件）。さらにその <b>56%</b> は、壁際で <b>v&lt;1 m/s のまま止まって積算された秒</b>。壁事象の発生時速度は中央値 <b>0.80 m/s</b>。つまり失点の主因は「速く曲がれないこと」ではなく「止まったまま復帰できないこと」。</p>
+    </div>
+
+    <div class="facts">
+      <div class="fact"><div class="v">18<em>日</em></div><div class="k">残り期間（9/1時点）</div></div>
+      <div class="fact"><div class="v">4<em>台</em></div><div class="k">同時走行・6周</div></div>
+      <div class="fact"><div class="v">8<em>分</em></div><div class="k">走行時間の窓＝480秒</div></div>
+      <div class="fact"><div class="v">1<em>本</em></div><div class="k">本番で走れるレース数（16÷4 の読み・要確認）</div></div>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">決勝で何が評価されるのか（公式ルールの確認）</h2>
+    <p class="lede">計画を立てる前提として、公式ドキュメントの記述を洗い直した。予選（タイム／レート）とは評価軸が違う。</p>
+    <dl class="rules">
+      <div class="rule"><dt>進出条件</dt><dd>各試合の上位2チーム<small>「各クラス4試合行い、各試合の上位2チームが9月20日の実機決勝に進出」。試合内の順位は「完走順で決まります」（原典）。1位である必要はない。</small></dd></div>
+      <div class="rule"><dt>SIM決勝の順位</dt><dd>ペナルティ回数が少ない順<small>同数なら予選ランク順。ペナルティはAWSIMが自動検出する追突・壁衝突・入力異常。<b>この順位は実機決勝の走行位置を決めるためにだけ使われる</b>（原典）。</small></dd></div>
+      <div class="rule"><dt>安全ゲート</dt><dd>3種すべてクリア必須<small>障害物停止／NPC追い越し／車線維持。決勝以降の必須要件。</small></dd></div>
+      <div class="rule"><dt>使えるセンサー</dt><dd>IMU / GNSS / 舵角 / 車輪オドメトリ / ギア / V2X<small>LiDARやカメラは対象外。他車位置はV2Xで取得できる。</small></dd></div>
+      <div class="rule"><dt>加速度の上限</dt><dd>約1.0 m/s²<small>内訳は加速度上限1.37・転がり抵抗0.37。不正な加速度入力はペナルティ対象。</small></dd></div>
+      <div class="rule"><dt>当日の進行</dt><dd>セットアップ10分 → 走行8分<small>10分でソース取得・ビルド・Autoware起動まで。時間切れでも走行は始まる。</small></dd></div>
+      <div class="rule"><dt>スタック時</dt><dd>運営の復帰支援なし<small>ただし自分のターミナル／RVizからの操作は可能（要申告）。手動運転の多用は禁止。</small></dd></div>
+      <div class="rule"><dt>コードチェック</dt><dd>決勝以降に実施<small>危険走行・妨害走行・環境ハックは禁止事項として明示されている。</small></dd></div>
+    </dl>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">ルールと突き合わせて出た修正点</h2>
+    <p class="lede">計画（9/1版）をルールに当てて読み直したところ、7点の食い違いと抜けが見つかった。上ほど影響が大きい。</p>
+
+    <div class="prose">
+      <div class="gap hot">
+        <h4>本番で走れるのは1本だけ。だから分散を潰すことが期待値そのもの</h4>
+        <p>上位32チームを2クラスに分けると1クラス16チーム、4台×4試合。<b>各チームの走行は1本</b>という読みになる。「勝った本数で測る」という検証方針は正しいが、本番に平均は無い。崩れ率5%は「20回に1回」ではなく「5%の確率で全部を失う」と読むべきで、期待順位より<b>最悪ケースの改善</b>を優先する根拠になる。（試合数の解釈は運営に要確認）</p>
+        <span class="src">出典：SIM決勝 順位決定方式／SIM決勝特設ページ 試合スケジュール</span>
+      </div>
+
+      <div class="gap hot">
+        <h4>副指標を「秒差」から「ペナルティ回数」へ差し替える</h4>
+        <p>計画の判定順は ①勝った本数 → ②秒差 → ③発火 だが、公式のSIM決勝順位は<b>ペナルティ回数が第一基準</b>。秒差は順位に一切効かない。判定順は ①完走順（＝上位2に入るか） → ②ペナルティ件数 → ③秒差 → ④発火 に改める。追突・壁衝突・入力異常の3種を <code>duel4_report.py</code> で分けて数えられるようにしておく。</p>
+        <span class="src">出典：SIM決勝 順位決定方式</span>
+      </div>
+
+      <div class="gap hot">
+        <h4>走行時間は8分＝480秒。「崩れ」は完走不能とほぼ同義</h4>
+        <p>10〜18分が走行枠なので、6周を<b>480秒以内</b>に終える必要がある。崩れの判定線 380秒超は「遅い本」ではなく<b>残り100秒しか余裕が無い本</b>。実戦race132の自己停止107秒がもう一度起きれば完走できない。崩れ率は「順位を落とす確率」ではなく「完走できない確率」として扱う。<code>duel4.sh</code> にも480秒の打ち切りを入れて、本番と同じ窓で数えたい。</p>
+        <span class="src">出典：SIM決勝特設ページ 試合の流れ（⑤10〜18分 走行）</span>
+      </div>
+
+      <div class="gap">
+        <h4>ペナルティは「速度制限」として跳ね返る</h4>
+        <p>衝突や不正加速度の罰は<b>一定時間の速度制限</b>で科される。壁に触れる → 遅くなる → 密集に飲まれる → また触れる、という連鎖が崩れの正体である可能性が高い。P2（復帰の機構）の効果は、復帰秒だけでなく<b>「1回目の壁接触から2回目までの間隔」</b>でも見ておくと連鎖が切れたか分かる。</p>
+        <span class="src">出典：共通ルール 速度とペナルティ</span>
+      </div>
+
+      <div class="gap">
+        <h4>9/18は予備日ではなく、会場での事前練習会</h4>
+        <p>計画では9/17-9/18を予備日にしているが、9/18は<b>本番同様の環境で試走できる事前練習会</b>。ここを開発に使うと、当日と同じPC構成での動作確認機会を失う。<b>9/16にコードを凍結</b>し、9/17を予備、9/18は現地確認に充てる形に組み替える。</p>
+        <span class="src">出典：SIM決勝特設ページ 全体日程／9/18 事前練習</span>
+      </div>
+
+      <div class="gap">
+        <h4>「10分でビルドが通るか」を提出物の合格線に加える</h4>
+        <p>セットアップはソース取得・ビルド・Autoware起動まで含めて10分、超過しても走行は始まる。計画の出口条件は「tarのmd5と中身を記録」だが、それだけでは足りない。<b>まっさらな環境でclone→build→起動を計測し、10分に対する余裕を記録する</b>。運営PCを使う場合のネットワーク設定手順も紙に落としておく。</p>
+        <span class="src">出典：SIM決勝特設ページ Sim to Real部門の進行</span>
+      </div>
+
+      <div class="gap">
+        <h4>まだ触っていないレバーが2つある：ブーストとハンディキャップ</h4>
+        <p>SIM環境には<b>一時的に加速度を上げるブーストアイテム</b>があり、レース内順位に応じた<b>ハンディキャップ</b>もかかる。計画にはどちらの記述も無い。崩れを潰した後に余力があれば、「密集を抜ける瞬間にブーストを使う」はP1と直結する。<code>ros2 topic</code> でのターボコマンド発行は当日操作としても認められている。</p>
+        <span class="src">出典：共通ルール 速度とペナルティ／SIM決勝 ルール</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">原典とリポジトリで裏を取ったこと（9/1 深夜・v2）</h2>
+    <p class="lede">上の7点を、公式ページ2つの原文と手元の計測結果（<code>output/</code> 424本の result-details）に当てて確かめた。確かめて変わったものだけ書く。</p>
+
+    <div class="verified">
+      <h4>試合内の順位は「完走順」、罰回数の順位は「実機決勝の走行位置」用</h4>
+      <p>原文：「各レースでの順位は完走順で決まります」「各試合の上位2チームが9月20日の実機決勝に進出」「本順位（ペナルティ回数順）は実機決勝の走行位置を決めるために使われます」。よって主指標は<b>4台中2位以内に入るか</b>で、罰回数は副指標。判定順 ①完走順 → ②罰回数 → ③秒差 → ④発火 で確定。「各チーム1本」は 16チーム÷4 の推論で、原典には書かれていない。</p>
+      <span class="src">出典：Sim to Real部門 説明「SIM決勝」「実機決勝」の節</span>
+    </div>
+
+    <div class="verified">
+      <h4>公式の「ペナルティ回数」は生の件数。畳んだ事象は診断用に残す</h4>
+      <p>AWSIMの自動検出をそのまま数えるので、1回の楔が12件に膨らめば<b>12件で順位が付く</b>。手元の18レース（4腕ラテン方格）の生件数：<b>T8 中央1／p90 3／最大5</b>、<b>T15 中央3／p90 7／最大10</b>、T12b 中央1.5／最大12、T3 中央8／最大16。完走順（平均順位 1.94 対 2.00）では同格だった T8 が、副指標では T15 より少ない。P3 の統合検証に <b>T8 を1腕入れて生件数で比べる</b>。</p>
+      <span class="src">計器：<code>d*-result-details.json</code> の <code>penalty_count</code>／<code>penalty_by_kind</code>（wall・crash・over）</span>
+    </div>
+
+    <div class="verified">
+      <h4>入力異常（<code>over</code>）はローカル424本で0件。計器はすでにある</h4>
+      <p><code>penalty_by_kind</code> に <code>over</code> が最初から入っており、T15 の <code>a_max 2.0</code> 指令でも1件も出ていない（AWSIM の <code>physics.maxAcceleration</code> 1.37 で頭打ちになるだけ）。クラウドの result は手元に無いので<b>本番環境では未確認</b>。<code>duel4_report.py</code> には種別列を足すだけでよい。</p>
+      <span class="src">確認：<code>output/*/d*-result-details.json</code> 424ファイル・penalty_events 1,159件（wall 1,039／crash 120／over 0）</span>
+    </div>
+
+    <div class="verified">
+      <h4>ローカルの走行窓は600秒、本番は480秒。480秒超はまだ0本</h4>
+      <p>手元の <code>session_timeout</code> は 600.0 で本番より120秒甘い。duel4 72本で480秒超は0本、380秒超は T15 1本・T12b 2本・T3 8本。ただし <code>ESCAPE_HOLD_STOPPED 5.0</code> の腕は13本中2本が480-530秒＝<b>本番なら完走不能</b>。480秒で6周に届かない車の順位・進出の扱いは原典に無いので運営に確認する。</p>
+      <span class="src">確認：<code>output/duel4.manifest</code> 18レース＋§26.5 の13レース</span>
+    </div>
+
+    <div class="verified">
+      <h4>リポジトリ側の既定を出荷値に揃えた（9/1 22:13-22:33）</h4>
+      <p>compose の既定が worktree 側で T7 以前の値のまま残っていた（<code>fc349f1</code> で T15 に修正）。取り下げた3点セットの既定も戻し（<code>645145e</code>）、決勝の土俵 <code>duel4.sh</code>／<code>duel4_report.py</code> とスタック再現シナリオ48本（<code>194eb5d</code>）を収録。<b>「切り戻しは worktree と共有チェックアウトの両方に当てる」</b>の再発だった。</p>
+      <span class="src">git log 2026-09-01 22:13〜22:33</span>
+    </div>
+
+    <div class="ask">
+      <b>運営に確認する5項目</b>
+      <ol>
+        <li>各チームの走行は1試合だけか（16チーム÷4試合の読み）</li>
+        <li>480秒で6周に届かない車の順位と進出の扱い</li>
+        <li>安全ゲート1/2/3と公式表記（障害物停止／NPC追い越し／車線維持）の対応</li>
+        <li>入力異常（<code>over</code>）の判定閾値</li>
+        <li>ターボ指令のトピック名と、当日の手動発行の可否</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">現在地 — 効いたもの、効かなかったもの</h2>
+    <p class="lede">2026-09-01時点の確定事項。効かなかった記録のほうが、次に何をすべきかを決めている。</p>
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th style="width:34%">項目</th><th style="width:12%">状態</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><b>ベース版 T15</b></td><td><span class="st st-ok">採用</span></td><td><code>a_max 2.0 / v_max 10.0 / w_sdf 400・margin 1.3 / sdf_room 1.0 / capsule ON / pass_gate 1.9</code></td></tr>
+        <tr><td>T3・T8 をベースにする案</td><td><span class="st st-ng">却下</span></td><td>T3は平均順位3.83・崩れ7/18。<b>T8も9/2に32レースで決着し不採用</b>（罰回数246対243・p=0.851）。18レースで見えた差は再現しなかった。</td></tr>
+        <tr><td>TRIO（3点セット）</td><td><span class="st st-ng">取下</span></td><td>実戦race132で自己停止107秒。</td></tr>
+        <tr><td>つまみ8種（着手2・壁3・脱出3）</td><td><span class="st st-ng">全無効</span></td><td>判定4.0秒＝差0.08／前進ゲート1.0は壁事象が最多／<code>ESCAPE_HOLD_STOPPED</code>は逆効果。<b>パラメータでは動かないと結論。</b></td></tr>
+        <tr><td>安全ゲート1（障害物停止と推定）</td><td><span class="st st-ok">合格</span></td><td>ただし5つまみが必要で、レース本体に混ぜると逆効果。ゲート専用に隔離する。</td></tr>
+        <tr><td>安全ゲート2（NPC追い越しと推定）</td><td><span class="st st-ok">合格</span></td><td>素で合格。</td></tr>
+        <tr><td><b>安全ゲート3（車線維持と推定）</b></td><td><span class="st st-ng">不合格</span></td><td><code>collision: ego contacted a non-ground object</code>。<b>決勝の必須要件が未達。</b>ゲート名との対応は公式表記（障害物停止／NPC追い越し／車線維持）で確認しておく。</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="prose" style="font-size:.93rem;color:var(--soft)">つまみが全滅したという事実は、残り18日の使い方を決める最大の情報になっている。P1・P2は最初から<b>新規実装</b>として日程を取る。</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">9/1夜の検証 — 32レース走らせて分かったこと</h2>
+    <p class="lede">22:55〜02:52に4台デュエル32レース（T15×2腕・T8×2腕のラテン方格8ラウンド、各腕62台ぶん）。目的は2つ、①T8に替えるべきかの決着 ②発進1周目の真因。結果は「替えない」と「真因を特定」。</p>
+
+    <div class="verdict">
+      <h4><span class="tag">不採用</span>T8をベースにする案 — 18レースの信号は再現しなかった</h4>
+      <p>9/1の18レースで「生の罰回数がT8中央1・T15中央3」と見えたので決着させにいった。62台ぶんまで走らせると<b>差は消えた</b>（罰回数の合計 246 対 243・対の符号検定 <b>p=0.851</b>）。完走順もT15 2.40 対 T8 2.60でT15が上。<b>ベースはT15のまま。</b></p>
+      <p style="margin-top:.6rem">中間の15レース時点ではT8が優勢に見えていた（平均順位 2.43 対 2.57）。<b>最後まで走らせたら逆転した</b>——「差の大きさから本数を決める」規律どおり、平均順位の差0.14は15本では測れない量だった。唯一残った信号はlap1の壁秒（T8が半分・p=0.071）だが、総壁秒はむしろT8が多く、順位にも秒にも出ない。</p>
+    </div>
+
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th>版</th><th>平均順位</th><th>2位以内</th><th>罰回数 中央/合計</th><th>壁</th><th>追突</th><th>入力異常</th><th>総秒中央</th><th>&gt;480秒</th><th>lap1壁</th></tr></thead>
+      <tbody>
+        <tr><td><b>T15</b></td><td><b>2.40</b></td><td><b>33/62</b></td><td>3.0 / 243</td><td>221</td><td>22</td><td>0</td><td>304.3</td><td>0</td><td>77</td></tr>
+        <tr><td>T8</td><td>2.60</td><td>29/62</td><td>3.0 / 246</td><td>219</td><td>27</td><td>0</td><td>301.6</td><td>0</td><td>45</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p style="font-size:.88rem;color:var(--soft);max-width:44rem">除外1本（28.9Hz・規律どおり自動除外）。<b>入力異常は124台ぶんで0件</b>——ローカルでは a_max 2.0 を指令しても出ない。480秒超も0本。</p>
+
+    <h3>発進1周目の真因 — グリッドの左列が、ポール車に押されている</h3>
+    <p class="prose">bagのt=0座標でグリッドの実体が分かった。<b>2列×2段</b>で、右列（参照線から −3.5m）がd4（ポール）とd2、左列（線上）がd3とd1。lap1の壁は<b>左列に79%</b>集中する。そして左列の前と後ろで<b>機構が違う</b>。</p>
+
+    <div class="grid2">
+      <div>
+        <h5>P3（左列・前）49件 — 交通に押された</h5>
+        <dl>
+          <dt>発生 race_time</dt><dd>中央 4.1 秒</dd>
+          <dt>相手との中心間</dt><dd>1.67 m（32/49が接触距離未満）</dd>
+          <dt>壁までの余裕</dt><dd>0.58 m（36/49が接触）</dd>
+          <dt>横位置</dt><dd>+0.69 m（左へ押されている）</dd>
+          <dt>押した相手</dt><dd>32件中 31件が P4（ポール）</dd>
+        </dl>
+      </div>
+      <div>
+        <h5>P1（左列・後）41件 — 単独で詰まった</h5>
+        <dl>
+          <dt>発生 race_time</dt><dd>中央 47.7 秒</dd>
+          <dt>相手との中心間</dt><dd>10.20 m（1/41だけ近い）</dd>
+          <dt>発生時の速度</dt><dd>0.59 m/s（29/41が v&lt;1）</dd>
+          <dt>壁までの余裕</dt><dd>1.03 m</dd>
+          <dt>正体</dt><dd>P2（復帰）の領分</dd>
+        </dl>
+      </div>
+    </div>
+
+    <p class="prose">28レースぶんの平均軌跡で見ると、発進から6秒で<b>P4が3.6m左へ寄り</b>（−3.56 → +0.01）、線上のP3を左壁へ押し出す。3秒地点で横の差が1.21mまで詰まり（中心間 ≈1.7m＝接触）、4秒でP3の速度が2.45→1.31m/sへ落ちる。<b>寄っているのはP4で、P3ではない</b>（P4が+3.57m、P3は+0.89mしか動いていない）。</p>
+
+    <div class="verdict">
+      <h4><span class="tag ok">真因</span>並走回避は「着手」を止めるが「横の指令」を止めない</h4>
+      <p>押した側の診断は<b>28/28レースで</b> <code>FREE / lead=なし / 見送り[並走回避] / 並走回避 中央26.9秒</code>。つまり<b>相手が横に居ることは分かっていて、追い越しの着手も見送っている</b>。それでも横の目標は参照線のまま——<code>off≈0</code>は cte −3.5m の車にとって「3.5m左へ寄れ」と同義なので、そのまま相手を踏みにいく。</p>
+      <p style="margin-top:.6rem"><b>並走回避が横の指令に対する権限を持っていない。</b>過去に3回見た形と同じ（並走中の相手が戦術層から見えない／並走保持が0を保つ＝無処置／影が指令経路の変数を触る）。P1の処置はここに当てる。</p>
+      <p style="margin-top:.6rem;font-size:.9rem;color:var(--soft)">幾何の裏づけ: s=35-60の自由空間の中心は lat −1.5m（余裕3.41m）、参照線上は左壁まで2.2m、右列は1.4m。<b>線へ戻る動きが右列にとって「広い所へ出る」動きなので、左列と必ず交差する。</b>s=70-80では逆に lat −3.5 が壁の中（余裕0.00）になる。</p>
+    </div>
+
+    <h3>足した計器</h3>
+    <div class="grid2">
+      <div><h5><code>duel4_report.py</code>（改訂）</h5><dl>
+        <dt>①</dt><dd>完走順・2位以内の本数</dd>
+        <dt>②</dt><dd>生の罰回数と wall/crash/over</dd>
+        <dt>③</dt><dd>480秒超（完走不能）と380秒超</dd>
+        <dt>④</dt><dd>lap1の壁・1→2回目の間隔</dd>
+      </dl></div>
+      <div><h5><code>lap1_grid.py</code>（新規）</h5><dl>
+        <dt>何を</dt><dd>4台のbagを同じ壁時計で突き合わせ</dd>
+        <dt>出す</dt><dd>グリッド位置別／相手との中心間</dd>
+        <dt>速さ</dt><dd>軌跡をnpzにキャッシュ（初回11秒/台 → 以後 全体3秒）</dd>
+      </dl></div>
+      <div><h5><code>stopped_wall.py</code>（新規）</h5><dl>
+        <dt>何を</dt><dd>壁の罰秒を停止中/走行中に割る</dd>
+        <dt>現状値</dt><dd>停止中は T15 26% / T8 31%</dd>
+        <dt>注意</dt><dd>§26.4の「56%」は再現せず（定義違い）</dd>
+      </dl></div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">優先順位 — 4つの区画</h2>
+    <p class="lede">P0は落とすと出場の意味が無い。P1とP2は、壁の罰の30%と56%にそれぞれ対応している。</p>
+
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">P0</span><span class="pri-title">安全ゲート3を通す</span><span class="pri-when">9/2 – 9/5</span></div>
+      <div class="pri-body">
+        <p>ピット出口 (89665.8, 43124.0) から箱 (89653, 43117) へ。入口・底・箱は<b>別々の走行では通過</b>したが、1本で通し切れていない。本番は <code>--lidar off</code> なので埋め込み経路の精度がすべて。</p>
+        <p><b>処置：</b><code>MPPI_PIT_TRIGGER/WPS/SPEED/DONE/HW</code>（実装済み・既定OFF）の経路点を、底 Y≈43115.5 の折れと幅 ≈1.1 m の西の帯に合わせて引き直す。</p>
+        <div class="meas">
+          <div><span>計器</span><strong><code>make gate3</code> → <code>safety-gate-result.json</code> の <code>passed</code></strong></div>
+          <div><span>合格線</span><strong>3本連続で <code>passed: true</code>。かつ <code>duel4.sh</code> 8レースでレース挙動がビット同一</strong></div>
+          <div><span>陽性対照</span><strong>ゲート用つまみは「ピット出口の署名」でだけ開く＝レース中の発火0を確認</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">P1</span><span class="pri-title">発進1周目 — 壁の罰の30%</span><span class="pri-when">9/6 – 9/9</span></div>
+      <div class="pri-body">
+        <p><b>9/2に真因を特定した（上のセクション）。</b>仮説「4台が同時に同じ線へ寄って押し出される」は当たっていたが、場所も機構ももっと狭かった。叩くのは<b>P3スロットの49件</b>（発進4秒・相手との中心間1.67m）。P1スロットの41件は単独の詰まりなので<b>この処置では動かない</b>（P2の領分）。</p>
+        <ol>
+          <li><b>★本命: 並走中は線への復帰そのものを遅らせる</b>（並走回避に横の目標への権限を持たせる）。いまは着手を見送るだけで、線へ戻る動きは止まらない</li>
+          <li>発進直後の側決めを「相手の逆」でなく<b>「空いている側」</b>に固定し、既存の側入替の穴を1周目だけ塞ぐ</li>
+          <li>1周目のみ <code>v_max</code> を落とす（T8のlap1壁秒が半分なのはこの筋。遅くなる方向なので効果量を見る）</li>
+        </ol>
+        <div class="meas">
+          <div><span>計器</span><strong><code>lap1_grid.py</code>（新規・グリッド位置別／相手との中心間つき）</strong></div>
+          <div><span>陽性対照</span><strong>P3の「相手との中心間1.67m」が広がる／並走中はP4の横移動が鈍る</strong></div>
+          <div><span>合格線</span><strong>P3のlap1壁が半減（現状49件/32レース）、6周総秒と生の罰回数が悪化しない（16レース以上）</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">P1b</span><span class="pri-title">両方の役で成立させる — パラメータ探索</span><span class="pri-when">9/6 – 9/9 の中で</span></div>
+      <div class="pri-body">
+        <p>決勝でグリッド位置は選べないので、我々は<b>押す役にも押される役にもなる</b>。押されれば壁の罰、押せば接触の罰が我々に付く。処置は両方で成立させる。</p>
+
+        <h4 style="margin:1.2rem 0 .4rem;font-size:.95rem">計器 — 押す側は「件数」では測れない</h4>
+        <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th>役</th><th>指標</th><th>平均</th><th>sd</th><th>検出に要る本数</th><th></th></tr></thead>
+          <tbody>
+            <tr><td>押される</td><td><b>P3のlap1壁（件/レース）</b></td><td>1.55</td><td>0.85</td><td><b>半減に19本</b></td><td>結果指標</td></tr>
+            <tr><td>押される</td><td>P3のlap1壁秒</td><td>9.80</td><td>7.02</td><td>半減に32本</td><td>補助</td></tr>
+            <tr style="color:var(--red)"><td>押す</td><td><s>P4の追突（件/レース）</s></td><td>0.26</td><td>0.51</td><td><b>半減に249本</b></td><td><b>測れない</b></td></tr>
+            <tr><td>押す</td><td><b>P3-P4の最接近（発進15秒以内）</b></td><td><b>1.87 m</b></td><td><b>0.11</b></td><td><b>+0.30mに2本</b></td><td>ほぼ無雑音</td></tr>
+            <tr><td>押す</td><td>P4の6秒間の横移動</td><td>3.58 m</td><td>0.32</td><td>−0.30mに17本</td><td>使える</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p style="font-size:.9rem">発進直後は毎回ほぼ同じ動きをする（最接近の時刻も 3.09秒 ± 0.22）ので、<b>機構の指標は2-4本で判定できる</b>。追突件数で押す側を測ろうとすると249本＝やってはいけない。現状は<b>31レース中10本</b>で最接近が接触距離1.85mを割っている。</p>
+
+        <h4 style="margin:1.2rem 0 .4rem;font-size:.95rem">役を分離する配置</h4>
+        <p style="font-size:.9rem"><code>duel4.sh</code> の腕を <code>[base, base, treat, treat]</code> の順に並べると、(P3, P4) の組が回転ごとにちょうど4通り出る。<b>1ラウンド4レースで4セルが1本ずつ埋まる。</b></p>
+        <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th>rot</th><th>P3（押される）</th><th>P4（押す）</th><th>読めること</th></tr></thead>
+          <tbody>
+            <tr><td>2</td><td>base</td><td>base</td><td><b>基線</b></td></tr>
+            <tr><td>1</td><td>treat</td><td>base</td><td><b>押される側だけ</b>の効果</td></tr>
+            <tr><td>3</td><td>base</td><td>treat</td><td><b>押す側だけ</b>の効果</td></tr>
+            <tr><td>0</td><td>treat</td><td>treat</td><td>両方（相互作用）</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p style="font-size:.9rem">両方に載せた腕だけで測ると「どちらが効いたか分からない」ので、必ずこの4セルで走らせる。</p>
+
+        <h4 style="margin:1.2rem 0 .4rem;font-size:.95rem">探索するつまみ（新規実装・既定OFF）</h4>
+        <div class="grid2">
+          <div><h5>押す側（本命）</h5><dl>
+            <dt><code>ABEAM_RETURN_RATE</code></dt><dd>OFF / 1.0 / 0.6 / 0.3 / 0.0 m/s</dd>
+            <dt><code>ABEAM_LAT</code></dt><dd>1.5 / 2.0 / 2.5 / 3.0 m</dd>
+            <dt><code>ABEAM_LON</code></dt><dd>3 / 6 / 9 m</dd>
+            <dt><code>ABEAM_LAP1_ONLY</code></dt><dd>true / false</dd>
+          </dl></div>
+          <div><h5>押される側（⚠️仮説が弱い）</h5><dl>
+            <dt><code>ABEAM_WALL_PRIORITY</code></dt><dd>OFF / 1.0 / 1.3 / 1.6 m</dd>
+            <dt><code>ABEAM_YIELD_DEC</code></dt><dd>OFF / 0.5 / 1.0 m/s²</dd>
+          </dl></div>
+        </div>
+
+        <div class="verdict" style="margin-top:1rem">
+          <h4>★探索の前に30分で確かめること</h4>
+          <p>P3の横位置は <b>t0→t3で+0.38m、t3→t4で+0.55m</b> 動いている。t≈3秒が接触時刻なので、<b>左壁へ寄った分の大半は接触の物理（押された）で、自分の舵ではない可能性が高い</b>。接触前のP3の<b>指令</b>をbagとログで読み、「自分で寄っている」のか「押されている」のかを先に決める。自分で寄っていないなら <code>ABEAM_WALL_PRIORITY</code> は空振りするので、押される側は <code>ABEAM_YIELD_DEC</code>（先に行かせる）だけに絞る。</p>
+        </div>
+
+        <h4 style="margin:1.2rem 0 .4rem;font-size:.95rem">手順（2段階・夜1回ぶんで終わる）</h4>
+        <ol>
+          <li><b>第1段（機構・安い）</b>：押す側のつまみを1つずつ、<code>[base,base,treat,treat]</code>×2ラウンド（8レース・約1.6時間）で<b>最接近距離</b>と<b>P4の6秒横移動</b>だけ見る。1晩で<b>4設定</b>回せる。足切りは<b>最接近 +0.30m以上</b>。同じ8レースで総秒と生の罰回数が悪化していないことも見る。</li>
+          <li><b>第2段（結果・高い）</b>：通った1-2設定だけをbaseと<b>20レース</b>（5ラウンド・約4時間）で回し、<b>P3のlap1壁の半減</b>と完走順・生の罰回数を見る。</li>
+        </ol>
+        <p style="font-size:.9rem"><b>陽性対照</b>：つまみを入れて最接近が広がらなければ<b>死につまみ</b>（到達しないか、到達しても指令が変わらない）。2形態を毎回確認する。</p>
+
+        <div class="meas">
+          <div><span>押す側の線</span><strong>最接近 1.87 → <b>2.17 m以上</b>／6秒横移動 3.58 → 3.28 m以下</strong></div>
+          <div><span>押される側の線</span><strong>P3のlap1壁 1.55 → <b>0.78 件/レース以下</b>（19本以上）</strong></div>
+          <div><span>両方の線</span><strong>完走順がbase以上・生の罰回数が増えない・480秒超は0本を維持</strong></div>
+          <div><span>⚠️止め時</span><strong>第1段で4設定とも最接近が動かなければ<b>9/9で打ち切りP2へ</b>。つまみ8種全滅を繰り返さないため期限を先に決める</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">P2</span><span class="pri-title">詰まってからの復帰 — 壁の罰の56%</span><span class="pri-when">9/10 – 9/13</span></div>
+      <div class="pri-body">
+        <p>壁事象の発生時速度は中央 0.80 m/s、56%はv&lt;1のまま積算された秒。<b>既存つまみは全部無効</b>と分かっているので、ここは機構を作る。</p>
+        <ol>
+          <li><b>詰まる前に降りる</b>：壁までの余裕が減り続けている間に、着手・オフセットを畳んで線へ戻る</li>
+          <li>脱出方向を「空いている側」でなく<b>「戻れる側」</b>で選ぶ（現在は空き幅の大小だけで決めている）</li>
+          <li>復帰中の速度指令を上げ、後退→前進の切り替えを短くする</li>
+        </ol>
+        <div class="meas">
+          <div><span>計器</span><strong><code>stopped_wall.py</code>（新規）。現状 停止中は T15 26% / T8 31%（§26.4の56%は再現せず）</strong></div>
+          <div><span>狙う的</span><strong>P1スロットの41件（中央47.7秒・速度0.59・相手は10.2m先＝単独の詰まり）</strong></div>
+          <div><span>合格線</span><strong>停止中に積算された壁秒 −50%、崩れ率（480秒超＝完走不能。参考で380秒超も）がbase以下</strong></div>
+          <div><span>連鎖の確認</span><strong>1回目の壁接触から2回目までの間隔が伸びているか</strong></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pri">
+      <div class="pri-head"><span class="pri-tag">P3</span><span class="pri-title">統合と最終検証</span><span class="pri-when">9/14 – 9/16</span></div>
+      <div class="pri-body">
+        <p>P0-P2を統合した候補を <code>duel4.sh</code> で base（T15）と24レース以上（各腕が各位置6回以上）。<b>T8を入れる案は9/2に決着済み・不採用</b>なので、腕は base(T15) とP1/P2の処置に使う。判定順は<b>①完走順 → ②ペナルティ件数 → ③秒差 → ④発火の確認</b>。合格したら提出物を確定し、安全ゲート1/2/3を再確認する。</p>
+        <div class="meas">
+          <div><span>合格線</span><strong>2位以内の本数でbaseを上回る／生の罰回数が増えない／480秒超が0本</strong></div>
+          <div><span>9/2に先に</span><strong><code>duel4_report.py</code> に生の <code>penalty_count</code>（wall/crash/over）と480秒超の列を足す（30分）</strong></div>
+          <div><span>提出物</span><strong>tarのmd5と中身の記録に加え、まっさらな環境でのビルド所要時間</strong></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">スケジュール</h2>
+    <p class="lede">当初計画の予備日2日を、9/17（予備）と9/18（会場での事前練習）に分けた。コード凍結は9/16。</p>
+    <div class="scroll">
+      <div class="gantt">
+        <div class="grow"><div class="glabel">P0 ゲート3</div><div class="gtrack">
+          <div class="gbar" style="grid-column:1 / span 4">経路の引き直し・3本連続合格</div>
+        </div></div>
+        <div class="grow"><div class="glabel">P1 発進1周目</div><div class="gtrack">
+          <div class="gbar g2" style="grid-column:5 / span 4">空き側固定・横余裕</div>
+        </div></div>
+        <div class="grow"><div class="glabel">P2 復帰の機構</div><div class="gtrack">
+          <div class="gbar g3" style="grid-column:9 / span 4">詰まる前に降りる</div>
+        </div></div>
+        <div class="grow"><div class="glabel">P3 統合・検証</div><div class="gtrack">
+          <div class="gbar g4" style="grid-column:13 / span 3">24レース＋ゲート再確認</div>
+        </div></div>
+        <div class="grow"><div class="glabel">予備・現地</div><div class="gtrack">
+          <div class="gbar res" style="grid-column:16 / span 1">予備</div>
+          <div class="gbar prac" style="grid-column:17 / span 1">事前練習</div>
+          <div class="gbar race" style="grid-column:18 / span 1">決勝</div>
+        </div></div>
+        <div class="gaxis-wrap">
+          <div class="glabel" style="font-weight:400;color:var(--soft);font-size:.75rem">9月</div>
+          <div class="gaxis">
+            <span>2</span><span>3</span><span>4</span><span>5</span><span>6</span><span>7</span><span>8</span><span>9</span><span>10</span><span>11</span><span>12</span><span>13</span><span>14</span><span>15</span><span>16</span><span>17</span><span>18</span><span>19</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="scroll" style="margin-top:1.6rem">
+    <table class="tbl">
+      <thead><tr><th style="width:16%">期間</th><th style="width:26%">内容</th><th>出口条件</th></tr></thead>
+      <tbody>
+        <tr><td>9/2 – 9/5</td><td><b>P0 安全ゲート3</b></td><td>gate3が3本連続合格・レース挙動が不変（発火0の陽性対照つき）</td></tr>
+        <tr><td>9/6 – 9/9</td><td><b>P1 発進1周目</b></td><td>lap1の壁事象が半減・総秒が悪化しない</td></tr>
+        <tr><td>9/10 – 9/13</td><td><b>P2 復帰の機構</b></td><td>停止中の壁秒 −50%・崩れ率がbase以下</td></tr>
+        <tr><td>9/14 – 9/16</td><td><b>P3 統合・24レース検証</b></td><td>完走順でbaseを上回り、ペナルティ件数が増えていない。<b>9/16にコード凍結</b></td></tr>
+        <tr><td>9/17</td><td>予備・提出物の確定</td><td>tarのmd5と中身、まっさら環境でのビルド時間を記録</td></tr>
+        <tr><td>9/18</td><td><b>会場で事前練習</b></td><td>当日と同じPC構成で起動・走行・オペレータ手順を通す</td></tr>
+        <tr><td><b>9/19</b></td><td><b>SIM決勝</b>（一般クラス 10:40–12:00）</td><td>—</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">検証の規律 — 予選で確立した7カ条</h2>
+    <p class="lede">今回いちばん共有する価値があるのはこの部分だと思う。どれも一度失敗して覚えたもの。</p>
+    <ol class="disc">
+      <li><b>判定順を先に決めて、あとから動かさない</b><span>完走順 → ペナルティ件数 → 秒差 → 発火の確認。機構の指標（v&lt;1の秒、偽陽性秒）を主指標にすると、良くなった気になれてしまう。</span></li>
+      <li><b>土俵を固定し、前の土俵の結論を持ち込まない</b><span><code>aichallenge/utils/duel4.sh</code>（4台・ラテン方格で配置を打ち消す）。予選の土俵（這う車あり）で正しかった判断が、決勝の土俵では逆になる。T3の却下がその実例。</span></li>
+      <li><b>差の大きさから必要本数を決め、足りないなら「測らない」と決める</b><span>平均順位の差 1.0 → 5レース、0.5 → 19レース、0.35 → 38レース。1日60-70レースが上限なので、0.35の差を測るのに半日以上かかる。測れない差は追わない。</span></li>
+      <li><b>除外条件を機械的に適用する</b><span>制御周期30Hz未満の本は捨てる。4台では全車が詰まると29.5Hzまで落ちる。manifestのHzを毎回確認し、29.0未満は自動除外。</span></li>
+      <li><b>罰は畳んだ「事象」で診断し、生の「件数」で順位を読む</b><span>1回の楔が12件に膨らむ。診断は30秒窓で畳んで機構を見るが、公式順位はその12件をそのまま数える。両方を並べて出す。</span></li>
+      <li><b>走行ゼロの解析を先にやる</b><span>壁の罰の56%が停止中だと分かって初めて方向が定まった。「速く走る改善」を検討する前に、動いていない時間を数える。</span></li>
+      <li><b>バッチの連結でPIDを待たない</b><span>ゾンビプロセスで5時間空転した。行数かマーカーで待つ。</span></li>
+    </ol>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">リスク</h2>
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th style="width:22%">リスク</th><th style="width:38%">内容</th><th>対処</th></tr></thead>
+      <tbody>
+        <tr><td><b>ゲート3が解けない</b></td><td>本番はLiDAR offで埋め込み経路頼み。1本で通し切れていない</td><td>P0に最優先で4日。解けない場合の代替（速度を落として通す）も並行</td></tr>
+        <tr><td>つまみで伸びない</td><td>8種すべて無効。機構を作るしかない</td><td>P1/P2は新規実装前提で日程を取る</td></tr>
+        <tr><td>4台で30Hzを割る</td><td>全車が詰まると29.5Hz。測定が無効になる</td><td>manifestのHzを毎回確認・29.0未満は自動除外</td></tr>
+        <tr><td>ディスク</td><td>9/2にbag 59GBを削除して空き65GB。1レース140MB</td><td>週1でbagを削除（ログとjsonは残す）</td></tr>
+        <tr><td>並列実行</td><td>GPU1基で2レース同時は不可（8.8Hzまで落ちる）</td><td>直列のみ。1レース約12分＝1日あたり最大60-70レース</td></tr>
+        <tr><td><b>当日のセットアップ</b></td><td>10分でソース取得・ビルド・起動。超過しても走行は始まる</td><td>9/17にまっさら環境で計測、9/18に会場PCで実演</td></tr>
+        <tr><td><b>本番でのスタック</b></td><td>運営の復帰支援は無い。自力操作は可能だが要申告</td><td>下のランブックを紙で持ち込み、9/18に一度通す</td></tr>
+        <tr><td>480秒で未完走</td><td>扱いが原典に無い（順位・進出）</td><td>運営に確認。それまでは「完走不能＝最下位」として最悪ケースを設計する</td></tr>
+        <tr><td>未検討のレバー</td><td>ブースト・ハンディキャップ・ターボ指令</td><td>崩れを潰した後。P1（密集を抜ける瞬間）と直結するので仕様だけ先に読む</td></tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">当日ランブック（新規・9/18で検証する）</h2>
+    <p class="lede">計画に無かった項目。ルール上、スタック時の自力復帰は認められているので、機構が間に合わなかった場合の最後の受け皿になる。</p>
+    <div class="runbook">
+      <ol>
+        <li>試合20分前にリハーサルテーブルへ。接続と起動をここで確認する。</li>
+        <li>セットアップは<b>操作する人と手順書を読む人を分ける</b>。10分で clone → build → Autoware起動。</li>
+        <li>走行中に見る画面を事前に決めておく（自己位置、速度、壁までの余裕）。</li>
+        <li>スタックしたら<b>まず運営に申告</b>してから操作する。手順は「ギア切替 → 手動で最小限だけ動かす → 自動へ戻す」。手動運転の多用は禁止なので、1回で戻す。</li>
+        <li>自己位置がずれた場合の再設定手順を、コマンドまで書いた紙で持つ。</li>
+        <li>ターボ（<code>ros2 topic</code> でのコマンド発行）を使うなら、どの区間で使うかを事前に決めておく。</li>
+        <li>試合後10分の振り返りで解説員から質問がある。「失速した理由」を答えられるよう、走行中に気づいたことをメモする担当を1人置く。</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2 class="sec">記録の運用</h2>
+    <div class="prose">
+      <p>台帳は <code>docs/issue_tree_traffic_loss.md</code>（§26-27が決勝の土俵の結果）、仕様は <code>docs/spec/mppi-controller.md</code>（末尾に「決勝（4台）で分かっていること」）。設計・検証の履歴はこのページ側で可視化し、実験のたびに更新する。</p>
+      <p>更新するときに必ず残すもの：<b>効かなかった施策と、その効果量</b>。つまみ8種が全滅した記録が、今回の方針（機構を作る）を決めている。効かなかったことを書いた分だけ、次の判断が速くなる。</p>
+      <p>このページの正本は <code>~/ダウンロード/finals_brushup_dossier.html</code>。同じものを <code>docs/finals_brushup_dossier.html</code> に複製して git に残し、Claude のアーティファクトとして公開する（<a href="https://claude.ai/code/artifact/5cbc3048-b594-43e4-b797-8370d24a412c">claude.ai/code/artifact/5cbc3048…</a>・同じファイルを再公開すると同じURLが更新される）。計画の md は <code>docs/plan_finals_20260919.md</code>（v2）。</p>
+    </div>
+    <h3 style="margin:1.6rem 0 .4rem;font-size:1rem">更新履歴</h3>
+    <div class="hist">
+      <div><span>9/1 22:33</span><span>初版。計画（9/1版）を公式ルール2ページと突き合わせ、7点の食い違いを起こした。</span></div>
+      <div><span>9/2 03:10 v4</span><span>P1b（押す側／押される側の両方に効かせるパラメータ探索）を追加。役ごとの計器のばらつきを実測し、<b>押す側は追突件数では測れない（249本）が最接近距離なら2本で測れる</b>（sd 0.11m）ことが分かった。役を分離する <code>[base,base,treat,treat]</code> 配置と2段階の手順、止め時（9/9）を決めた。</span></div>
+    <div><span>9/2 02:52 v3</span><span>夜間32レースの結果を追加。<b>T8をベースにする案は不採用</b>（62台ぶんで罰回数246対243・p=0.851／中間15レースでは逆に見えていた）。<b>発進1周目の真因を特定</b>——グリッド左列がポール車に押されている、並走回避は着手を止めるが横の指令を止めない。計器を3つ整備（duel4_report改訂・lap1_grid・stopped_wall）。P1の処置を「並走中は線への復帰を遅らせる」に差し替え。</span></div>
+    <div><span>9/1 深夜 v2</span><span>原典の原文とローカル424本の result で裏取り。判定順を確定（完走順→生の罰回数→秒差→発火）、生の罰回数の18レース分布（T8 が最少）、<code>over</code> 0件、走行窓 600 対 480、リポジトリ既定の修正を追記。運営への確認5項目を起こした。計画 md を v2 に改訂。</span></div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>自動運転AIチャレンジ2026 Sim to Real部門 一般クラス／SIM決勝 2026-09-19（東京国際交流館 プラザ平成3階）。<br>本ページは9/1時点の計画と公式ドキュメントを突き合わせたもの。ルールは更新される可能性があるため、判断の前に原典を確認してください。</p>
+    <ul>
+      <li><a href="https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sw-class.html">Sim to Real部門 説明（ルール原典）</a></li>
+      <li><a href="https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sim-finals.html">SIM決勝特設ページ（2026/9/19）</a></li>
+    </ul>
+  </div>
+</footer>
+
