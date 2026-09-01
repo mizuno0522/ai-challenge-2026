@@ -1,0 +1,9 @@
+schemaVersion: 2
+name: cal1
+# 較正: 公式グリッド位置・yaw -121.84 → map 121.84 期待 過去の復帰 0s
+
+vehicles:
+  "1":
+    at: [375.06, -6.94]
+    yaw: -121.84
+objects: {}
