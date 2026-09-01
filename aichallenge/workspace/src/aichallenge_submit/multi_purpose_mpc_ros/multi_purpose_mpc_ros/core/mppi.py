@@ -149,7 +149,7 @@ class MPPIConfig:
     obs_capsule: bool = True           # 【T12（T11 同梱）・2026-08-30】
     obs_cap_len: float = 2.36     # [m] 相手カプセルの全長
     obs_cap_wid: float = 1.12     # [m] 同 幅
-    obs_lat_margin: float = 0.35  # [m] 横予測の不確かさを余裕に足す
+    obs_lat_margin: float = 0.35  # [m] 横予測の不確かさを余裕に足す（1.0 は 09-01 に取り下げ）
     obs_clearance: float = 0.35   # [m] 車体の縁どうしで空けたい距離（ここからコストが立つ）
     obs_ignore_behind_m: float = 3.0   # [m] 自車の t=0 で進行方向にこれより後ろの相手は無視（0 で無効）
     # 【★止まれはハードに・2026-08-30 安全ゲート 1】ACC の cap は w_speed のソフト項でしか効かず、
