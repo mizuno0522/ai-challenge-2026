@@ -177,6 +177,23 @@
   .grid2 dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;font-size:.88rem}
   .grid2 dt{color:var(--soft)}
   .grid2 dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+  .ltree{max-width:52rem;font-size:.92rem}
+  .ltree ul{list-style:none;margin:0;padding-left:1.35rem;border-left:2px solid var(--line-strong)}
+  .ltree>ul{border-left:0;padding-left:0}
+  .ltree li{position:relative;padding:.28rem 0 .28rem .9rem}
+  .ltree li::before{content:"";position:absolute;left:-1.35rem;top:1.05rem;width:1.9rem;border-top:2px solid var(--line-strong)}
+  .ltree>ul>li::before{display:none}
+  .ltree b.node{font-weight:700}
+  .ltree .why{display:block;font-size:.82rem;color:var(--soft);line-height:1.6}
+  .ltree .dead{color:var(--soft)}
+  .ltree .dead b.node{color:var(--red);font-weight:700}
+  .ltree .badge{display:inline-block;font-size:.7rem;font-weight:700;padding:.05rem .45rem;border-radius:2px;margin-right:.35rem;vertical-align:.1em;white-space:nowrap}
+  .ltree .b-ok{background:#D6EBE0;color:var(--green)}
+  .ltree .b-ng{background:#F3D9D5;color:var(--red)}
+  .ltree .b-do{background:#DCE5F5;color:var(--blue)}
+  .ltree .b-wt{background:#F3E5C8;color:var(--amber)}
+  .goalbox{border:2px solid var(--ink);background:#fff;padding:.9rem 1.2rem;max-width:52rem;margin:0 0 1rem;font-weight:700}
+  .goalbox small{display:block;font-weight:400;font-size:.83rem;color:var(--soft);margin-top:.2rem}
   .verdict{border:2px solid var(--ink);padding:1.1rem 1.3rem;max-width:44rem;margin:0 0 1.2rem;background:#fff}
   .verdict h4{margin:0 0 .4rem;font-size:1.05rem}
   .verdict .tag{display:inline-block;font-size:.72rem;font-weight:700;padding:.1rem .5rem;background:var(--red);color:#fff;margin-right:.5rem;vertical-align:.1em}
@@ -447,6 +464,67 @@
 
 <section>
   <div class="wrap">
+    <h2 class="sec">計画のロジックツリー（9/2朝・32レースの結果を反映）</h2>
+    <p class="lede">目標から処置までを1枚に。閉じた枝は理由ごと残す——閉じた記録が次の判断を速くする。</p>
+
+    <div class="goalbox">🎯 9/19 SIM決勝で4台中2位以内（各試合の上位2が9/20実機決勝へ）
+      <small>試合内の順位は完走順。生の罰回数は実機決勝の走行位置を決める副指標。</small></div>
+
+    <div class="ltree"><ul>
+      <li><span class="badge b-do">P0</span><b class="node">A. 出場要件 — 安全ゲート3種</b>（9/2-9/5・最優先）
+        <ul>
+          <li><span class="badge b-ok">合格</span>gate1<span class="why">5つまみはゲート専用に隔離。レース本体へ混ぜるの禁止（hold5の大崩れで実証済み）</span></li>
+          <li><span class="badge b-ok">合格</span>gate2（素で合格）</li>
+          <li><span class="badge b-ng">未達</span><b class="node">gate3 — ピット出口→箱を1本で通し切れない</b>
+            <ul>
+              <li>処置: PIT_WPSの経路点を底Y≈43115.5の折れ・幅1.1mの西帯に合わせ引き直す（代替: 速度を落として通す）</li>
+              <li>合格線: 3本連続passed ＋ duel4 8レースでレース挙動ビット同一（レース中発火0）</li>
+            </ul></li>
+        </ul></li>
+      <li><b class="node">B. 絶対条件 — 480秒で6周（崩れ0）</b>
+        <span class="why">現状62台ぶんで480超0本・380超7本。最大脅威はrace132型の自己停止107秒。失点は壁92%→Cへ分解</span></li>
+      <li><b class="node">C. 壁の罰を削る（BとDの共通の的）</b>
+        <ul>
+          <li><span class="badge b-do">P1</span><b class="node">C1. 発進1周目</b>（9/6-9/9・真因特定済み）
+            <ul>
+              <li><b class="node">C1a. 交通型 = P3スロット49件</b><span class="why">lap1壁の79%が左列・押すのは31/32がポール車。両車とも「off=0 線へ戻れ」で収束——押す側は並走回避26.9秒発火でも横指令を止めない(28/28)、押される側はそもそも検知していない(並走回避0.0秒が30/31)</span>
+                <ul>
+                  <li>処置はひとつの機構・直しは2段: <b>①権限</b> <code>ABEAM_RETURN_RATE</code> ／ <b>②検知</b> <code>ABEAM_LAT</code> 4.0mへ＋<code>ABEAM_CLOSE_RATE</code></li>
+                  <li>探索: <code>[base,base,treat,treat]</code> の4セル。第1段=最接近距離（sd 0.11・2本で判定）→第2段=P3のlap1壁（19本）</li>
+                  <li>合格線: 最接近 1.87→2.17m以上／P3のlap1壁 半減／罰回数・総秒 悪化なし。<b>止め時: 第1段4設定全滅なら9/9で打ち切りC2へ</b></li>
+                </ul></li>
+              <li><b class="node">C1b. 単独詰まり型 = P1スロット41件</b>（v&lt;1が29/41・相手10m先）→ <b>C2へ送る</b></li>
+              <li class="dead"><b class="node">❌閉</b> T8差し替え（62台でp=0.851）／ABEAM_WALL_PRIORITY（P3は避けていない）／1周目v_max減は第3候補に残置</li>
+            </ul></li>
+          <li><span class="badge b-do">P2</span><b class="node">C2. 止まったままの積算</b>（9/10-9/13）
+            <ul>
+              <li>的: C1bの単独詰まり＋全周の停止積算（壁秒の26-31%・stopped_wall.py定義）</li>
+              <li>処置候補: 詰まる前に降りる／脱出方向を「戻れる側」で選ぶ／後退→前進を短く</li>
+              <li>計器: stopped_wall.py＋1→2回目の壁間隔（罰=速度制限の連鎖が切れたか）。合格線: 停止積算の壁秒−50%・480超0の維持</li>
+              <li class="dead"><b class="node">❌閉</b> 既存つまみ8種（全無効）／ESCAPE_HOLD_STOPPED（480-530秒の大崩れ）</li>
+            </ul></li>
+          <li><b class="node">C3. 走行中の擦り → 触らない</b>
+            <ul><li class="dead"><b class="node">❌閉</b> w_sdf 800・sdf_margin 1.6・wall_abort 0.25（36レースで全て不採用）</li></ul></li>
+        </ul></li>
+      <li><b class="node">D. 副指標 — 生の罰回数を増やさない</b>
+        <span class="why">全処置の合格線に組込済み。over（入力異常）は124台で0件＝a_max 2.0のままでよい（クラウドは未確認・要監視）</span></li>
+      <li><span class="badge b-do">P3</span><b class="node">E. 統合と提出</b>（9/14-9/16凍結）
+        <ul>
+          <li>腕 = base(T15)・P1処置・P2処置・P1+P2 の4腕ラテン方格 → 1レースで全比較（24レース以上）</li>
+          <li>判定順: ①完走順（2位以内）→②生の罰回数→③秒差→④発火。提出物: tar md5＋まっさら環境のビルド所要＋ゲート3種再確認</li>
+        </ul></li>
+      <li><span class="badge b-wt">当日</span><b class="node">F. 当日の運用</b>（9/17-9/19）
+        <ul>
+          <li>9/17 予備・提出確定／9/18 会場練習（当日PCでビルド→起動→走行・ランブック検証）／運営への確認5項目</li>
+          <li><b class="node">⚠️新規:</b> <code>ghcr.io/tier4/racing_kart_interface</code> がローカルに無い（rosbag/driverサービス・9/20実機用・<code>pull_policy: never</code>）→ 9/18までに入手経路を確認</li>
+        </ul></li>
+    </ul></div>
+    <p style="font-size:.88rem;color:var(--soft);max-width:52rem"><b>横串（全枝に効く規律）</b>: 判定順を先に決める／差の大きさから本数（測れない差は測らない）／30Hz未満は除外／畳んだ事象で診断・生の件数で順位／走行ゼロの解析を先に／PIDを待たない。</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
     <h2 class="sec">優先順位 — 4つの区画</h2>
     <p class="lede">P0は落とすと出場の意味が無い。P1とP2は、壁の罰の30%と56%にそれぞれ対応している。</p>
 
@@ -690,6 +768,7 @@
         <tr><td><b>本番でのスタック</b></td><td>運営の復帰支援は無い。自力操作は可能だが要申告</td><td>下のランブックを紙で持ち込み、9/18に一度通す</td></tr>
         <tr><td>480秒で未完走</td><td>扱いが原典に無い（順位・進出）</td><td>運営に確認。それまでは「完走不能＝最下位」として最悪ケースを設計する</td></tr>
         <tr><td>未検討のレバー</td><td>ブースト・ハンディキャップ・ターボ指令</td><td>崩れを潰した後。P1（密集を抜ける瞬間）と直結するので仕様だけ先に読む</td></tr>
+        <tr><td>実機用イメージが無い</td><td><code>ghcr.io/tier4/racing_kart_interface:latest-experiment</code> がローカルに不在（<code>pull_policy: never</code>・9/20実機決勝用）</td><td>SIM決勝には影響なし。実機進出に備え9/18までに入手経路を確認</td></tr>
       </tbody>
     </table>
     </div>
@@ -725,7 +804,8 @@
     <h3 style="margin:1.6rem 0 .4rem;font-size:1rem">更新履歴</h3>
     <div class="hist">
       <div><span>9/1 22:33</span><span>初版。計画（9/1版）を公式ルール2ページと突き合わせ、7点の食い違いを起こした。</span></div>
-      <div><span>9/2 03:35 v5</span><span>P1bの前提確認を実施し、<b>仮説を1つ反証した</b>。bagの制御指令をCDRで直接読んだ結果、押される側(P3)は「壁へ避けていた」のではなく<b>相手をまったく検知しないまま線へ戻っていた</b>（並走回避 0.0秒が30/31）。<code>ABEAM_WALL_PRIORITY</code>を削除し、代わりに<b>検知の直し</b>（ABEAM_LATを4.0mへ・接近率の項を追加）を入れた。両方の役はひとつの機構で止まるが、直しは「権限」と「検知」の2段。</span></div>
+      <div><span>9/2 朝 v6</span><span>計画のロジックツリーを新設（目標→A出場要件→B完走→C壁の3分解→D副指標→E統合→F当日）。閉じた枝を理由ごと収録。リスク表に <code>racing_kart_interface</code> イメージ不在（9/20実機用・SIM決勝には影響なし）を追加。</span></div>
+    <div><span>9/2 03:35 v5</span><span>P1bの前提確認を実施し、<b>仮説を1つ反証した</b>。bagの制御指令をCDRで直接読んだ結果、押される側(P3)は「壁へ避けていた」のではなく<b>相手をまったく検知しないまま線へ戻っていた</b>（並走回避 0.0秒が30/31）。<code>ABEAM_WALL_PRIORITY</code>を削除し、代わりに<b>検知の直し</b>（ABEAM_LATを4.0mへ・接近率の項を追加）を入れた。両方の役はひとつの機構で止まるが、直しは「権限」と「検知」の2段。</span></div>
     <div><span>9/2 03:10 v4</span><span>P1b（押す側／押される側の両方に効かせるパラメータ探索）を追加。役ごとの計器のばらつきを実測し、<b>押す側は追突件数では測れない（249本）が最接近距離なら2本で測れる</b>（sd 0.11m）ことが分かった。役を分離する <code>[base,base,treat,treat]</code> 配置と2段階の手順、止め時（9/9）を決めた。</span></div>
     <div><span>9/2 02:52 v3</span><span>夜間32レースの結果を追加。<b>T8をベースにする案は不採用</b>（62台ぶんで罰回数246対243・p=0.851／中間15レースでは逆に見えていた）。<b>発進1周目の真因を特定</b>——グリッド左列がポール車に押されている、並走回避は着手を止めるが横の指令を止めない。計器を3つ整備（duel4_report改訂・lap1_grid・stopped_wall）。P1の処置を「並走中は線への復帰を遅らせる」に差し替え。</span></div>
     <div><span>9/1 深夜 v2</span><span>原典の原文とローカル424本の result で裏取り。判定順を確定（完走順→生の罰回数→秒差→発火）、生の罰回数の18レース分布（T8 が最少）、<code>over</code> 0件、走行窓 600 対 480、リポジトリ既定の修正を追記。運営への確認5項目を起こした。計画 md を v2 に改訂。</span></div>
