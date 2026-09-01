@@ -15,6 +15,7 @@ x-autoware-base: &autoware-base
     - TZ=Asia/Tokyo
     - RUN_MODE=${RUN_MODE:-}
     - SIM_MODE=${SIM_MODE:-}
+    - GATE_LIDAR=${GATE_LIDAR:-off}   # ★観測用: cpu にすると gate 実行時に LiDAR を出す（本番は off）
     - CMD=${CMD:-}
     - COLCON_TRACE=${COLCON_TRACE:-}
     - ROS_HOME=${ROS_HOME:-}
