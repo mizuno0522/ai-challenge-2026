@@ -97,8 +97,8 @@ v1 と食い違う 7 点を反映した（§0.1）。共有用の台帳は `~/�
    ├─ 9/17 予備・提出確定／9/18 会場練習（当日 PC でビルド→起動→走行・ランブック検証）
    ├─ ランブック §7（スタックは申告→手動最小→復帰・ターボ区間・メモ係）
    ├─ 運営への確認 5 項目（§0.1）
-   └─ ⚠️ 新規: ghcr.io/tier4/racing_kart_interface がローカルに無い（rosbag/driver サービス・
-             9/20 実機用・pull_policy: never）→ 9/18 までに入手経路を確認
+   └─ ✅ 解決(09-02): racing_kart_interface イメージは ghcr.io から取得済み（6.35 GB）
+             残件はホスト側 bind mount 先のみ（RACING_KART_INTERFACE_DIR で上書き可）
 ```
 
 **横串（全枝に効く規律）**: 判定順を先に決める／差の大きさから本数（測れない差は測らない）／
@@ -356,7 +356,7 @@ P2 へ移る。[[finals_4car_knobs_are_all_dead]] を繰り返さないため、
 | **本番でのスタック** | 運営の復帰支援なし。自力操作は可（要申告） | §7 のランブックを紙で持ち込み、9/18 に一度通す |
 | 480 秒で未完走 | 扱いが原典に無い（順位・進出） | 運営に確認。それまでは「完走不能＝最下位」として最悪ケースを設計する |
 | 未検討のレバー | ブースト・ハンディキャップ・ターボ指令 | 崩れを潰した後。P1（密集を抜ける瞬間）と直結するので仕様だけ先に読む |
-| 実機用イメージが無い | `ghcr.io/tier4/racing_kart_interface:latest-experiment` がローカルに不在（`pull_policy: never`・rosbag/driver サービスが使う・9/20 実機決勝用） | SIM 決勝には影響なし。実機進出に備え 9/18 までに入手経路を確認 |
+| ~~実機用イメージが無い~~ | ✅ **09-02 解決**: `ghcr.io/tier4/racing_kart_interface:latest-experiment` は ghcr.io で公開されており `docker pull` で取得済み（6.35 GB・amd64・compose の `pull_policy: never` が自動取得を止めていただけ） | 残件: ホスト側 `/home/tier4/racing_kart_interface`（bind mount 先）が本機に無い。実機進出時は `RACING_KART_INTERFACE_DIR` で上書きするか 9/18 に実機 PC で確認 |
 
 ---
 
