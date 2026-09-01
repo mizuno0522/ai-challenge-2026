@@ -76,7 +76,7 @@ class TacticsConfig:
     # ここでは **横に寄り切る（|ego_lat - lat_rival| >= この値）まで FOLLOW と同じ cap を残す**。
     # ⚠️ trigger_dist を 14→20 に早める案は「ACC の無い区間が伸びる」ので否決されている。
     #    先にこの処置を入れるのが記録の指す順番（race_tactics.py の trigger_dist コメント参照）。
-    overtake_acc_clear_m: float = 0.0   # 【2026-08-31】対照実験で不採用（v<4 +34%）＝既定 OFF。実装は残す
+    overtake_acc_clear_m: float = 0.0
     commit_time: float = 0.6       # [s] これだけ追従してから仕掛ける（相手を見極める）
     pass_clearance: float = 1.7    # [m] ⚠️1.45 は A/B 不採用（主指標が逆に動いた・2026-08-25）
     offset_min: float = 1.0        # [m] これ未満は「別のライン」にならない
