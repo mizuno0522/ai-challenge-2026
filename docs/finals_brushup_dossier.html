@@ -525,6 +525,35 @@
 
 <section>
   <div class="wrap">
+    <h2 class="sec">本日 9/2 の時間割 — 20時までの的は gate3 だけ</h2>
+    <p class="lede">シミュレータ1基＝直列のみ。gate3は1本約5-6分（08:00の基線2本で較正）、duel4は1レース約12分。同時には走れない。</p>
+    <div class="scroll">
+    <table class="tbl">
+      <thead><tr><th style="width:14%">時刻</th><th>やること</th><th style="width:30%">出口</th></tr></thead>
+      <tbody>
+        <tr><td class="num">06:40–08:00</td><td><b>準備（シミュ不要）</b>: scenario3.yaml を地図座標で読み直し、底Y≈43115.5の折れ・幅1.1mの西帯・箱に対する <b>PIT_WPS 候補を2-3案</b>作図。前回失敗の衝突点を特定</td><td>WPS案2-3と失敗点の座標</td></tr>
+        <tr><td class="num">08:00–09:00</td><td><b>基線</b>: 現行設定でgate3を2本。失敗の再現・衝突座標の記録・<b>1本の所要を実測</b></td><td>失敗点が案とつながる</td></tr>
+        <tr><td class="num">09:00–12:00</td><td><b>反復1</b>: WPS案を1本ずつ。入口・底・箱の<b>区間ごとの通過</b>を見ながら詰める</td><td>どれかの案で passed 1本</td></tr>
+        <tr><td class="num">12:00–13:00</td><td><b>中間判断</b>: 見込み薄なら代替へ切替（PIT_SPEED 2.5→1.5で遅く通す・制限時間は要実測）</td><td>続行 or 代替の決定</td></tr>
+        <tr><td class="num">13:00–15:00</td><td><b>反復2→安定確認</b>: 通過設定で<b>3本連続passed</b>（余裕があれば5本）</td><td><b>P0合格線の前半</b></td></tr>
+        <tr><td class="num">15:00–17:00</td><td><b>陽性対照</b>: 決勝つまみONのまま<b>duel4 8レース</b>。PIT発火<b>0</b>・レース結果が雑音内</td><td><b>P0合格線の後半</b></td></tr>
+        <tr><td class="num">17:00–19:00</td><td><b>バッファ</b>: 遅延吸収。前倒しなら gate1/gate2 再確認（処方の隔離が保たれているか）</td><td>ゲート3種の現況表</td></tr>
+        <tr><td class="num">19:00–20:00</td><td><b>集計・記録</b>: 台帳§29・このページ更新・夜間バッチの仕込み</td><td>20時の判定</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="meas">
+      <div><span>最低線</span><strong>失敗点の特定＋通過1本（明日は詰めだけ）</strong></div>
+      <div><span>目標線</span><strong>3本連続 passed（P0前半完了）</strong></div>
+      <div><span>満点</span><strong>＋レース中PIT発火0の8レース＝<b>P0完了</b>。9/3-9/5が浮きP1を前倒し</strong></div>
+      <div><span>夜間の仕込み</span><strong>P0完了→PIT ON の duel4 16レース（提出候補の安定）／未完→失敗bag取り5-10本</strong></div>
+    </div>
+    <p style="font-size:.88rem;color:var(--soft);max-width:44rem"><b>やらないこと</b>: P1bの実装着手（9/6-の枠）／duel4とgate3の同時実行（GPU1基・8.8Hzへ落ちる）／30Hz未満の本の採用。</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
     <h2 class="sec">優先順位 — 4つの区画</h2>
     <p class="lede">P0は落とすと出場の意味が無い。P1とP2は、壁の罰の30%と56%にそれぞれ対応している。</p>
 
@@ -804,7 +833,8 @@
     <h3 style="margin:1.6rem 0 .4rem;font-size:1rem">更新履歴</h3>
     <div class="hist">
       <div><span>9/1 22:33</span><span>初版。計画（9/1版）を公式ルール2ページと突き合わせ、7点の食い違いを起こした。</span></div>
-      <div><span>9/2 朝 v6b</span><span><code>racing_kart_interface</code> イメージは ghcr.io で公開されていると判明し取得して解決（6.35GB）。composeの <code>pull_policy: never</code> が自動取得を止めていただけだった。残件はホスト側 bind mount 先のみ。</span></div>
+      <div><span>9/2 06:40 v7</span><span>本日20時までの時間割を追加（的はgate3のみ・直列制約つき）。20時の判定線を3段（最低=通過1本／目標=3本連続／満点=＋レース中発火0の8レース）で先に決めた。夜間バッチの仕込みも進捗別に用意。</span></div>
+    <div><span>9/2 朝 v6b</span><span><code>racing_kart_interface</code> イメージは ghcr.io で公開されていると判明し取得して解決（6.35GB）。composeの <code>pull_policy: never</code> が自動取得を止めていただけだった。残件はホスト側 bind mount 先のみ。</span></div>
     <div><span>9/2 朝 v6</span><span>計画のロジックツリーを新設（目標→A出場要件→B完走→C壁の3分解→D副指標→E統合→F当日）。閉じた枝を理由ごと収録。リスク表に <code>racing_kart_interface</code> イメージ不在（9/20実機用・SIM決勝には影響なし）を追加。</span></div>
     <div><span>9/2 03:35 v5</span><span>P1bの前提確認を実施し、<b>仮説を1つ反証した</b>。bagの制御指令をCDRで直接読んだ結果、押される側(P3)は「壁へ避けていた」のではなく<b>相手をまったく検知しないまま線へ戻っていた</b>（並走回避 0.0秒が30/31）。<code>ABEAM_WALL_PRIORITY</code>を削除し、代わりに<b>検知の直し</b>（ABEAM_LATを4.0mへ・接近率の項を追加）を入れた。両方の役はひとつの機構で止まるが、直しは「権限」と「検知」の2段。</span></div>
     <div><span>9/2 03:10 v4</span><span>P1b（押す側／押される側の両方に効かせるパラメータ探索）を追加。役ごとの計器のばらつきを実測し、<b>押す側は追突件数では測れない（249本）が最接近距離なら2本で測れる</b>（sd 0.11m）ことが分かった。役を分離する <code>[base,base,treat,treat]</code> 配置と2段階の手順、止め時（9/9）を決めた。</span></div>
