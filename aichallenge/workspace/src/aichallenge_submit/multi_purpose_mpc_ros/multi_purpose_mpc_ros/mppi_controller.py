@@ -202,7 +202,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             obs_capsule=bool(self.declare_parameter("obs_capsule", True).value),
             obs_cap_len=self.declare_parameter("obs_cap_len", 2.36).value,
             obs_cap_wid=self.declare_parameter("obs_cap_wid", 1.12).value,
-            obs_lat_margin=self.declare_parameter("obs_lat_margin", 1.0).value,
+            obs_lat_margin=self.declare_parameter("obs_lat_margin", 0.35).value,
             obs_clearance=self.declare_parameter("obs_clearance", 0.35).value,
             obs_ignore_behind_m=self.declare_parameter("obs_ignore_behind_m", 3.0).value,
             hard_stop_cap_mps=float(self.declare_parameter("hard_stop_cap_mps", 0.0).value),
@@ -281,7 +281,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             hold_release_m=self.declare_parameter("hold_release_m", 0.0).value,
             hold_block_slow_exempt=self.declare_parameter(
                 "hold_block_slow_exempt", 0.0).value,
-            wall_abort_m=self.declare_parameter("wall_abort_m", 0.25).value,
+            wall_abort_m=self.declare_parameter("wall_abort_m", 0.0).value,
             wall_abort_yaw_m=self.declare_parameter(
                 "wall_abort_yaw_m", 0.35).value,
             pass_clearance_wide=self.declare_parameter("pass_clearance_wide", 0.0).value,
@@ -297,7 +297,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             stopped_min_gap_m=self.declare_parameter("stopped_min_gap_m", 0.0).value,
             # 【相手を走路境界にする・2026-08-25】0.0 で無効（既定・挙動不変）。A/B は MPPI_RIVAL_BOUND。
             overtake_acc_clear_m=self.declare_parameter("overtake_acc_clear_m", 0.0).value,   # 【2026-08-31】寄り切るまで ACC を残す
-            rival_bound_m=self.declare_parameter("rival_bound_m", 1.45).value,
+            rival_bound_m=self.declare_parameter("rival_bound_m", 0.0).value,
             trigger_dist=self.declare_parameter("trigger_dist_ot", 14.0).value,
             lookahead=self.declare_parameter("lookahead_ot", 20.0).value,
             stalk_dist=self.declare_parameter("stalk_dist", 18.0).value,

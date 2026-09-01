@@ -145,7 +145,7 @@ class TacticsConfig:
     # 半平面 (左: cte >= lat_r + rival_bound_m / 右: cte <= lat_r - rival_bound_m) を課し、
     # 横に出切ったら（|ego_lat - lat_r| >= rival_bound_m）その相手の楕円を外す。
     # 値は物理の最小 1.30（半幅の和）+ 横追従誤差 p90 0.12 ≒ 1.45 を想定。
-    rival_bound_m: float = 1.45
+    rival_bound_m: float = 0.0
     rival_bound_span_s: float = 2.6    # [s] 相手の弧長区間を先読みで伸ばす秒数（MPPI の地平と同じ）
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
@@ -398,7 +398,7 @@ class TacticsConfig:
     # 畳んだ地点からこの距離[m]進んだら冷却を解除する。0.0 で無効（時間だけ＝従来）。
     hold_release_m: float = 0.0
     hold_block_slow_exempt: float = 0.0
-    wall_abort_m: float = 0.25
+    wall_abort_m: float = 0.0
     wall_abort_yaw_m: float = 0.35   # ヨーぶんの張り出しの見積り
     # ⚠️ 戦術層には車体幅の定数が無かった（mppi.py 側の `body_half_width` 0.650）。
     #    ここに持つ。両方を変えるときは**必ず揃えること**。

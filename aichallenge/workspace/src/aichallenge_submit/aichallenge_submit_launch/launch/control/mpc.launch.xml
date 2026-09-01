@@ -238,7 +238,7 @@
            その相手の楕円を外す（膠着＝並んだまま這う の本体）。A/B は MPPI_RIVAL_BOUND で。 -->
       <!-- 寄り切るまで ACC の cap を残す。0.0 で無効（従来＝OVERTAKE 中は cap=inf） -->
       <param name="overtake_acc_clear_m" value="$(env MPPI_OT_ACC_CLEAR 0.0)" type="float"/>
-      <param name="rival_bound_m" value="$(env MPPI_RIVAL_BOUND 1.45)" type="float"/>
+      <param name="rival_bound_m" value="$(env MPPI_RIVAL_BOUND 0.0)" type="float"/>
       <!-- 【着手を早める組・2026-08-31】相手(CUDA)は 20 m 手前で着手する。既定は現行値＝挙動不変。
            大小関係 lookahead > stalk > trigger を必ず保つこと（壊すとノードが警告を出す）。 -->
       <param name="trigger_dist_ot" value="$(env MPPI_TRIG_OT 14.0)" type="float"/>
@@ -309,7 +309,7 @@
       <param name="obs_capsule" value="$(env MPPI_OBS_CAPSULE true)" type="bool"/>
       <param name="obs_cap_len" value="$(env MPPI_OBS_CAP_LEN 2.36)" type="float"/>
       <param name="obs_cap_wid" value="$(env MPPI_OBS_CAP_WID 1.12)" type="float"/>
-      <param name="obs_lat_margin" value="$(env MPPI_OBS_LAT_MARGIN 1.0)" type="float"/>
+      <param name="obs_lat_margin" value="$(env MPPI_OBS_LAT_MARGIN 0.35)" type="float"/>
       <param name="obs_clearance" value="$(env MPPI_OBS_CLEARANCE 0.35)" type="float"/>
       <param name="obs_ignore_behind_m" value="$(env MPPI_OBS_IGNORE_BEHIND 3.0)" type="float"/>
       <param name="sdf_room_m" value="$(env MPPI_SDF_ROOM 1.0)" type="float"/>
@@ -363,7 +363,7 @@
            15秒は交通中 6-7m/s で 90-105m ＝ 周の 26-30% に相当する。 -->
       <param name="hold_release_m" value="$(env MPPI_HOLD_RELEASE_M 0.0)" type="float"/>
       <param name="hold_block_slow_exempt" value="$(env MPPI_HOLD_EXEMPT 0.0)" type="float"/>
-      <param name="wall_abort_m" value="$(env MPPI_WALL_ABORT 0.25)" type="float"/>
+      <param name="wall_abort_m" value="$(env MPPI_WALL_ABORT 0.0)" type="float"/>
       <param name="wall_abort_yaw_m" value="$(env MPPI_WALL_ABORT_YAW 0.35)" type="float"/>
       <!-- 同速の相手には着手しない。0.0 で無効（既定）。 -->
       <!-- 幅に応じた clearance。広い側でだけ 1.85 を実確保し、狭い側は着手しない。0.0 で無効。 -->

@@ -42,7 +42,7 @@ def test_lane_is_none_when_disabled():
     # rival_bound_m == 0 のとき update 側は _rival_lane を呼ばない。直接呼んでも通れる判定は出るが
     # cfg のゲートは update 側にある＝ここでは呼び出し条件をテストする
     assert t.cfg.rival_bound_m == 0.0              # この実体は無効側
-    assert TacticsConfig().rival_bound_m == 1.45   # 【2026-08-31 採用】3 点セットの既定
+    assert TacticsConfig().rival_bound_m == 0.0    # 【2026-09-01】3 点セットは取り下げ
 
 
 def test_lane_built_when_passable_and_side_chosen():
