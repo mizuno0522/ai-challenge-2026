@@ -46,9 +46,16 @@ run_one() { # $1 = 回転量（0-3）
     local row=""
     for slot in 1 2 3 4; do
         i=$(((slot - 1 + rot) % 4))
+        # ★線の A/B（2026-09-03・§31）: 腕が GHOST_RACELINE を明示したときは剥がさない。
+        # 既定は剥がす（シェルに残った這う車用の設定が混入するのを防ぐため。這う車は
+        # duel3 側の役目で、duel4 は 4 台とも本番構成にする）。
+        # ⚠️ ここで無条件に -u していたため、線の A/B で **corridor だけ切り替わり線は base のまま**
+        # という最悪の取り違えが 8 レース走った（09-03 07:44 に陽性対照で検出）。
+        local unset_ghost=(env -u GHOST_RACELINE)
+        case " ${ENVS[$i]} " in *" GHOST_RACELINE="*) unset_ghost=(env) ;; esac
         # shellcheck disable=SC2086  # ${ENVS[$i]} は「VAR=値 VAR=値…」の列＝意図的なワード分割（引用すると腕の env が 1 つの代入に潰れる）
         (env ${ENVS[$i]} LOG_DIR="$LD" ROS_DOMAIN_ID=$slot RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
-            env -u GHOST_RACELINE docker compose -p "$slot" up -d autoware) >/dev/null 2>&1
+            "${unset_ghost[@]}" docker compose -p "$slot" up -d autoware) >/dev/null 2>&1
         row+=$'\t'"d${slot}=${NAMES[$i]}"
     done
     sleep 25
