@@ -233,6 +233,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             overlap_hold_m=self.declare_parameter("overlap_hold_m", 0.0).value,
             overlap_probe=self.declare_parameter("overlap_probe", False).value,
             overlap_active_m=self.declare_parameter("overlap_active_m", 3.0).value,
+            abeam_ego_side=bool(self.declare_parameter("abeam_ego_side", False).value),
+            abeam_guard_lat=float(self.declare_parameter("abeam_guard_lat", 0.0).value),
+            abeam_close_rate=float(self.declare_parameter("abeam_close_rate", 0.5).value),
+            abeam_yield_floor=float(self.declare_parameter("abeam_yield_floor", 1.2).value),
+            abeam_window_sec=float(self.declare_parameter("abeam_window_sec", 0.0).value),
             lane_pick_m=self.declare_parameter("lane_pick_m", 10.0).value,
             stalled_lead_floor_skip=self.declare_parameter(
                 "stalled_lead_floor_skip", 1.2).value,
@@ -1137,6 +1142,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                       f"(余裕内{self._tactics.active_room_sec:.1f}秒"
                       f"/側反転{self._tactics.active_flips}回)"
                       if self._tactics.cfg.overlap_active_m > 0.0 else "")
+                   + (f" | 発進交通 自車側{self._tactics.abeam_side_sec:.1f}秒"
+                      f"/譲り{self._tactics.abeam_yield_sec:.1f}秒"
+                      if (self._tactics.cfg.abeam_ego_side
+                          or self._tactics.cfg.abeam_guard_lat > 0.0) else "")
                 + (f" | 側選択 {self._tactics.lane_pick_sec:.1f}秒"
                    f" | 幅不足 通れた{self._tactics.narrow_passable_sec:.1f}秒"
                    f"/通れず{self._tactics.narrow_blocked_sec:.1f}秒"

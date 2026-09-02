@@ -239,6 +239,16 @@
       <!-- 寄り切るまで ACC の cap を残す。0.0 で無効（従来＝OVERTAKE 中は cap=inf） -->
       <param name="overtake_acc_clear_m" value="$(env MPPI_OT_ACC_CLEAR 0.0)" type="float"/>
       <param name="rival_bound_m" value="$(env MPPI_RIVAL_BOUND 0.0)" type="float"/>
+      <!-- 【発進の交通型・2026-09-02】台帳 §28・§30。既定はすべて OFF（挙動不変）。
+           ① MPPI_ABEAM_EGO_SIDE: 並走回避の目標を「自車が今居る側」に限定（相手をまたぐ目標を
+              書かない）。発進 6 秒でポール車が線上の車を左壁へ押す機構（§28.4 の off=+0.95）を塞ぐ。
+           ② MPPI_ABEAM_GUARD_LAT: 横 これ以内 から寄ってくる相手（接近率>=CLOSE_RATE）に対し
+              線へ戻らず速度で譲る。0=無効・推奨 4.0（t=0 の横差 3.39m を覆う・§28.8）。 -->
+      <param name="abeam_ego_side" value="$(env MPPI_ABEAM_EGO_SIDE false)" type="bool"/>
+      <param name="abeam_guard_lat" value="$(env MPPI_ABEAM_GUARD_LAT 0.0)" type="float"/>
+      <param name="abeam_close_rate" value="$(env MPPI_ABEAM_CLOSE_RATE 0.5)" type="float"/>
+      <param name="abeam_yield_floor" value="$(env MPPI_ABEAM_YIELD_FLOOR 1.2)" type="float"/>
+      <param name="abeam_window_sec" value="$(env MPPI_ABEAM_WINDOW 0.0)" type="float"/>
       <!-- 【着手を早める組・2026-08-31】相手(CUDA)は 20 m 手前で着手する。既定は現行値＝挙動不変。
            大小関係 lookahead > stalk > trigger を必ず保つこと（壊すとノードが警告を出す）。 -->
       <param name="trigger_dist_ot" value="$(env MPPI_TRIG_OT 14.0)" type="float"/>

@@ -147,6 +147,16 @@ class TacticsConfig:
     # 値は物理の最小 1.30（半幅の和）+ 横追従誤差 p90 0.12 ≒ 1.45 を想定。
     rival_bound_m: float = 0.0
     rival_bound_span_s: float = 2.6    # [s] 相手の弧長区間を先読みで伸ばす秒数（MPPI の地平と同じ）
+    # 【発進の交通型・2026-09-02】台帳 §28・§30。既定はすべて OFF（挙動不変）。
+    # 実測（32 レース・lap1 壁 124 件）: 発進 6 秒でポール車が 3.6m 左へ寄り、線上の車を左壁へ押す。
+    #   押す側: 並走回避は発火するが目標を「線に対する相手の逆」側に書く＝ ego(-3.5) に +0.95 を
+    #           指令し**相手をまたいで**しまう（_overlap_probe の side の決め方が原因）。
+    #   押される側: 相手が横 3.4m に居ると lead からも並走回避からも見えず、off=0（線へ戻れ）のまま。
+    abeam_ego_side: bool = False    # ①側: 並走回避の目標を「自車が今居る側」に限定（相手をまたがない）
+    abeam_guard_lat: float = 0.0    # ②検知+譲り: 横 これ以内 から寄ってくる相手が居たら譲る[m]。0 で無効
+    abeam_close_rate: float = 0.5   # [m/s] 「寄ってくる」とみなす横の接近率（発進の実測は約 0.9）
+    abeam_yield_floor: float = 1.2  # [m/s] 譲り中の速度 cap の下限（止まらない＝罰速度を作らない）
+    abeam_window_sec: float = 0.0   # [s] ノード起動からこの秒数だけ②を武装（0=常時）。発進特化なら 60
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
     #    影計測用の比較値。0.0 で無効（＝計測しない）。指令には一切使わない。
@@ -738,6 +748,9 @@ class RaceTactics:
         self.probe_shift = 0.0      # ∫|能動版の目標 − いま出している offset| dt
         self.probe_lead_sec = 0.0   # 参考: 並走だが lead が居る（＝別の枝）秒
         # --- 能動版（実際に指令を変える）---
+        self.abeam_side_sec = 0.0   # ①が side を legacy から変えた秒（陽性対照）
+        self.abeam_yield_sec = 0.0  # ②が譲りを指令した秒（陽性対照）
+        self._abeam_side_fixed = False
         self.active_sec = 0.0       # 能動版が指令を書いた秒
         self.active_room_sec = 0.0  # そのうち必要量を走路の余裕が飲めた秒
         self.active_flips = 0       # 側が反転した回数（振れの監視）
@@ -925,9 +938,48 @@ class RaceTactics:
             return None
         lat, wp_r = best[1], best[2]
         side = 1.0 if lat <= 0.0 else -1.0
+        # 【①側・2026-09-02】legacy は「線に対する相手の逆」＝自車を見ない。自車が相手の
+        # 反対側に居ると**相手をまたぐ目標**を書く（発進 6 秒の押し出し・§28.4 の off=+0.95）。
+        # ON なら「自車が今居る側」で空ける。required_offset は同側でも
+        # clearance+|lat| を要求するので設計分離（pass_clearance）は保たれる。
+        self._abeam_side_fixed = False
+        if cfg.abeam_ego_side and abs(ego_lat - lat) > 0.05:
+            ego_side = 1.0 if ego_lat >= lat else -1.0
+            if ego_side != side:
+                side = ego_side
+                self._abeam_side_fixed = True
         need = required_offset(lat, side, cfg)
         room = self._side_room(ref, ego_wp, side)
         return side * min(need, room), need, room, lat, wp_r
+
+    def _abeam_threat(self, ref, ego_s, ego_lat, rivals, total_s):
+        """②検知: 横から自車へ寄ってくる相手を探す。(速度cap, 横差, 接近率) か None。
+
+        接近率は相手の横速度を参照線の法線に射影して出す（左が正）。自車の横速度は
+        引かない（自車はほぼ線上・縦走行という §28.7 の実測に合わせた近似）。
+        """
+        cfg = self.cfg
+        for rx, ry, rvx, rvy in rivals:
+            wp, s_, lat = self._project(ref, rx, ry)
+            ds = s_ - ego_s
+            if ds < -total_s / 2.0:
+                ds += total_s
+            elif ds > total_s / 2.0:
+                ds -= total_s
+            if abs(ds) > cfg.overlap_active_m:
+                continue
+            g = lat - ego_lat                      # 相手が居る側（左が正）
+            if not (0.3 < abs(g) <= cfg.abeam_guard_lat):
+                continue
+            psi = float(ref.psi[wp])
+            v_lat = -math.sin(psi) * rvx + math.cos(psi) * rvy
+            rate = -math.copysign(1.0, g) * v_lat  # 自車の側へ向かう成分が正
+            if rate < cfg.abeam_close_rate:
+                continue
+            v_along = math.cos(psi) * rvx + math.sin(psi) * rvy
+            cap = max(cfg.abeam_yield_floor, v_along - 0.5)
+            return cap, g, rate
+        return None
 
     @staticmethod
     def _window(ref, wp, dist_m):
@@ -1347,12 +1399,35 @@ class RaceTactics:
                     self.active_sec += dt
                     if room >= need:
                         self.active_room_sec += dt
+                    if self._abeam_side_fixed:
+                        self.abeam_side_sec += dt
                     self._target_offset = want
                     self._ramp(dt)
                     if self.state != self.FREE:
                         self._enter(self.FREE)
                     return (float("inf"), self.offset,
-                            self._diag(None, float("inf"), ["並走回避"]))
+                            self._diag(None, float("inf"),
+                                       ["並走回避" + ("・自車側" if self._abeam_side_fixed else "")]))
+            # 【②検知＋譲り・2026-09-02】§28.7-28.8: 押される側は相手を検知していない
+            # （横 3.4m は probe の lane_halfwidth フィルタの外・lead は横ゲートで落ちる）。
+            # 横 abeam_guard_lat 以内から自車へ寄ってくる（接近率 >= abeam_close_rate）相手が
+            # 縦 ±overlap_active_m に居たら、(a) 線へ戻らず横は今の位置を保持
+            # （占有位置の保持＝新たに壁へ寄せない・安全側） (b) 速度を相手の縦速度 -0.5 に cap
+            # ＝先へ行かせる。cap の下限 abeam_yield_floor で止まらない（罰速度を作らない）。
+            if (cfg.abeam_guard_lat > 0.0 and rivals
+                    and (cfg.abeam_window_sec <= 0.0
+                         or self._clock <= cfg.abeam_window_sec)):
+                thr = self._abeam_threat(ref, ego_s, ego_lat, rivals, total_s)
+                if thr is not None:
+                    cap_y, g_lat, rate = thr
+                    self.abeam_yield_sec += dt
+                    self._target_offset = self.offset
+                    self._ramp(dt)
+                    if self.state != self.FREE:
+                        self._enter(self.FREE)
+                    return (cap_y, self.offset,
+                            self._diag(None, cap_y,
+                                       [f"譲り 横{g_lat:+.1f}m 接近{rate:.1f}m/s"]))
             # 【能動版の被覆率を影で測る・2026-08-24】指令は変えない。
             # ⚠️ 保持版（overlap_hold_m）は `_target_offset` を**書き換えないだけ**
             #    なので、目標が既に 0.0 なら BASE と同一指令＝無処置だった
