@@ -53,3 +53,22 @@ P4 の左掃引（線への復帰）は、我々の戦術層には「予測不�
 1. **予測の差し替え**（相手＝線へ戻る）を P1 の残タスクとして 1 回だけ試す価値あり（介入でなく認知の修正）。
 2. **線の右寄せ（s=30-60）**が §30.6 の「幾何が主因」と文献の定石（幅制約つき raceline）の交点＝**本命**。
 3. ブロック禁止の規則詳細が出たら 2508.20203 の枠組みで読み直す。
+
+## 公式ドキュメントサイトの追加調査（2026-09-03 朝・ai.html の確認から派生）
+
+- **`ai.html`（AI 講座）は End to End 部門向け**。5 モデル（TinyLidarNet/PilotNet/SAC/VLM/VAD）は
+  すべて**カメラか LiDAR が入力**で、S2R 部門の決勝は両方とも使用不可（許可センサ外・`--lidar off --camera off`）。
+  → **直接のヒントなし**。唯一の思想的な収穫: [TinyLidarNet](https://arxiv.org/abs/2410.07447) の
+  「**静的障害物のみの学習で他車の追い越しに汎化**」＝相手を特別扱いしない単純路線でも成立する傍証
+  （ゲーム理論路線の逆側の証言。§30.6 の「介入より認知/幾何」とも整合）。
+- **`specifications/interface.html`** — ★9/13 の /awsim 削除スイッチ設計に直結:
+  - `/awsim/status`（7 要素: sessionTime/lapCount/thisLapTime/section/timeScale/**boostRemaining/isBoosting**）・
+    `/awsim/cmd`（boostCommand 1.0 で発動・再発動は 0.0 に戻してから）・`/awsim/state`
+    （Spawned→Grounded→Ready→**Start**→Finish）は**3 つとも SIM 専用と明記**。
+  - **実機のみ**: `/vehicle/status/actuation_status`（AWSIM では出ない）
+    → stuck_recovery の武装（開始検知）の**実機側の代替ソース候補**。
+- **`competition/kart-finals.html`（実機決勝）は WIP** — 「記載内容はすべて暫定」。
+  今夜のアナウンス 3 点（AWSIM 更新・ブロック禁止・順位基準）の着地先候補。**watch 対象**。
+- `development/development-ideas.html` は初心者向け（制御切替・PP チューニング・stuck_recovery 紹介）。
+  既知の内容だが、**岐阜大チーム製 Trajectory Editor**（lanelet2/線の編集ツール・
+  `simple_trajectory_generator/data` へ出力）の存在は **s=30-60 右寄せ案**の作業で使える可能性。
