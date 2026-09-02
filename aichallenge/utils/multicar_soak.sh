@@ -25,13 +25,13 @@ run_one() { # $1 = ラベル, $2 = ay_max
     local lab=$1 val=$2 RUN LOG start marker
     make down >/dev/null 2>&1
     sleep 8
-    marker=$(mktemp)   # 孤児ディレクトリを掴まないための目印（up より前に作る）
+    marker=$(mktemp) # 孤児ディレクトリを掴まないための目印（up より前に作る）
     # 腕の指定は `VAR=値` を ';' で並べた形（例 "MPPI_COMMIT_BAN=90-120;MPPI_COMMIT_BAN_RIVAL_MIN=0.0"）。
     # 値が数字だけなら従来どおり MPPI_AY_MAX として扱う（後方互換）。
     local envs=()
     if [ "$val" = "-" ]; then
-        :                                   # 既定のまま（base 腕）
-    elif [[ "$val" == *=* ]]; then
+        : # 既定のまま（base 腕）
+    elif [[ $val == *=* ]]; then
         local IFS=';'
         for kv in $val; do envs+=("$kv"); done
     else
@@ -39,7 +39,8 @@ run_one() { # $1 = ラベル, $2 = ay_max
     fi
     env "${envs[@]}" make qualify "CARS=${CARS}" "NPCS=${CARS}" >/dev/null 2>&1
 
-    RUN=""; start=$(date +%s)
+    RUN=""
+    start=$(date +%s)
     while [ -z "$RUN" ]; do
         RUN=$(find output -maxdepth 1 -mindepth 1 -type d \
             -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
@@ -50,7 +51,8 @@ run_one() { # $1 = ラベル, $2 = ay_max
     rm -f "$marker"
     if [ -z "$RUN" ]; then
         echo "  ⚠️ 走行ディレクトリが出来なかった"
-        printf '%s\t?\tay=%s\thz=?\tlaps=?\n' "$lab" "$val" >>"$MANIFEST"; return
+        printf '%s\t?\tay=%s\thz=?\tlaps=?\n' "$lab" "$val" >>"$MANIFEST"
+        return
     fi
     LOG="output/${RUN}/d1/autoware.log"
 
@@ -77,21 +79,21 @@ except Exception:
     print(0,'?')" 2>/dev/null)"
     # ★陽性対照: 禁止帯で見送った秒（全車の最大）。0 なら処置が発火していない。
     local ban
-    ban=$(for dd in output/${RUN}/d*/autoware.log; do
-            grep -ohE '禁止帯 [0-9.]+秒' "$dd" 2>/dev/null | grep -oE '[0-9.]+' | tail -1
-          done | sort -g | tail -1)
+    ban=$(for dd in output/"${RUN}"/d*/autoware.log; do
+        grep -ohE '禁止帯 [0-9.]+秒' "$dd" 2>/dev/null | grep -oE '[0-9.]+' | tail -1
+    done | sort -g | tail -1)
     ban=${ban:-0}
     # ★畳み帯の陽性対照（🛑帯畳み の回数・全車の最大）
     local fold
-    fold=$(for dd in output/${RUN}/d*/autoware.log; do
-             grep -ohE '帯畳み [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
-           done | sort -n | tail -1)
+    fold=$(for dd in output/"${RUN}"/d*/autoware.log; do
+        grep -ohE '帯畳み [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
+    done | sort -n | tail -1)
     fold=${fold:-0}
     # ★幅ゲート（pass_gate_hold）の陽性対照: solve 行の「継続落ち N回」
     local hold
-    hold=$(for dd in output/${RUN}/d*/autoware.log; do
-             grep -ohE '継続落ち [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
-           done | sort -n | tail -1)
+    hold=$(for dd in output/"${RUN}"/d*/autoware.log; do
+        grep -ohE '継続落ち [0-9]+回' "$dd" 2>/dev/null | grep -oE '[0-9]+' | tail -1
+    done | sort -n | tail -1)
     hold=${hold:-0}
     # 陽性対照は処置ごとに列が違うので、いちばん大きい発火量を fold 欄に集約する
     #（禁止帯=秒 / 畳み帯=回 / 幅ゲート=回）。⚠️ 2026-08-28 に列を取り違えて8本捨てた。
@@ -107,7 +109,7 @@ except Exception:
 # ARMS="ラベル=env指定" を ';;' 区切りで並べる。ORDER はラベルの列。
 #   ARMS='base=-;;ban30=MPPI_COMMIT_BAN=30-120;;ban90=MPPI_COMMIT_BAN=90-120;MPPI_COMMIT_BAN_RIVAL_MIN=0.0'
 declare -A ARMDEF
-if [ -n "${ARMS:-}" ]; then
+if [ -n "${ARMS-}" ]; then
     # ⚠️ 腕の区切りは '|'、腕の中の env 区切りは ';'。
     #    `IFS=';;'` は bash では**文字集合**なので ';' と同じになり、腕の定義が壊れる
     #    （ピアが 2026-08-28 に同型の不具合で3腕を完全同一にした）。
@@ -119,11 +121,15 @@ if [ -n "${ARMS:-}" ]; then
     echo "腕の定義:"
     for k in "${!ARMDEF[@]}"; do echo "  $k -> ${ARMDEF[$k]}"; done
 else
-    ARMDEF[new]=15.0; ARMDEF[base]=11.5
+    ARMDEF[new]=15.0
+    ARMDEF[base]=11.5
 fi
 for lab in $ORDER; do
-    v="${ARMDEF[$lab]:-}"
-    [ -z "$v" ] && { echo "不明な腕: $lab"; exit 2; }
+    v="${ARMDEF[$lab]-}"
+    [ -z "$v" ] && {
+        echo "不明な腕: $lab"
+        exit 2
+    }
     run_one "$lab" "$v"
 done
 column -t -s$'\t' "$MANIFEST"

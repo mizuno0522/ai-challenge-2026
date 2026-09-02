@@ -37,7 +37,8 @@ run_one() {
     # ⚠️ **LOG_DIR は1レースで1つ**。渡さないと各車が別々の走行ディレクトリを作り、
     #    d1 の結果が別の場所に出て「結果なし」になる（2026-08-29 に踏んだ）。
     #    Makefile は `LOG_DIR := /output/$(TIMESTAMP)` を全車に配っている。
-    local LD="/output/$(date +%Y%m%d-%H%M%S)"
+    local LD
+    LD="/output/$(date +%Y%m%d-%H%M%S)"
     LOG_DIR="$LD" SIM_MODE="qualify ${CARS}" ROS_DOMAIN_ID=0 \
         docker compose up -d simulator >/dev/null 2>&1
     sleep 5
@@ -54,7 +55,7 @@ run_one() {
     done
     make awsim-request-start >/dev/null 2>&1
 
-    RUN=$(basename "$LD")      # LOG_DIR で決まるので探さない
+    RUN=$(basename "$LD") # LOG_DIR で決まるので探さない
     start=$(date +%s)
     rm -f "$marker"
 
@@ -64,16 +65,20 @@ run_one() {
     local ap1 ap2
     for _ in $(seq 1 10); do
         ap1=$(CMD="env ROS_DOMAIN_ID=1 ros2 param get /mppi_controller ${CTRL_PARAM:-ay_max}" \
-              timeout 90 docker compose run --rm --no-deps autoware-command 2>/dev/null |
-              grep -oE '[0-9]+\.[0-9]+|True|False' | tail -1)
+            timeout 90 docker compose run --rm --no-deps autoware-command 2>/dev/null |
+            grep -oE '[0-9]+\.[0-9]+|True|False' | tail -1)
         [ -n "$ap1" ] && break
         sleep 15
     done
     ap2=$(CMD="env ROS_DOMAIN_ID=2 ros2 param get /mppi_controller ${CTRL_PARAM:-ay_max}" \
-          timeout 90 docker compose run --rm --no-deps autoware-command 2>/dev/null |
-          grep -oE '[0-9]+\.[0-9]+|True|False' | tail -1)
-    ap1=${ap1:-?}; ap2=${ap2:-?}
-    [ -z "$RUN" ] && { echo "  ⚠️ 走行ディレクトリなし"; return; }
+        timeout 90 docker compose run --rm --no-deps autoware-command 2>/dev/null |
+        grep -oE '[0-9]+\.[0-9]+|True|False' | tail -1)
+    ap1=${ap1:-?}
+    ap2=${ap2:-?}
+    [ -z "$RUN" ] && {
+        echo "  ⚠️ 走行ディレクトリなし"
+        return
+    }
     LOG="output/${RUN}/d1/autoware.log"
 
     while true; do
@@ -100,8 +105,11 @@ except Exception: print('0 0')" 2>/dev/null)
 }
 
 for lab in $ORDER; do
-    v="${ARMDEF[$lab]:-}"
-    [ -z "$v" ] && { echo "不明な腕: $lab"; exit 2; }
+    v="${ARMDEF[$lab]-}"
+    [ -z "$v" ] && {
+        echo "不明な腕: $lab"
+        exit 2
+    }
     run_one "$lab" "$v"
 done
 column -t -s$'\t' "$MANIFEST"

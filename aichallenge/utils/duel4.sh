@@ -16,29 +16,39 @@ set -u
 cd "$(dirname "$0")/../.." || exit 1
 
 IFS='|' read -ra _p <<<"${ARMS:?ARMS='名前=env...|名前=env...' を 4 つ指定すること}"
-[ "${#_p[@]}" -eq 4 ] || { echo "ARMS は 4 腕ちょうど必要"; exit 1; }
-NAMES=(); ENVS=()
-for kv in "${_p[@]}"; do NAMES+=("${kv%%=*}"); ENVS+=("${kv#*=}"); done
+[ "${#_p[@]}" -eq 4 ] || {
+    echo "ARMS は 4 腕ちょうど必要"
+    exit 1
+}
+NAMES=()
+ENVS=()
+for kv in "${_p[@]}"; do
+    NAMES+=("${kv%%=*}")
+    ENVS+=("${kv#*=}")
+done
 ROUNDS=${ROUNDS:-3}
 DEADLINE=${DEADLINE:-900}
 MANIFEST=${MANIFEST:-output/duel4.manifest}
 [ -f "$MANIFEST" ] || : >"$MANIFEST"
 echo "manifest: $MANIFEST  腕: ${NAMES[*]}  ラウンド: $ROUNDS"
 
-run_one() {                      # $1 = 回転量（0-3）
+run_one() { # $1 = 回転量（0-3）
     local rot=$1 RUN LD start i slot
     make down >/dev/null 2>&1
     for p in 1 2 3 4; do docker compose -p "$p" down --remove-orphans >/dev/null 2>&1; done
     sleep 8
-    RUN=$(date +%Y%m%d-%H%M%S); LD="/output/${RUN}"; mkdir -p "output/${RUN}"
+    RUN=$(date +%Y%m%d-%H%M%S)
+    LD="/output/${RUN}"
+    mkdir -p "output/${RUN}"
 
     LOG_DIR=$LD SIM_MODE="qualify 4" ROS_DOMAIN_ID=0 docker compose up -d simulator >/dev/null 2>&1
     sleep 5
     local row=""
     for slot in 1 2 3 4; do
-        i=$(( (slot - 1 + rot) % 4 ))
-        ( env ${ENVS[$i]} LOG_DIR=$LD ROS_DOMAIN_ID=$slot RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
-            env -u GHOST_RACELINE docker compose -p "$slot" up -d autoware ) >/dev/null 2>&1
+        i=$(((slot - 1 + rot) % 4))
+        # shellcheck disable=SC2086  # ${ENVS[$i]} は「VAR=値 VAR=値…」の列＝意図的なワード分割（引用すると腕の env が 1 つの代入に潰れる）
+        (env ${ENVS[$i]} LOG_DIR="$LD" ROS_DOMAIN_ID=$slot RECORD_ROSBAG=true RUN_MODE=awsim-no-viz \
+            env -u GHOST_RACELINE docker compose -p "$slot" up -d autoware) >/dev/null 2>&1
         row+=$'\t'"d${slot}=${NAMES[$i]}"
     done
     sleep 25
@@ -50,13 +60,14 @@ run_one() {                      # $1 = 回転量（0-3）
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
         sleep 15
     done
-    sleep 10; make down >/dev/null 2>&1
+    sleep 10
+    make down >/dev/null 2>&1
 
     local hz=""
     for slot in 1 2 3 4; do
         local h
-        h=$(grep -oE 'Ave: [0-9.]+ Hz' "output/${RUN}/d${slot}/autoware.log" 2>/dev/null \
-            | grep -oE '[0-9.]+' | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
+        h=$(grep -oE 'Ave: [0-9.]+ Hz' "output/${RUN}/d${slot}/autoware.log" 2>/dev/null |
+            grep -oE '[0-9.]+' | sort -n | awk '{a[NR]=$1} END{if(NR)printf "%.1f", a[int((NR+1)/2)]}')
         hz+="${h:-?} "
     done
     printf 'rot%s\t%s%s\thz=%s\n' "$rot" "$RUN" "$row" "$hz" >>"$MANIFEST"
@@ -81,7 +92,7 @@ for pos, r in enumerate(res, 1):
 PY
 }
 
-for r in $(seq 1 "$ROUNDS"); do
+for _ in $(seq 1 "$ROUNDS"); do
     for rot in 0 1 2 3; do run_one "$rot"; done
 done
 echo "duel4 done"

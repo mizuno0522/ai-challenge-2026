@@ -40,7 +40,8 @@ run_one() { # $1 = ラベル, $2 = ay_max
     MPPI_AY_MAX="$val" make overtake-ab RIVAL_SIMPLE=true \
         "RIVAL_GHOST=${GHOST}" "RIVAL_VMAX=${VMAX}" >/dev/null 2>&1
 
-    RUN=""; start=$(date +%s)
+    RUN=""
+    start=$(date +%s)
     while [ -z "$RUN" ]; do
         RUN=$(find output -maxdepth 1 -mindepth 1 -type d \
             -name '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]' \
@@ -49,7 +50,10 @@ run_one() { # $1 = ラベル, $2 = ay_max
         [ -z "$RUN" ] && sleep 10
     done
     rm -f "$marker"
-    [ -z "$RUN" ] && { echo "  ⚠️ 走行ディレクトリなし"; return; }
+    [ -z "$RUN" ] && {
+        echo "  ⚠️ 走行ディレクトリなし"
+        return
+    }
     LOG="output/${RUN}/d1/autoware.log"
 
     while true; do
@@ -96,7 +100,10 @@ for lab in $ORDER; do
     case "$lab" in
     new) run_one new 15.0 ;;
     base) run_one base 11.5 ;;
-    *) echo "不明: $lab"; exit 2 ;;
+    *)
+        echo "不明: $lab"
+        exit 2
+        ;;
     esac
 done
 column -t -s$'\t' "$MANIFEST"

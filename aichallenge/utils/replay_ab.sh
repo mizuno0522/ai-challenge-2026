@@ -21,14 +21,17 @@ AB_OFF=${AB_OFF:-0.0}
 AB_ON=${AB_ON:-10.0}
 AB_LABEL=${AB_LABEL:-ON}
 NPZ=${NPZ:-/output/race49_rivals.npz}
-STARTAT=${STARTAT:-292}      # 窓の中央（記録 t=305.3-326.7 の中心 316 に自車の通過を載せる）
+STARTAT=${STARTAT:-292} # 窓の中央（記録 t=305.3-326.7 の中心 316 に自車の通過を載せる）
 TO=${TO:-240}
 # ⚠️【2026-08-24】`output/` は利用者のディスク整理で消える。npz が消えると**他車ゼロの
 #    単独走行**になり、しかも当時は再生の出力を捨てていたので**無言で12本を失った**。
 #    原本は退避先に置き、毎回コピーしてから始める。
 ASSET=${ASSET:-/home/mizuno/aichallenge-archive/_assets/race49_rivals.npz}
 if [ ! -f "output/$(basename "$ASSET")" ]; then
-    cp -a "$ASSET" output/ || { echo "❌ npz が無い: $ASSET" >&2; exit 1; }
+    cp -a "$ASSET" output/ || {
+        echo "❌ npz が無い: $ASSET" >&2
+        exit 1
+    }
     echo "npz を復元した: output/$(basename "$ASSET")"
 fi
 cp -a aichallenge/utils/replay_rivals.py output/ 2>/dev/null
@@ -106,17 +109,25 @@ except Exception: print(-1)" 2>/dev/null)
     else BAD=0; fi
     local sw
     sw=$(free -m | awk '/^Swap:/{print $3}')
-    [ "${sw:-0}" -gt 500 ] && { echo "❌ swap ${sw}MB。中断する" >&2; BAD=9; }
+    [ "${sw:-0}" -gt 500 ] && {
+        echo "❌ swap ${sw}MB。中断する" >&2
+        BAD=9
+    }
 }
 
 for i in $(seq 1 "$RACES"); do
     if [ $((i % 2)) -eq 1 ]; then
-        race "$AB_OFF" BASE; [ "$BAD" -ge 2 ] && break
-        race "$AB_ON" "$AB_LABEL"; [ "$BAD" -ge 2 ] && break
+        race "$AB_OFF" BASE
+        [ "$BAD" -ge 2 ] && break
+        race "$AB_ON" "$AB_LABEL"
+        [ "$BAD" -ge 2 ] && break
     else
-        race "$AB_ON" "$AB_LABEL"; [ "$BAD" -ge 2 ] && break
-        race "$AB_OFF" BASE; [ "$BAD" -ge 2 ] && break
+        race "$AB_ON" "$AB_LABEL"
+        [ "$BAD" -ge 2 ] && break
+        race "$AB_OFF" BASE
+        [ "$BAD" -ge 2 ] && break
     fi
 done
 [ "$BAD" -ge 2 ] && echo "❌ 劣化のため中断した（Hz/swap）" >&2
-echo "=== 完了 ==="; cat "$MAN"
+echo "=== 完了 ==="
+cat "$MAN"

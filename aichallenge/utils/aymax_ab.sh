@@ -23,12 +23,12 @@ cd "$(dirname "$0")/../.." || exit 1
 
 VAL_A=${VAL_A:-11.5}
 VAL_B=${VAL_B:-15.0}
-PAIRS=${PAIRS:-2}          # ABBA を何回並べるか
+PAIRS=${PAIRS:-2} # ABBA を何回並べるか
 # 途中から再開したいとき用。既定は空＝PAIRS 回の ABBA を組む。
 # 例: 5本目まで済んでいるなら ORDER="B B A" で並びが揃う。
-ORDER=${ORDER:-}
+ORDER=${ORDER-}
 SKIP_LOAD_WAIT=${SKIP_LOAD_WAIT:-0}
-DEADLINE=${DEADLINE:-780}  # eval のタイムアウト 600秒 + 起動
+DEADLINE=${DEADLINE:-780} # eval のタイムアウト 600秒 + 起動
 SETTLE=${SETTLE:-20}
 NODE=${NODE:-/mppi_controller}
 STAMP=$(date +%Y%m%d-%H%M%S)
@@ -130,14 +130,19 @@ if [ -n "$ORDER" ]; then
         case "$lab" in
         A) run_one A "$VAL_A" ;;
         B) run_one B "$VAL_B" ;;
-        *) echo "  ⚠️ 不明なラベル: $lab（A か B）"; exit 2 ;;
+        *)
+            echo "  ⚠️ 不明なラベル: $lab（A か B）"
+            exit 2
+            ;;
         esac
     done
 else
     for i in $(seq 1 "$PAIRS"); do
         echo "=== ABBA $i/$PAIRS"
-        run_one A "$VAL_A"; run_one B "$VAL_B"
-        run_one B "$VAL_B"; run_one A "$VAL_A"
+        run_one A "$VAL_A"
+        run_one B "$VAL_B"
+        run_one B "$VAL_B"
+        run_one A "$VAL_A"
     done
 fi
 

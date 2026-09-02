@@ -81,6 +81,7 @@ if [ "$stray" -gt 0 ]; then
     echo "   → docker ps -aq | xargs -r docker rm -f && make down（それでも残れば kill）" >&2
     fail=1
 fi
+# shellcheck disable=SC2009  # ゾンビは状態(stat)でしか数えられず pgrep では拾えない
 z=$(ps -eo stat= 2>/dev/null | grep -c '^Z')
 if [ "${z:-0}" -gt 0 ]; then
     echo "⚠️ ゾンビ(Z)プロセスが $z 個。親が待っていない＝どこかの待ちループが壊れている" >&2

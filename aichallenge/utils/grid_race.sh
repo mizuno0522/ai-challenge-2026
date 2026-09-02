@@ -34,13 +34,13 @@ RACES=${RACES:-4}
 # （もう片方が止める）組がある。AB_VAR2 を指定すると腕ごとに2つ同時に切り替える。
 # 例: AB_VAR=MPPI_R_SAFE_LAT AB_OFF=1.8 AB_ON=1.45 \
 #     AB_VAR2=MPPI_PASS_CLEAR AB_OFF2=1.7 AB_ON2=1.45
-AB_VAR2=${AB_VAR2:-}
-AB_OFF2=${AB_OFF2:-}
-AB_ON2=${AB_ON2:-}
+AB_VAR2=${AB_VAR2-}
+AB_OFF2=${AB_OFF2-}
+AB_ON2=${AB_ON2-}
 AB_VAR=${AB_VAR:-MPPI_SIDE_SWAP_RESPECTS_RIVAL}
 AB_OFF=${AB_OFF:-false}
 AB_ON=${AB_ON:-true}
-AB_LABEL=${AB_LABEL:-ON}   # manifest の腕名。BASE と対にする
+AB_LABEL=${AB_LABEL:-ON} # manifest の腕名。BASE と対にする
 MAN="output/grid_$(date +%Y%m%d-%H%M%S).manifest"
 : >"$MAN"
 echo "manifest: $MAN  (RACES=$RACES $AB_VAR: $AB_OFF vs $AB_ON)"
