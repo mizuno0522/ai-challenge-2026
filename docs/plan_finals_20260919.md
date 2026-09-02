@@ -103,7 +103,7 @@ CI も修復済み（pre-commit 全フック green・`3795580`。colcon のメ�
 
 **計画への影響**:
 1. **9/13（土）夜までに「実機用 tar」を確定**（P2 完了時点の最良）。P3 統合（9/14-9/16）の成果は
-   **実機には載らない**。SIM 用は従来どおり 9/16 凍結・9/19 当日ダウンロード。
+   **実機には載らない**。~~SIM 用は 9/16 凍結~~ → **Q&A（§0.4b）で 9/13 夜の同一 tar に一本化**。
 2. **`/awsim` 依存の削除スイッチが要る**: `boost_supervisor.py`（/awsim/status・/awsim/cmd）・
    `stuck_recovery.py`（/awsim/state で開始検知）・`mpc_controller.py`（/awsim/status）の **5 ファイル**。
    launch の env 切替で外せる形にする（9/13 まで・見積り半日）。
