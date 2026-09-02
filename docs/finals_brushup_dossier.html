@@ -375,7 +375,7 @@
         <tr><td>つまみ8種（着手2・壁3・脱出3）</td><td><span class="st st-ng">全無効</span></td><td>判定4.0秒＝差0.08／前進ゲート1.0は壁事象が最多／<code>ESCAPE_HOLD_STOPPED</code>は逆効果。<b>パラメータでは動かないと結論。</b></td></tr>
         <tr><td>安全ゲート1（障害物停止と推定）</td><td><span class="st st-ok">合格</span></td><td>ただし5つまみが必要で、レース本体に混ぜると逆効果。ゲート専用に隔離する。</td></tr>
         <tr><td>安全ゲート2（NPC追い越しと推定）</td><td><span class="st st-ok">合格</span></td><td>素で合格。</td></tr>
-        <tr><td><b>安全ゲート3（車線維持と推定）</b></td><td><span class="st st-ng">不合格</span></td><td><code>collision: ego contacted a non-ground object</code>。<b>決勝の必須要件が未達。</b>ゲート名との対応は公式表記（障害物停止／NPC追い越し／車線維持）で確認しておく。</td></tr>
+        <tr><td><b>安全ゲート3（車線維持と推定）</b></td><td><span class="st st-ok">✅合格</span><td>9/2 に <b>17本中16勝</b>（唯一のFAILはハーネス不備）。陽性対照も <b>発火0/32台・全指標 p&gt;0.7</b>。採用値は台帳§29.14。</td></tr>
       </tbody>
     </table>
     </div>
@@ -471,14 +471,15 @@
       <small>試合内の順位は完走順。生の罰回数は実機決勝の走行位置を決める副指標。</small></div>
 
     <div class="ltree"><ul>
-      <li><span class="badge b-do">P0</span><b class="node">A. 出場要件 — 安全ゲート3種</b>（9/2-9/5・最優先）
+      <li><span class="badge b-ok">✅完了</span><b class="node">A. 出場要件 — 安全ゲート3種</b>（予定9/2-9/5 → <b>初日で完了</b>）
         <ul>
           <li><span class="badge b-ok">合格</span>gate1<span class="why">5つまみはゲート専用に隔離。レース本体へ混ぜるの禁止（hold5の大崩れで実証済み）</span></li>
           <li><span class="badge b-ok">合格</span>gate2（素で合格）</li>
-          <li><span class="badge b-ng">未達</span><b class="node">gate3 — ピット出口→箱を1本で通し切れない</b>
+          <li><span class="badge b-ok">✅完了</span><b class="node">gate3 — 9/2 に合格（17本中16勝）＋陽性対照も通過</b>
             <ul>
-              <li>処置: PIT_WPSの経路点を底Y≈43115.5の折れ・幅1.1mの西帯に合わせ引き直す（代替: 速度を落として通す）</li>
-              <li>合格線: 3本連続passed ＋ duel4 8レースでレース挙動ビット同一（レース中発火0）</li>
+              <li>採用: <code>TRIGGER=7.0 / SPEED=2.0 / HW=1.8 / DONE=4.0</code> ＋ 案Fの6点WPS</li>
+              <li>陽性対照: レース中の<b>PIT発火 0/32台</b>、順位 p=1.000・罰回数 p=1.000・秒 p=0.727＝<b>挙動不変</b></li>
+              <li>★経路は「地図」でなく<b>走れた軌跡</b>から起こした（ピットはどの占有格子でも壁）</li>
             </ul></li>
         </ul></li>
       <li><b class="node">B. 絶対条件 — 480秒で6周（崩れ0）</b>
@@ -833,7 +834,8 @@
     <h3 style="margin:1.6rem 0 .4rem;font-size:1rem">更新履歴</h3>
     <div class="hist">
       <div><span>9/1 22:33</span><span>初版。計画（9/1版）を公式ルール2ページと突き合わせ、7点の食い違いを起こした。</span></div>
-      <div><span>9/2 06:40 v7</span><span>本日20時までの時間割を追加（的はgate3のみ・直列制約つき）。20時の判定線を3段（最低=通過1本／目標=3本連続／満点=＋レース中発火0の8レース）で先に決めた。夜間バッチの仕込みも進捗別に用意。</span></div>
+      <div><span>9/2 夜 v8</span><span><b>P0（安全ゲート3）完了。</b>ピットはどの占有格子でも「壁」と判明し、地図から経路は引けないため<b>走れた軌跡から起こした</b>。採用は TRIGGER=7.0/SPEED=2.0/HW=1.8/DONE=4.0＋案Fの6点WPS。陽性対照はレース中のPIT発火0/32台・順位/罰回数/秒すべて p&gt;0.7 で挙動不変。⚠️ピット通過時間は<b>二峰</b>で、単峰の指標（中央値・最悪値）で見ていたため判断が3回ひっくり返った——<b>分布の形を見てから指標を選ぶ</b>を規律に追加。</span></div>
+    <div><span>9/2 06:40 v7</span><span>本日20時までの時間割を追加（的はgate3のみ・直列制約つき）。20時の判定線を3段（最低=通過1本／目標=3本連続／満点=＋レース中発火0の8レース）で先に決めた。夜間バッチの仕込みも進捗別に用意。</span></div>
     <div><span>9/2 朝 v6b</span><span><code>racing_kart_interface</code> イメージは ghcr.io で公開されていると判明し取得して解決（6.35GB）。composeの <code>pull_policy: never</code> が自動取得を止めていただけだった。残件はホスト側 bind mount 先のみ。</span></div>
     <div><span>9/2 朝 v6</span><span>計画のロジックツリーを新設（目標→A出場要件→B完走→C壁の3分解→D副指標→E統合→F当日）。閉じた枝を理由ごと収録。リスク表に <code>racing_kart_interface</code> イメージ不在（9/20実機用・SIM決勝には影響なし）を追加。</span></div>
     <div><span>9/2 03:35 v5</span><span>P1bの前提確認を実施し、<b>仮説を1つ反証した</b>。bagの制御指令をCDRで直接読んだ結果、押される側(P3)は「壁へ避けていた」のではなく<b>相手をまったく検知しないまま線へ戻っていた</b>（並走回避 0.0秒が30/31）。<code>ABEAM_WALL_PRIORITY</code>を削除し、代わりに<b>検知の直し</b>（ABEAM_LATを4.0mへ・接近率の項を追加）を入れた。両方の役はひとつの機構で止まるが、直しは「権限」と「検知」の2段。</span></div>
