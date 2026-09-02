@@ -454,7 +454,10 @@ P2 へ移る。[[finals_4car_knobs_are_all_dead]] を繰り返さないため、
 
 - 台帳: `docs/issue_tree_traffic_loss.md`（§26-27 が決勝の土俵の結果）
 - 仕様: `docs/spec/mppi-controller.md`（末尾に「決勝（4 台）で分かっていること」）
-- **共有用ドシエ**: `~/ダウンロード/finals_brushup_dossier.html`（複製 `docs/finals_brushup_dossier.html`・アーティファクト https://claude.ai/code/artifact/5cbc3048-b594-43e4-b797-8370d24a412c ）。
+- **共有用ドシエ**: `~/ダウンロード/finals_brushup_dossier.html`（複製 `docs/finals_brushup_dossier.html`）。
+  - 編集用アーティファクト: https://claude.ai/code/artifact/5cbc3048-b594-43e4-b797-8370d24a412c
+  - **チーム共有用の公開リンク（09-02 公開設定）**: https://claude.ai/public/artifacts/63a19aad-3776-4f5c-9cbc-d78d10aa007b
+    ⚠️ 公開＝リンクを知っていれば誰でも読める。**採用パラメータや戦術が載っているので、リンクはチーム内に留める**。
   **実験のたびに更新**し、**効かなかった施策とその効果量**を必ず残す。
 
 ---
