@@ -1812,3 +1812,43 @@ python3 aichallenge/utils/reopt_line.py --base env/final_ver3/traj_mincurv_t48.c
 - **曲率はむしろ下がる**（0.065 → 0.033/0.006）＝ 直線区間なので追従は軽くなる方向。
   [[racing_line_opt2_20260730]] の「壁から離すと S 字の曲率が上がって追従が重くなる」問題は起きない。
 - 窓外の移動は 0.11 m（taper のぶん）・周長 +0.9-1.0 m。
+
+### 31.3 ⚠️ ハーネスの罠 7 号: 新規 csv は install に symlink が無く、ノードが即死する
+
+煙試験 1 本目が **0 周**。原因は `install` が **per-file symlink** で、
+**新しく作った csv は張られていない**こと（[[eval_image_must_be_baked_from_shared_checkout]] の
+「新規モジュールは symlink を足す」と同型・今度はデータファイルで踏んだ）。
+
+    ERROR simple_trajectory_generator: File does not exist: .../data/traj_start_f29_final_ver3.csv
+      → terminate called ... process has died（exit -6）
+    ERROR bt_navigator: Failed to open corridor_csv: .../env/final_ver3/corridor_start_f29.csv
+
+→ **線を足したら 4 本 symlink を張る**（コンテナ内の絶対パスで張ること）:
+
+```
+ln -sf /aichallenge/workspace/src/.../simple_trajectory_generator/data/<line>_final_ver3.csv \
+       aichallenge/workspace/install/simple_trajectory_generator/share/simple_trajectory_generator/data/
+ln -sf /aichallenge/workspace/src/.../multi_purpose_mpc_ros/env/final_ver3/<corridor>.csv \
+       aichallenge/workspace/install/multi_purpose_mpc_ros/share/multi_purpose_mpc_ros/env/final_ver3/
+```
+
+⚠️ **提出 tar を作るときも同じ**。新規 csv が tar に入っていても install に symlink が無ければ
+本番で同じ即死をする。**9/13 の tar 確定時に必ず確認する**（まっさら環境のビルドで検出される想定だが、
+per-file symlink 方式では colcon build が張り直すので、ローカル検証時は手で張る必要がある）。
+
+### 31.4 煙試験 合格（09-03 06:40）— 右寄せ線は清走を壊さない
+
+`GHOST_RACELINE=traj_start_f29_final_ver3.csv MPPI_CORRIDOR=corridor_start_f29.csv` で単独 eval 1 本:
+
+| | 右寄せ f29 | 基線（現行 t48・直近 5 本） |
+|---|---|---|
+| 周回 / 罰 | **6 周 / 0** | 6 周 / 0 |
+| 総秒 | **262.5** | 268.2 / 268.4 / 270.2 / 271.1 / 277.3 |
+| 最速ラップ | 43.2 | 42.0 - 43.6 |
+
+**周長が +0.9 m 伸びても総秒は悪化しない**（むしろ直近 5 本より速い＝雑音の範囲だが、
+少なくとも「線を右へ寄せた代償」は見えない）。§31.2 の予測（直線区間なので曲率が下がり追従が軽くなる）と整合。
+
+→ A/B（`base` 対 `f29` × 16 レース・4 腕ラテン方格）を 06:44 起動。
+判定は事前登録: **①発進 0-15 秒の壁が半減**（現状 54 件/48 レース＝1.13 件/レース → 0.56 以下）
+→ ②完走順 → ③生の罰回数 → ④総秒。

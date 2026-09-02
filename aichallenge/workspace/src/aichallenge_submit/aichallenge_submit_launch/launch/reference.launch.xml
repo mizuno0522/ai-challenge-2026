@@ -291,8 +291,11 @@
              traj_mincurv_opt; corridor.csv goes with the original traj_mincurv;
              corridor_t48.csv goes with traj_mincurv_t48 (2026-08-07, T4/T8 を壁から
              離した版)。make_corridor.py で再生成すること。 -->
+        <!-- 【線を差し替えたら corridor も対で・2026-09-03・§31】MPPI_CORRIDOR で env 切替
+             （既定 corridor_t48.csv ＝ 現行線と対）。線だけ替えると別の線で測った幅で
+             オフセットをクランプする＝壁へ寄せる事故になる。 -->
         <param name="corridor_csv"
-               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/corridor_t48.csv"/>
+               value="$(find-pkg-share multi_purpose_mpc_ros)/env/final_ver3/$(env MPPI_CORRIDOR corridor_t48.csv)"/>
         <!-- 【collision_guard・2026-08-03】前方車までの距離に比例した速度上限。
              0 で無効（既定）。連勝中の提出構成を変えないため明示的に有効化する。
              勝っているチームの collision_guard_node と同じ考え方で、実測では
