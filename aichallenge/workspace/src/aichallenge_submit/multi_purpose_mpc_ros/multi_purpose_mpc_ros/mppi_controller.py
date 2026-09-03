@@ -432,6 +432,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 1 位チームは 4 秒で検知・空きの方へ 2 m・最大 3 回。ghost の停止版で復帰秒を測って決める。
         self.REVERSE_MAX_DISTANCE = float(self.declare_parameter("escape_rev_dist_m", 3.0).value)
         self.REVERSE_DIST_CAP = float(self.declare_parameter("escape_rev_cap_m", 5.0).value)
+        # ★後退の後方確認（§41・2026-09-03 のルール変更）。既定 0.0 ＝ OFF で従来と同一。
+        # 1.0 以上にすると、後方 escape_rear_guard_m 以内に車が居るときだけ
+        # 「当たる手前まで」に後退距離を切り詰める（居ないときは一字一句従来どおり）。
+        self.ESCAPE_REAR_GUARD_M = float(
+            self.declare_parameter("escape_rear_guard_m", 0.0).value)
+        self.ESCAPE_REAR_MIN_M = float(
+            self.declare_parameter("escape_rear_min_m", 0.3).value)
         # ★停止保持（安全ゲート 1）の距離[m]。0.0 で無効（既定・従来と同一）
         self._escape_hold_stopped_m = float(
             self.declare_parameter("escape_hold_stopped_m", 0.0).value)

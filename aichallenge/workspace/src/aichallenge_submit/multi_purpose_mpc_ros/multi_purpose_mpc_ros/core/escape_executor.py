@@ -57,6 +57,24 @@ class EscapeExecutorMixin:
     # 弱いため停止状態から1秒では 0.5m しか下がれない、の組み合わせ。直後の前進フェーズは
     # 実測 0.00〜0.03m しか進まず元の位置へ嵌まり直していた。
     # 速度と時間上限を上げ、壁から確実に離れる距離（=距離上限側）で終わるようにする。
+    # 【★後退の後方確認・2026-09-03】運営アナウンスで **後退して接触すると CRASH(P1)**
+    # になった（台帳 §41）。それまで我々は**後方を一度も見ていない**:
+    # `stuck_recovery._blocked_by_rival` は `0.0 < lon` ＝前方だけで、後退の前に後ろを
+    # 見る処理はここにも無かった。実測（後退 59 回）でも「後方の空きへ向かったのは 0%」。
+    #
+    # ⚠️ **やってはいけないのは「後退を減らすこと」**。前科がある(2026-08-18):
+    # 必要な後退を削って(5.1→1.6m)楔を作った。利用者の大前提も「臆病化・チキン化は負け」。
+    # よってここでやるのは**距離を空いているぶんに切り詰める**だけ:
+    #     許す後退距離 = 後方の相手までの中心間距離 − REAR_CONTACT_M
+    # 後方に誰も居なければ従来と一字一句同じ。居るときだけ、当たる手前で止まる。
+    # 切り詰めた結果 ESCAPE_REAR_MIN_M も取れないなら、**止まるのではなく前進へ振り替える**
+    # （凍結は楔の作り方そのもの・[[escape_forward_gate_latches_with_heading_abort]]）。
+    #
+    # 既定 0.0 ＝ OFF（従来と完全に同一）。
+    ESCAPE_REAR_GUARD_M = 0.0   # 後方を見る半径 [m]。0 で無効
+    REAR_CONTACT_M = 1.85       # 接触が起きる中心間距離（実測・[[abeam_stall_is_contact_penalty]]）
+    REAR_LAT_M = 1.3            # この横幅に居る相手だけ後方の障害とみなす
+    ESCAPE_REAR_MIN_M = 0.3     # これ未満しか下がれないなら後退せず前進へ振り替える
     REVERSE_SPEED = 1.5        # m/s, magnitude (the REVERSE gear gives the direction)
     REVERSE_ACCEL = 1.37       # m/s^2, magnitude (vehicle.yaml の maxAcceleration と同値)
     # 【2026-07-29 実測でさらに見直し】上限2.0mでは壁から抜けきれず、同じ場所で
@@ -244,6 +262,10 @@ class EscapeExecutorMixin:
         self._fwd_shadow_n = 0            # 影計測: 前進相の数
         self._fwd_shadow_stall = 0        # 影計測: そのうち空振りだった数
         self._reverse_peak_speed = 0.0
+        # ★後方確認の帳簿（陽性対照・§41）。切り詰めが一度も起きなければ機構は不活性。
+        self._rear_clipped = False
+        self._rear_clip_count = 0
+        self._rear_flip_count = 0
         # 前進相で「実際に前へ出る」のを待つ猶予の期限（ESCAPE_FWD_LAUNCH_* 参照）。
         self._fwd_launch_until: Optional[rclpy.time.Time] = None
         # 実行中の動作がどちらの向きだったか。_escape_direction が途中で反転したことを
@@ -311,6 +333,41 @@ class EscapeExecutorMixin:
                 and self.get_clock().now() < self._fwd_stall_rev_until):
             self._escape_direction = -1.0
         self._reverse_steer = float(msg.data[1])
+
+    def _rear_gap(self, pose) -> Optional[float]:
+        """真後ろ（車体座標で lon<0・|lat|<=REAR_LAT_M）に居る相手までの中心間距離。
+
+        宿主が `_rivals`（(x, y, ...) の並び）を持っているときだけ働く。
+        持っていない／誰も居ないなら None ＝「後方は空き」＝従来どおり。
+        ⚠️ 横は**車体座標**で測る（参照線基準は継ぎ目で壊れる・
+        [[lateral_separation_meter_must_be_body_frame]]）。
+        """
+        rivals = getattr(self, "_rivals", None)
+        if not rivals or pose is None:
+            return None
+        yaw = float(getattr(pose, "theta", 0.0))
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        best = None
+        for r in rivals:
+            rx, ry = float(r[0]), float(r[1])
+            dx, dy = rx - pose.x, ry - pose.y
+            lon = c * dx + s_ * dy
+            lat = -s_ * dx + c * dy
+            if lon >= 0.0 or abs(lat) > self.REAR_LAT_M:
+                continue
+            d = math.hypot(lon, lat)
+            if d <= self.ESCAPE_REAR_GUARD_M and (best is None or d < best):
+                best = d
+        return best
+
+    def _rear_allowed_dist(self, pose) -> Optional[float]:
+        """後方の相手を踏まえて許せる後退距離。None ＝ 制限なし（従来どおり）。"""
+        if self.ESCAPE_REAR_GUARD_M <= 0.0:
+            return None
+        gap = self._rear_gap(pose)
+        if gap is None:
+            return None
+        return max(0.0, gap - self.REAR_CONTACT_M)
 
     def _publish_gear(self, command: int) -> None:
         # セレクタを挟む構成では発行者をセレクタ1つに絞る。3つが出していると
@@ -592,6 +649,16 @@ class EscapeExecutorMixin:
                 # 後退側だけ、連続失敗回数に応じて上限を伸ばす。前進側は従来どおり。
                 grow = 1.0 + self.REVERSE_DIST_ESCALATE * float(self._escape_streak)
                 rev_d = min(self.REVERSE_MAX_DISTANCE * grow, self.REVERSE_DIST_CAP)
+                # ★後方の相手までで切り詰める（居なければ None＝従来と同じ値のまま）
+                rear_d = self._rear_allowed_dist(pose)
+                if rear_d is not None and rear_d < rev_d:
+                    if not self._rear_clipped:
+                        self._rear_clipped = True
+                        self._rear_clip_count += 1
+                        self.get_logger().warn(
+                            f"🚸後方に車。後退を {rev_d:.2f}m → {rear_d:.2f}m へ切り詰める"
+                            f"（累計 {self._rear_clip_count} 回）")
+                    rev_d = rear_d
                 # 距離で終わらせたいので、時間側もその距離を走り切れる長さにする
                 # （AWSIM の後退は 1.39m/s 頭打ち。余裕を 0.6s 持たせる）。
                 rev_t = max(self.REVERSE_MAX_DURATION, rev_d / 1.39 + 0.6)
@@ -668,6 +735,20 @@ class EscapeExecutorMixin:
             self._escape_streak += 1
         else:
             self._escape_streak = 0
+        # ★後退で始まる脱出は、後方に車が居るなら**前進へ振り替える**（§41）。
+        # 「止める」ではないのが肝: 凍結は楔の作り方そのもの
+        # （[[escape_forward_gate_latches_with_heading_abort]]）。下がれる余地が
+        # ESCAPE_REAR_MIN_M も無いときだけ向きを変え、あとは距離の切り詰めで足りる。
+        if self._escape_direction < 0:
+            rear_d = self._rear_allowed_dist(pose)
+            if rear_d is not None and rear_d < self.ESCAPE_REAR_MIN_M:
+                self._escape_direction = 1.0
+                self._rear_flip_count += 1
+                self.get_logger().warn(
+                    f"🚸後方に車（下がれるのは {rear_d:.2f}m < "
+                    f"{self.ESCAPE_REAR_MIN_M}m）。後退でなく前進で始める"
+                    f"（累計 {self._rear_flip_count} 回）")
+        self._rear_clipped = False
         self._reverse_active = True
         self._escape_active_direction = self._escape_direction
         self._reverse_started_at = now

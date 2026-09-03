@@ -581,7 +581,35 @@ publish している。shibuya は +4.23（r = 0.507）で本物の目標を出�
 
 ## 脱出の後退距離（M3 候補・既定は従来値）
 
-`escape_rev_dist_m`（3.0）・`escape_rev_cap_m`（5.0）を env `ESCAPE_REV_DIST`/`ESCAPE_REV_CAP` で振れる。1 位チームの「4 秒で検知・空きの方へ 2 m・最大 3 回」の写しを ghost 停止版（`RIVAL_VMAX=0`）で復帰秒/事象で測る（analysis §21）。
+`escape_rev_dist_m`（3.0）・`escape_rev_cap_m`（5.0）を env `ESCAPE_REV_DIST`/`ESCAPE_REV_CAP` で振れる。
+
+#### ★後退の後方確認 — `escape_rear_guard_m` / `escape_rear_min_m`（2026-09-03 新設・既定 OFF）
+
+| つまみ | env | 既定 | 意味 |
+|---|---|---|---|
+| `escape_rear_guard_m` | `ESCAPE_REAR_GUARD` | **0.0（OFF）** | 後方を見る半径 [m]。0 なら従来と一字一句同じ |
+| `escape_rear_min_m` | `ESCAPE_REAR_MIN` | 0.3 | これ未満しか下がれないなら後退せず**前進へ振り替える** |
+
+**背景**: 運営アナウンス（2026-09-03）で **後退して接触すると CRASH(P1)** になった（台帳 §41）。
+それまで我々は後方を一度も見ていない — `stuck_recovery._blocked_by_rival` は `0.0 < lon` ＝前方だけで、
+`escape_executor` 側にも後方確認は無かった。実測でも「後退 59 回のうち後方の空きへ向かったのは **0%**」。
+
+**設計（何をしないかが肝）**:
+- ❌ **後退を減らさない。** 前科がある — 必要な後退を削って（5.1→1.6 m）楔を作った。
+  利用者の大前提も「臆病化・チキン化は負け」。
+- ⭕ **距離を空いているぶんに切り詰めるだけ**: `許す後退距離 = 後方の中心間距離 − 1.85 m`。
+  後方に誰も居なければ `None` を返して従来どおり。
+- ⭕ 下がれる余地が `escape_rear_min_m` も無いときは **止めずに前進へ振り替える**
+  （凍結は楔の作り方そのもの）。
+
+**横は車体座標で測る**（参照線基準は継ぎ目で壊れる）。宿主が `_rivals` を持たない構成でも安全に無効。
+
+**判定順（事前登録）**: ① 危険秒 → 0（機構）→ ② **後退の総距離・回数が減らない**（臆病化していない）
+→ ③ 完走順 → ④ 総秒。**② が主指標と同格**で、② が落ちたら不採用。
+
+**陽性対照**: `_rear_clip_count` / `_rear_flip_count`。ON にして 0 回なら機構は不活性
+（[[positive_control_not_firing_count]]）。曝露は `aichallenge/utils/reverse_risk.py` で測る。
+1 位チームの「4 秒で検知・空きの方へ 2 m・最大 3 回」の写しを ghost 停止版（`RIVAL_VMAX=0`）で復帰秒/事象で測る（analysis §21）。
 
 
 ---
