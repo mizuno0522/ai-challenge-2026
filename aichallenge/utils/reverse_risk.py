@@ -23,7 +23,8 @@ from mcap_ros2.decoder import DecoderFactory
 
 ROOT = "/home/mizuno/aichallenge-racingkart"
 REVERSE = 20          # autoware_auto_vehicle_msgs/GearCommand.REVERSE
-REAR_R = 3.0          # 後方の危険半径 [m]（車長 1.6 + 余裕）
+REAR_R = 3.0          # 後方の観測半径 [m]（車長 1.6 + 余裕）
+CONTACT_R = 1.85      # 接触が起きる中心間距離（実測・[[abeam_stall_is_contact_penalty]]）
 
 
 def read_bag(bagdir):
@@ -75,12 +76,15 @@ def analyse(bagdir):
     rev_sec = danger_sec = 0.0
     nearest = 9e9
     bouts = 0
+    hits = 0            # ★接触距離を割った後退の回数 ＝ 新ルールで増える CRASH の件数
+    bout_hit = False
     prev = False
     for i in range(len(gt) - 1):
         dt = min(gt[i + 1] - gt[i], 0.2)
         is_rev = gc[i] == REVERSE
         if is_rev and not prev:
             bouts += 1
+            bout_hit = False
         prev = is_rev
         if not is_rev:
             continue
@@ -97,11 +101,18 @@ def analyse(bagdir):
             lon = c * dx + s_ * dy
             lat = -s_ * dx + c * dy
             if lon < 0.0 and math.hypot(lon, lat) <= REAR_R:
+                d = math.hypot(lon, lat)
                 danger_sec += dt
-                nearest = min(nearest, math.hypot(lon, lat))
+                nearest = min(nearest, d)
+                # ★中心間が接触距離を割った＝新ルールなら CRASH が 1 件付く。
+                #    1 回の後退につき 1 件だけ数える（連鎖で膨らませない・
+                #    [[three_cars_clean_four_cars_break]] の教訓）。
+                if d <= CONTACT_R and not bout_hit:
+                    bout_hit = True
+                    hits += 1
                 break
     return dict(rev=rev_sec, bouts=bouts, danger=danger_sec,
-                near=nearest, lag=lag)
+                hits=hits, near=nearest, lag=lag)
 
 
 def main(args):
@@ -114,9 +125,9 @@ def main(args):
                     runs.append(p[1])
         else:
             runs.append(a)
-    tot = dict(rev=0.0, bouts=0, danger=0.0, near=9e9)
+    tot = dict(rev=0.0, bouts=0, danger=0.0, hits=0, near=9e9)
     lags, ncar = [], 0
-    print(f"{'run':18}{'slot':>5}{'後退秒':>8}{'回数':>6}{'★危険秒':>9}{'最接近':>8}")
+    print(f"{'run':18}{'slot':>5}{'後退秒':>8}{'回数':>6}{'危険秒':>8}{'★接触件':>9}{'最接近':>8}")
     for run in runs:
         for slot in (1, 2, 3, 4):
             d = os.path.join(ROOT, "output", run, f"d{slot}")
@@ -127,12 +138,12 @@ def main(args):
                 continue
             ncar += 1
             lags += r["lag"]
-            for k in ("rev", "bouts", "danger"):
+            for k in ("rev", "bouts", "danger", "hits"):
                 tot[k] += r[k]
             tot["near"] = min(tot["near"], r["near"])
             if r["rev"] > 0.05:
                 print(f"{run:18}{'d'+str(slot):>5}{r['rev']:8.1f}{r['bouts']:6d}"
-                      f"{r['danger']:9.1f}"
+                      f"{r['danger']:8.1f}{r['hits']:9d}"
                       f"{(r['near'] if r['near']<9e8 else float('nan')):8.2f}")
     print(f"\n== {ncar} 台ぶん")
     print(f"  後退 合計 {tot['rev']:.1f}s / {tot['bouts']} 回"
@@ -140,6 +151,10 @@ def main(args):
     print(f"  ★後方 {REAR_R}m 以内に相手が居た後退秒 {tot['danger']:.1f}s"
           f"  = {tot['danger']/max(ncar,1):.2f}s/台"
           f"  （後退秒の {100*tot['danger']/max(tot['rev'],1e-9):.0f}%）")
+    print(f"  ★接触距離({CONTACT_R}m)を割った後退 {tot['hits']} 回"
+          f"  = {tot['hits']/max(ncar,1):.3f} 件/台 = {4*tot['hits']/max(ncar,1):.2f} 件/レース")
+    print(f"     ＝ 新ルールで増える CRASH の件数の見積り。"
+          f"SIM 決勝の順位は**罰の生件数**で付くので、これが決め手。")
     print(f"  最接近 {tot['near'] if tot['near']<9e8 else float('nan'):.2f} m")
     if lags:
         l = np.array(lags)

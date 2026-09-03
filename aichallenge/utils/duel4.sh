@@ -41,7 +41,12 @@ run_one() { # $1 = 回転量（0-3）
     LD="/output/${RUN}"
     mkdir -p "output/${RUN}"
 
-    LOG_DIR=$LD SIM_MODE="qualify 4" ROS_DOMAIN_ID=0 docker compose up -d simulator >/dev/null 2>&1
+    # 【★土俵を選べるようにする・2026-09-03】既定を **決勝の起動条件**（s2r-final）にした。
+    # 上流 dev の s2r-final.sh と突き合わせたら、これまで使っていた qualify（＝クラウド
+    # **予選**の再現）とは timeout 600→420・wall-recovery on→off・start-count 5→10 が違い、
+    # **未完走率が 0.7%→5.0% に跳ねる**（回帰 35 レースで数え直し）。主指標は完走順なので
+    # ここが違うと判定そのものが変わる。旧土俵に戻すには SIM_SCRIPT=qualify。
+    LOG_DIR=$LD SIM_MODE="${SIM_SCRIPT:-s2r-final} 4" ROS_DOMAIN_ID=0 docker compose up -d simulator >/dev/null 2>&1
     sleep 5
     local row=""
     for slot in 1 2 3 4; do
