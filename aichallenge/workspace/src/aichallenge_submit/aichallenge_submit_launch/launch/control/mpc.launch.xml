@@ -333,11 +333,11 @@
       <param name="closing_brake_gap_m" value="$(env MPPI_CLOSING_GAP 6.0)" type="float"/>
       <param name="closing_brake_min_mps" value="$(env MPPI_CLOSING_MIN 1.5)" type="float"/>
       <param name="hard_cap_excess_mps" value="$(env MPPI_HARD_CAP_EXCESS 0.0)" type="float"/>
-      <param name="pit_exit_trigger_m" value="$(env MPPI_PIT_TRIGGER 0.0)" type="float"/>
-      <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '')" type="str"/>
-      <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.5)" type="float"/>
-      <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 2.0)" type="float"/>
-      <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.0)" type="float"/>
+      <param name="pit_exit_trigger_m" value="$(env MPPI_PIT_TRIGGER 7.0)" type="float"/>
+      <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '89659.30,43120.20;89657.60,43119.20;89655.60,43117.50;89653.20,43116.60;89650.60,43116.90;89648.00,43118.40')" type="str"/>
+      <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.0)" type="float"/>
+      <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 4.0)" type="float"/>
+      <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.8)" type="float"/>
       <param name="adapt_k_default" value="$(env MPPI_ADAPT_K 0)" type="int"/>
       <param name="adapt_k_min" value="$(env MPPI_ADAPT_K_MIN 256)" type="int"/>
       <param name="adapt_k_max" value="$(env MPPI_ADAPT_K_MAX 768)" type="int"/>
