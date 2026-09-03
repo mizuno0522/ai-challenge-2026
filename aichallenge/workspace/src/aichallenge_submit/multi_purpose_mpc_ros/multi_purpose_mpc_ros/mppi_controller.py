@@ -239,6 +239,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             abeam_close_rate=float(self.declare_parameter("abeam_close_rate", 0.5).value),
             abeam_yield_floor=float(self.declare_parameter("abeam_yield_floor", 1.2).value),
             abeam_window_sec=float(self.declare_parameter("abeam_window_sec", 0.0).value),
+            # ★発進の車線保持（§49）。0.0 ＝ OFF＝従来と一字一句同じ。
+            # 60-80 で「発進からその距離まで自分のグリッド車線を保ち、線形に合流」。
+            start_hold_m=float(self.declare_parameter("start_hold_m", 0.0).value),
+            start_hold_max_m=float(self.declare_parameter("start_hold_max_m", 4.0).value),
             lane_pick_m=self.declare_parameter("lane_pick_m", 10.0).value,
             stalled_lead_floor_skip=self.declare_parameter(
                 "stalled_lead_floor_skip", 1.2).value,

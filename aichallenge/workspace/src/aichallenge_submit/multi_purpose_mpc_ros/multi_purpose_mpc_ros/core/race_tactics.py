@@ -157,6 +157,24 @@ class TacticsConfig:
     abeam_close_rate: float = 0.5   # [m/s] 「寄ってくる」とみなす横の接近率（発進の実測は約 0.9）
     abeam_yield_floor: float = 1.2  # [m/s] 譲り中の速度 cap の下限（止まらない＝罰速度を作らない）
     abeam_window_sec: float = 0.0   # [s] ノード起動からこの秒数だけ②を武装（0=常時）。発進特化なら 60
+
+    # --- ★発進の車線保持（S2・2026-09-04・台帳 §49）---
+    # 【なぜ要るか】決勝土俵 40 レースで **左列(P1,P3) は右列(P2,P4) に総秒 +13.06 s 負ける**
+    # （p=1.4e-06）。その内訳は「這い +8.76 / 停止 +8.59」＝**走っていない秒**で、
+    # 罰は **lap1 の s30-60 に 30 件対 2 件**で集中し、**53% が他車 3 m 以内＝交通**。
+    # 実軌跡を見ると原因ははっきりしていて、**発進直後に 2 列が参照線へ寄って交差する**:
+    #     s30-40  左列 −0.04 / 右列 −3.50   （グリッド）
+    #     s50-60  左列 −1.38 / 右列 −0.14   ← **入れ替わっている**
+    # 右列が線まで寄せてきて、左列が押し出される。壁の 30 件はここ。
+    #
+    # ⚠️ **速度で譲る処置にしてはいけない**（臆病化・利用者の明示）。
+    # やるのは「**発進の帯では自分のグリッド車線を保ち、そのあと滑らかに合流する**」だけ。
+    # 誰も減速しないので、取り分を失わずに交差そのものを消す。
+    #
+    # 既定 0.0 ＝ OFF（従来と一字一句同じ）。
+    start_hold_m: float = 0.0       # [m] 発進からこの距離まで車線を保つ。0 で無効。目安 60-80
+    start_hold_max_m: float = 4.0   # [m] 保持する横位置の上限（グリッドは ±3.5）
+
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
     #    影計測用の比較値。0.0 で無効（＝計測しない）。指令には一切使わない。
@@ -750,6 +768,10 @@ class RaceTactics:
         # --- 能動版（実際に指令を変える）---
         self.abeam_side_sec = 0.0   # ①が side を legacy から変えた秒（陽性対照）
         self.abeam_yield_sec = 0.0  # ②が譲りを指令した秒（陽性対照）
+        # ★発進の車線保持（§49）の状態と陽性対照
+        self._start_lat0 = None     # 発進した瞬間の横位置 [m]（None=未発進）
+        self._start_travel = 0.0    # 発進からの走行距離 [m]（弧長は継ぎ目で巻くので自分で積む）
+        self.start_hold_sec = 0.0   # 保持を指令した秒（0 なら機構は不活性）
         self._abeam_side_fixed = False
         self.active_sec = 0.0       # 能動版が指令を書いた秒
         self.active_room_sec = 0.0  # そのうち必要量を走路の余裕が飲めた秒
@@ -1063,6 +1085,51 @@ class RaceTactics:
 
     # ------------------------------------------------------------------
     def update(self, ref, state, cte, head, rivals, dt, v_corner_limit):
+        """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。
+
+        ★発進の車線保持（§49）だけはここで**後から上書き**する。中の判断（lead・側・
+        ゲート）には一切触らない包みなので、`start_hold_m=0`（既定）なら
+        `_update_core` の戻り値がそのまま出る＝従来と一字一句同じ。
+        """
+        cap, off, diag = self._update_core(
+            ref, state, cte, head, rivals, dt, v_corner_limit)
+        hold = self._start_hold(ref, state, dt)
+        if hold is None:
+            return cap, off, diag
+        return cap, hold, diag + f" 🛣️発進の車線保持 off={hold:+.2f}"
+
+    def _start_hold(self, ref, state, dt):
+        """発進からの距離に応じて「グリッド車線 → 参照線」を線形に合流させる。
+
+        戻り値は上書きする横オフセット [m]。無効・帯を抜けた・まだ動いていない
+        なら None（＝上書きしない）。
+
+        ⚠️ 弧長は継ぎ目で巻き戻るので使わない。**走った距離を自分で積む**
+        （[[offset_profile_breaks_at_array_wrap]]）。
+        """
+        m = float(self.cfg.start_hold_m)
+        if m <= 0.0:
+            return None
+        v = float(state[3])
+        if self._start_lat0 is None:
+            if v <= 0.5:            # まだグリッドに居る
+                return None
+            _, _, lat0 = self._project(ref, state[0], state[1])
+            if abs(lat0) > self.cfg.start_hold_max_m:
+                self._start_lat0 = 0.0      # 想定外の位置なら何もしない
+            else:
+                self._start_lat0 = float(lat0)
+            self._start_travel = 0.0
+        self._start_travel += max(0.0, v) * dt
+        if self._start_travel >= m:
+            return None                      # 合流完了。以後は素通し
+        if self._start_lat0 == 0.0:
+            return None                      # 保持するものが無い（線上で発進した車）
+        self.start_hold_sec += dt
+        frac = 1.0 - self._start_travel / m   # 1 → 0
+        return self._start_lat0 * frac
+
+    def _update_core(self, ref, state, cte, head, rivals, dt, v_corner_limit):
         """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。"""
         cfg = self.cfg
         total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))

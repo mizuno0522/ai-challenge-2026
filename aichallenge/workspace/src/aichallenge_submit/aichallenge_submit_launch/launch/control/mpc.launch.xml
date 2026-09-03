@@ -333,6 +333,10 @@
       <!-- ★V2X の伝送遅延補償（台帳 §0.4c-3・運営が 100-200ms の遅延を入れた）。
            0.0 ＝ OFF で従来どおり受信時刻で差分・外挿なし。値は外挿の上限[s]。 -->
       <param name="v2x_latency_comp_s" value="$(env V2X_LATENCY_COMP 0.0)" type="float"/>
+      <!-- ★発進の車線保持（台帳 §49）。左列が s30-60 で線の取り合いに負けて
+           総秒 +13 秒・壁 30 件（右列は 2 件）。0.0 ＝ OFF。目安 60-80。
+           ⚠️ 速度には触らない処置（臆病化しない）。 -->
+      <param name="start_hold_m" value="$(env START_HOLD 0.0)" type="float"/>
       <param name="escape_rev_cap_m" value="$(env ESCAPE_REV_CAP 5.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
