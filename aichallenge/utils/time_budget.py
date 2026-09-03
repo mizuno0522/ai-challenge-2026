@@ -108,9 +108,16 @@ def main(mfs, cut):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    cut = 420.0
-    for i, a in enumerate(sys.argv):
-        if a == "--cut" and i + 1 < len(sys.argv):
-            cut = float(sys.argv[i + 1])
+    # ⚠️ `--cut` の**値**も引数として拾ってしまう罠を踏んだ（"420" を manifest だと思って開いた）。
+    #    フラグとその値を対で取り除く。
+    argv = sys.argv[1:]
+    cut, args = 420.0, []
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--cut" and i + 1 < len(argv):
+            cut = float(argv[i + 1]); i += 2
+        elif argv[i].startswith("--"):
+            i += 1
+        else:
+            args.append(argv[i]); i += 1
     main(args or [f"{ROOT}/output/duel4_regression.manifest"], cut)

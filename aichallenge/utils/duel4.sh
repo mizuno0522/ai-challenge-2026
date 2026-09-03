@@ -13,6 +13,20 @@
 # ⚠️ **制御周期を必ず見ること。** 4 台を 1 台の PC で回すと 30Hz を割ることがある。
 #    30Hz 未満の本は比較に使えない（manifest の hz 列に各車の中央値を残す）。
 set -u
+
+# 【★排他ロック・2026-09-03】**同時に 2 つ走らせてはいけない。** 共有の docker compose
+# プロジェクトと ROS_DOMAIN_ID を使うので、2 つ目が `up` した瞬間に 1 つ目のレースが
+# 潰れる。実際に踏んだ: 煙試験を `ROUNDS=1` で流したあと「もう終わったはず」と本番を
+# 重ねたら、**ROUNDS=1 は 4 レース（ラテン方格 1 巡）**でまだ走っていて、
+# 30-40 秒で終わる壊れた行が 9 本 manifest に入った（hz が全部 `?`）。
+# ⚠️ 「終わったはず」で判断しない。**構造で防ぐ。**
+_LOCK=/tmp/duel4.lock
+exec 9>"$_LOCK"
+if ! flock -n 9; then
+    echo "duel4.sh は既に走っている（$_LOCK）。二重起動は結果を壊すので中止する。" >&2
+    echo "  走っているもの: $(ps -eo pid,etime,args | grep '[d]uel4.sh' | head -1)" >&2
+    exit 1
+fi
 cd "$(dirname "$0")/../.." || exit 1
 
 IFS='|' read -ra _p <<<"${ARMS:?ARMS='名前=env...|名前=env...' を 4 つ指定すること}"
@@ -64,12 +78,33 @@ run_one() { # $1 = 回転量（0-3）
         row+=$'\t'"d${slot}=${NAMES[$i]}"
     done
     sleep 25
-    make awsim-request-start >/dev/null 2>&1
+
+    # 【★シミュレータの死活を見てから開始要求を出す・2026-09-04】
+    # AWSIM は mono クラッシュで落ちることがある（この日 03:00 に発生・
+    # `simulator-1 Exited (255)` ＋ `mono_crash.mem.*.blob`）。落ちた状態で
+    # `make awsim-request-start` を投げると `docker compose run autoware-command` が
+    # **無期限にハング**し、**3 時間空回りした**（Autoware 4 台だけが Up のまま）。
+    # ⚠️ DEADLINE=900 は「結果 json を待つループ」にしか効かず、その**手前**で詰まっていた。
+    #    [[never_wait_on_a_pid]] と同じ形＝「待つ場所すべてに蓋をする」。
+    if ! docker compose ps --status running simulator 2>/dev/null | grep -q simulator; then
+        echo "  !! AWSIM が起動していない（クラッシュ？）。この 1 本は捨てて次へ" >&2
+        make down >/dev/null 2>&1
+        sleep 5
+        continue
+    fi
+    # 開始要求そのものにも蓋をする（落ちかけの状態でも詰まらせない）
+    timeout 120 make awsim-request-start >/dev/null 2>&1 \
+        || echo "  !! 開始要求がタイムアウト（120s）。続行して結果待ちへ" >&2
 
     start=$(date +%s)
     while true; do
         [ -f "output/${RUN}/result-summary.json" ] && break
         [ $(($(date +%s) - start)) -gt "$DEADLINE" ] && break
+        # AWSIM が途中で落ちたら結果 json は永遠に出ない。待たずに抜ける。
+        if ! docker compose ps --status running simulator 2>/dev/null | grep -q simulator; then
+            echo "  !! 走行中に AWSIM が落ちた。この 1 本は捨てて次へ" >&2
+            break
+        fi
         sleep 15
     done
     sleep 10

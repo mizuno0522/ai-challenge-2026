@@ -116,19 +116,26 @@ def analyse(bagdir):
 
 
 def main(args):
-    runs = []
+    runs = []          # [(run, {slot: arm})]
     for a in args:
         if a.endswith(".manifest"):
             for ln in open(a):
                 p = ln.rstrip("\n").split("\t")
-                if len(p) >= 6:
-                    runs.append(p[1])
+                if len(p) < 6:
+                    continue
+                hz = [float(v) for v in p[6].replace("hz=", "").split()
+                      if v not in ("?", "")] if len(p) > 6 else []
+                if hz and min(hz) < 29.0:
+                    continue
+                runs.append((p[1], {int(c.split("=")[0][1]): c.split("=")[1]
+                                    for c in p[2:6]}))
         else:
-            runs.append(a)
+            runs.append((a, {}))
     tot = dict(rev=0.0, bouts=0, danger=0.0, hits=0, near=9e9)
     lags, ncar = [], 0
     print(f"{'run':18}{'slot':>5}{'後退秒':>8}{'回数':>6}{'危険秒':>8}{'★接触件':>9}{'最接近':>8}")
-    for run in runs:
+    per_arm = {}
+    for run, slots in runs:
         for slot in (1, 2, 3, 4):
             d = os.path.join(ROOT, "output", run, f"d{slot}")
             if not os.path.isdir(d):
@@ -141,6 +148,14 @@ def main(args):
             for k in ("rev", "bouts", "danger", "hits"):
                 tot[k] += r[k]
             tot["near"] = min(tot["near"], r["near"])
+            arm = slots.get(slot)
+            if arm:
+                a = per_arm.setdefault(arm, dict(n=0, rev=0.0, bouts=0,
+                                                 danger=0.0, hits=0, near=9e9))
+                a["n"] += 1
+                for k in ("rev", "bouts", "danger", "hits"):
+                    a[k] += r[k]
+                a["near"] = min(a["near"], r["near"])
             if r["rev"] > 0.05:
                 print(f"{run:18}{'d'+str(slot):>5}{r['rev']:8.1f}{r['bouts']:6d}"
                       f"{r['danger']:8.1f}{r['hits']:9d}"
@@ -156,13 +171,23 @@ def main(args):
     print(f"     ＝ 新ルールで増える CRASH の件数の見積り。"
           f"SIM 決勝の順位は**罰の生件数**で付くので、これが決め手。")
     print(f"  最接近 {tot['near'] if tot['near']<9e8 else float('nan'):.2f} m")
+    if per_arm:
+        print("\n★腕別 — 判定順は ①接触件 → ②後退が減っていないこと（臆病化の検査）")
+        print(f"  {'腕':8}{'n':>4}{'①接触件/台':>12}{'②後退秒/台':>12}"
+              f"{'②後退回/台':>12}{'危険秒/台':>11}{'最接近':>8}")
+        for a_ in sorted(per_arm):
+            v = per_arm[a_]
+            n = max(v["n"], 1)
+            print(f"  {a_:8}{v['n']:4d}{v['hits']/n:12.3f}{v['rev']/n:12.2f}"
+                  f"{v['bouts']/n:12.2f}{v['danger']/n:11.2f}"
+                  f"{(v['near'] if v['near']<9e8 else float('nan')):8.2f}")
+        print("  ⚠️ ②が下がっていたら**不採用**。「後退を減らして危険を消した」のは治療ではない。")
+        print("     雑音床は同一設定の腕どうし（BASE 対 BASE2 / REAR 対 REAR2）の差で読む。")
+
     if lags:
-        l = np.array(lags)
-        print(f"\n  V2X の遅延（受信時刻 − header.stamp）n={len(l)}"
-              f"  中央 {np.median(l)*1e3:.0f} ms  p90 {np.percentile(l,90)*1e3:.0f} ms")
-        print("  → 現行 AWSIM の値。更新版で 100-200ms へ増えるはず（陽性対照）。")
-    else:
-        print("\n  ⚠️ header.stamp が埋まっていない＝遅延補償に使えない")
+        print("\n  ⚠️ V2X の遅延はここでは出さない。bag の log_time（実時刻）と"
+              "header.stamp（ROS 時刻）は**別の時計**で、引き算できない。"
+              "\n     正しい計器は `aichallenge/utils/v2x_lag.py`（/clock で揃えてから引く）。")
 
 
 if __name__ == "__main__":
