@@ -34,6 +34,7 @@ from autoware_auto_planning_msgs.msg import Trajectory
 from v2x_msgs.msg import V2XVehiclePositionArray
 
 from multi_purpose_mpc_ros.core.escape_executor import EscapeExecutorMixin
+from multi_purpose_mpc_ros.core import v2x_latency
 from multi_purpose_mpc_ros.core.mppi import (
     MPPI, MPPIConfig, ReferenceArrays, _NearestWaypointGrid)
 from multi_purpose_mpc_ros.core.race_tactics import RaceTactics, TacticsConfig
@@ -439,6 +440,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             self.declare_parameter("escape_rear_guard_m", 0.0).value)
         self.ESCAPE_REAR_MIN_M = float(
             self.declare_parameter("escape_rear_min_m", 0.3).value)
+        # ★V2X の伝送遅延補償（§0.4c-3）。0.0 ＝ OFF＝従来どおり受信時刻で差分・外挿なし。
+        # 値は外挿の上限 [s]（stamp が壊れていても暴走しないための蓋）。0.3 程度が妥当。
+        self.V2X_LATENCY_COMP = float(
+            self.declare_parameter("v2x_latency_comp_s", 0.0).value)
+        self._v2x_lag = 0.0
         # ★停止保持（安全ゲート 1）の距離[m]。0.0 で無効（既定・従来と同一）
         self._escape_hold_stopped_m = float(
             self.declare_parameter("escape_hold_stopped_m", 0.0).value)
@@ -543,8 +549,19 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         自車の除外は bt_navigator と同じ規約: ego_vehicle_id が指定されていればそれ、
         空なら自車位置から 0.5m 以内の点。
         """
-        t = self.get_clock().now().nanoseconds / 1e9
+        now = self.get_clock().now().nanoseconds / 1e9
         ego = None if self._odom is None else self._odom.pose.pose.position
+        # 【★V2X の伝送遅延・2026-09-03】運営が **100-200ms の遅延**を入れた（台帳 §0.4c-3）。
+        # 受信時刻で差分すると (a) 位置が 0.8-1.6m 古いまま使われ（カプセル margin と同じ桁）、
+        # (b) 遅延のばらつきが速度推定に偽の加減速を乗せる。
+        # メッセージは観測時刻を持っている（`std_msgs/Header header  # 観測時刻 (stamp)`）ので、
+        #   ・dt を **stamp の差**で取る → ジッタが消える
+        #   ・位置を **(now − stamp) ぶん外挿** → 遅延が消える
+        # 既定 0.0 ＝ OFF で従来と一字一句同じ（受信時刻・外挿なし）。
+        # 陽性対照: `_v2x_lag` は旧環境 ≒0 → 更新版で 100-200ms が出るはず。
+        # 出なければ stamp は使えない＝この処置を捨てる。
+        obs_t, self._v2x_lag, extra = v2x_latency.resolve(
+            msg, now, self.V2X_LATENCY_COMP)
         rivals = []
         for v in msg.vehicles:
             vid = v.vehicle_id
@@ -557,7 +574,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             vx = vy = 0.0
             prev = self._v2x_prev.get(vid)
             if prev is not None:
-                dt = t - prev[2]
+                dt = obs_t - prev[2]
                 # 位置飛びと同一スタンプは捨てる（速度が発散して幻の脅威になる）
                 if 1e-3 < dt < 1.0 and math.hypot(x - prev[0], y - prev[1]) < 5.0:
                     vx = (x - prev[0]) / dt
@@ -568,9 +585,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             ovx, ovy = self._v2x_vel.get(vid, (vx, vy))
             vx, vy = 0.5 * ovx + 0.5 * vx, 0.5 * ovy + 0.5 * vy
             self._v2x_vel[vid] = (vx, vy)
-            self._v2x_prev[vid] = (x, y, t)
-            rivals.append((x, y, vx, vy))
+            # ⚠️ 帳簿には**観測されたままの位置**を残す（外挿した点を次の差分に使うと
+            #    速度が自分自身で増幅する）。外挿は出力にだけ効かせる。
+            self._v2x_prev[vid] = (x, y, obs_t)
+            rivals.append((x + vx * extra, y + vy * extra, vx, vy))
         self._rivals = rivals
+
 
     def _on_traj(self, msg):
         """参照経路を作る。素の軌道をそのまま使う（横にずらしてもらう必要はない）。

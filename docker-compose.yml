@@ -80,6 +80,8 @@ x-autoware-base: &autoware-base
     # ★後退の後方確認（§41）。既定 0.0 ＝ OFF＝従来と同一。A/B は ESCAPE_REAR_GUARD=4.0 で。
     - ESCAPE_REAR_GUARD=${ESCAPE_REAR_GUARD:-0.0}
     - ESCAPE_REAR_MIN=${ESCAPE_REAR_MIN:-0.3}
+    # ★V2X 遅延補償（§0.4c-3）。既定 0.0 ＝ OFF。更新版 AWSIM で遅延を確認してから 0.3 へ。
+    - V2X_LATENCY_COMP=${V2X_LATENCY_COMP:-0.0}
     - ESCAPE_REV_CAP=${ESCAPE_REV_CAP:-5.0}
     - BT_STUCK_MOVING=${BT_STUCK_MOVING:-2.0}
     - BT_STUCK_DUR=${BT_STUCK_DUR:-1.5}
