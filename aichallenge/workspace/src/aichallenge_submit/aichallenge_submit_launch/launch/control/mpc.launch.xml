@@ -337,6 +337,12 @@
            総秒 +13 秒・壁 30 件（右列は 2 件）。0.0 ＝ OFF。目安 60-80。
            ⚠️ 速度には触らない処置（臆病化しない）。 -->
       <param name="start_hold_m" value="$(env START_HOLD 0.0)" type="float"/>
+      <!-- ★BLOCK 退避（台帳 §55・§57）。ゾーン内で這うことになったら横へ退避（速度は触らない）。
+           zone 0/0 ＝ OFF。ゾーンの s 帯は運営続報で確定したら入れる（実測の下限は s≈55-67）。 -->
+      <param name="block_zone_s0" value="$(env BLOCK_ZONE_S0 0.0)" type="float"/>
+      <param name="block_zone_s1" value="$(env BLOCK_ZONE_S1 0.0)" type="float"/>
+      <param name="block_evac_lat" value="$(env BLOCK_EVAC_LAT 3.0)" type="float"/>
+      <param name="block_attacker_mps" value="$(env BLOCK_ATTACKER 0.0)" type="float"/>
       <param name="escape_rev_cap_m" value="$(env ESCAPE_REV_CAP 5.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>

@@ -243,6 +243,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 60-80 で「発進からその距離まで自分のグリッド車線を保ち、線形に合流」。
             start_hold_m=float(self.declare_parameter("start_hold_m", 0.0).value),
             start_hold_max_m=float(self.declare_parameter("start_hold_max_m", 4.0).value),
+            # ★BLOCK 退避（§55・§57）。zone 0/0 ＝ OFF。ゾーンは運営続報で差し替え。
+            block_zone_s0=float(self.declare_parameter("block_zone_s0", 0.0).value),
+            block_zone_s1=float(self.declare_parameter("block_zone_s1", 0.0).value),
+            block_slow_mps=float(self.declare_parameter("block_slow_mps", 1.6).value),
+            block_evac_lat=float(self.declare_parameter("block_evac_lat", 3.0).value),
+            block_attacker_mps=float(self.declare_parameter("block_attacker_mps", 0.0).value),
             lane_pick_m=self.declare_parameter("lane_pick_m", 10.0).value,
             stalled_lead_floor_skip=self.declare_parameter(
                 "stalled_lead_floor_skip", 1.2).value,

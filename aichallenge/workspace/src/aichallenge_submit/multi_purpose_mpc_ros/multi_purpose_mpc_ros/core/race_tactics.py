@@ -175,6 +175,22 @@ class TacticsConfig:
     start_hold_m: float = 0.0       # [m] 発進からこの距離まで車線を保つ。0 で無効。目安 60-80
     start_hold_max_m: float = 4.0   # [m] 保持する横位置の上限（グリッドは ±3.5）
 
+    # --- ★BLOCK 退避（§55・§57・2026-09-05）---
+    # 新 AWSIM の BLOCK: **ゾーン（水色レーン）内で slow 以下のまま速い車（attacker）が
+    # 居ると、猶予の後に 20 秒**（バイナリの判定式＋実測 4 件で確定・§55）。
+    # 実測 4 件は全部「罰の制限速度 1.39 で這っている車」で、lat −3.3 の車は無事だった。
+    #
+    # 処置: **這うことになったらゾーンの外へ横移動してから這う**。
+    # どうせ slow 以下でしか走れない間の話なので**速度は一切触らない＝臆病化ゼロ**。
+    # ⚠️ ゾーンは運営続報が出るまで s 帯で近似（実測から s≈55-67 を含む）。既定 0/0 ＝ OFF。
+    block_zone_s0: float = 0.0      # [m] ゾーンの弧長 開始（0/0 で無効）
+    block_zone_s1: float = 0.0      # [m] ゾーンの弧長 終了
+    block_slow_mps: float = 1.6     # [m/s] これ未満で這っていたら退避を武装（罰の制限は 1.39）
+    block_evac_lat: float = 3.0     # [m] 退避の横量（符号は余裕のある側を毎 tick 選ぶ）
+    block_attacker_mps: float = 0.0 # [m/s] 後方この速度以上の車が居るときだけ武装（0=不問）
+    block_arm_sec: float = 0.3      # [s] 這いがこの秒数続いてから発火（ちらつき防止）
+
+
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
     # ⚠️【2026-08-25】これは**理論値**で、実車の接触は中心間 **≈1.85m** で起きる（0.55m 小さい）。
     #    影計測用の比較値。0.0 で無効（＝計測しない）。指令には一切使わない。
@@ -772,6 +788,9 @@ class RaceTactics:
         self._start_lat0 = None     # 発進した瞬間の横位置 [m]（None=未発進）
         self._start_travel = 0.0    # 発進からの走行距離 [m]（弧長は継ぎ目で巻くので自分で積む）
         self.start_hold_sec = 0.0   # 保持を指令した秒（0 なら機構は不活性）
+        # ★BLOCK 退避（§55）の状態と陽性対照
+        self._block_slow_t = 0.0    # ゾーン内で這い続けている秒
+        self.block_evac_sec = 0.0   # 退避を指令した秒（0 なら不活性）
         self._abeam_side_fixed = False
         self.active_sec = 0.0       # 能動版が指令を書いた秒
         self.active_room_sec = 0.0  # そのうち必要量を走路の余裕が飲めた秒
@@ -1093,10 +1112,60 @@ class RaceTactics:
         """
         cap, off, diag = self._update_core(
             ref, state, cte, head, rivals, dt, v_corner_limit)
+        # ★BLOCK 退避（§55）が最優先（發進保持と重なったら退避が勝つ。20 秒の罰 > 発進の数秒）
+        evac = self._block_evacuate(ref, state, rivals, dt)
+        if evac is not None:
+            return cap, evac, diag + f" 🚸BLOCK退避 off={evac:+.2f}"
         hold = self._start_hold(ref, state, dt)
         if hold is None:
             return cap, off, diag
         return cap, hold, diag + f" 🛣️発進の車線保持 off={hold:+.2f}"
+
+    def _block_evacuate(self, ref, state, rivals, dt):
+        """ゾーン内で這っているとき、余裕のある側へ退避する横オフセット。無効なら None。
+
+        ⚠️ **速度には触らない**（cap は _update_core の値のまま）。どうせ slow 以下でしか
+        走れない間の横位置を変えるだけなので、臆病化ゼロが構造的に保証される。
+        ⚠️ 退避先は corridor の上下限（ref.ub/lb）で毎 tick クランプ＝壁へは寄せない。
+        """
+        cfg = self.cfg
+        if cfg.block_zone_s1 <= cfg.block_zone_s0:
+            return None                       # 既定 OFF
+        ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
+        v = float(state[3])
+        in_zone = cfg.block_zone_s0 <= ego_s <= cfg.block_zone_s1
+        if not in_zone or v >= cfg.block_slow_mps or v < 0.05:
+            self._block_slow_t = 0.0
+            return None
+        # attacker の確認（0 なら不問）。後方 30 m 以内に速い車が居るか
+        if cfg.block_attacker_mps > 0.0 and rivals:
+            total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+            found = False
+            for rx, ry, rvx, rvy in rivals:
+                _, rs, _ = self._project(ref, rx, ry)
+                ds = rs - ego_s
+                if ds < -total_s / 2.0:
+                    ds += total_s
+                elif ds > total_s / 2.0:
+                    ds -= total_s
+                if -30.0 <= ds < 0.0 and math.hypot(rvx, rvy) >= cfg.block_attacker_mps:
+                    found = True
+                    break
+            if not found:
+                self._block_slow_t = 0.0
+                return None
+        self._block_slow_t += dt
+        if self._block_slow_t < cfg.block_arm_sec:
+            return None                       # ちらつき防止
+        # 余裕のある側へ。corridor の上下限で 0.5 m 内側にクランプ
+        ub = float(ref.ub[ego_wp]); lb = float(ref.lb[ego_wp])
+        mag = abs(cfg.block_evac_lat)
+        if abs(ub) >= abs(lb):
+            tgt = min(mag, max(0.0, ub - 0.5))
+        else:
+            tgt = -min(mag, max(0.0, -lb - 0.5))
+        self.block_evac_sec += dt
+        return tgt
 
     def _start_hold(self, ref, state, dt):
         """発進からの距離に応じて「グリッド車線 → 参照線」を線形に合流させる。
