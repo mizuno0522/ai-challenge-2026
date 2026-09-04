@@ -6,6 +6,8 @@
 **v2 の変更（2026-09-01 深夜）**: 公式ルール 2 ページ（[Sim to Real 部門説明](https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sw-class.html)・
 [SIM 決勝特設ページ](https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sim-finals.html)）を原典で読み直し、
 v1 と食い違う 7 点を反映した（§0.1）。共有用の台帳は `~/ダウンロード/finals_brushup_dossier.html`（複製 `docs/finals_brushup_dossier.html`）。
+**チームへの公開リンク（09-05 更新・利用者が Claude Project 側から公開）**:
+<https://claude.ai/public/artifacts/554c0b0c-e866-4e49-95d7-1e59d88e6d6e>
 
 ---
 
