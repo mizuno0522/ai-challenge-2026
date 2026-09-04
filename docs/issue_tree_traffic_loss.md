@@ -2854,6 +2854,7 @@ HOLD 対 HOLD2   |3.40 s|
 |---|---|---|---|
 | **gate1（ゲート処方あり）** | ✅ **合格**（`all_passed: true`） | 13.76 m | **13.40 m**（まっすぐ前進して STOP ゾーンで停止） |
 | gate1（出荷既定 F0） | ❌ 不合格（`stop_zone_0_not_satisfied`） | 138.27 m | **15.14 m**（往復＝脱出ループ・ログ 341 行） |
+| **gate2（出荷既定 F0）** | ✅ **合格**（`all_passed: true`・走り切ってから読んだ値） | — | — |
 
 処方（全部 出荷既定 **OFF**）:
 `MPPI_ESCAPE_HOLD_STOPPED=5.0 MPPI_STOPPED_ROW=3.2 MPPI_STOPPED_GAP=2.0 MPPI_STOP_BRAKE_DEC=2.0 MPPI_HARD_STOP_CAP=1.5`
