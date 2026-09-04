@@ -183,12 +183,19 @@ class TacticsConfig:
     # 処置: **這うことになったらゾーンの外へ横移動してから這う**。
     # どうせ slow 以下でしか走れない間の話なので**速度は一切触らない＝臆病化ゼロ**。
     # ⚠️ ゾーンは運営続報が出るまで s 帯で近似（実測から s≈55-67 を含む）。既定 0/0 ＝ OFF。
+    # 【公式ルールで数値確定・2026-09-05 sw-class.html】
+    #   ・アタッカー = 車体全体がレーン内で **27 km/h (7.5 m/s) 以上**（レーンがオレンジに脈動）
+    #   ・アタッカーが居る間、レーン内で **27 km/h 以下**の車は **3 秒以内に完全退出**
+    #   ・**レーン外から 27 km/h 未満でレーンに触れるのも違反**（＝遅いままレーンに入らない）
+    #   ・違反 = BLOCK 20 秒（5 km/h 制限）
+    # ⚠️ slow の閾は 7.5 m/s ＝「這い」だけでなく**交通で減速した普通の車**も対象。
+    #    当初 1.6 と置いた見積りは公式値で置き換えた（実測 4 件の v=1.39 は部分集合だった）。
     block_zone_s0: float = 0.0      # [m] ゾーンの弧長 開始（0/0 で無効）
     block_zone_s1: float = 0.0      # [m] ゾーンの弧長 終了
-    block_slow_mps: float = 1.6     # [m/s] これ未満で這っていたら退避を武装（罰の制限は 1.39）
+    block_slow_mps: float = 7.5     # [m/s] 公式 27 km/h。これ未満でゾーンに居る/入るのが危険
     block_evac_lat: float = 3.0     # [m] 退避の横量（符号は余裕のある側を毎 tick 選ぶ）
-    block_attacker_mps: float = 0.0 # [m/s] 後方この速度以上の車が居るときだけ武装（0=不問）
-    block_arm_sec: float = 0.3      # [s] 這いがこの秒数続いてから発火（ちらつき防止）
+    block_attacker_mps: float = 7.5 # [m/s] 公式 27 km/h。この速度以上の車が近くに居るときだけ武装
+    block_arm_sec: float = 0.3      # [s] 継続がこの秒数続いてから発火（猶予は公式 3 秒・退避に約 1-2 秒）
 
 
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
@@ -1137,7 +1144,9 @@ class RaceTactics:
         if not in_zone or v >= cfg.block_slow_mps or v < 0.05:
             self._block_slow_t = 0.0
             return None
-        # attacker の確認（0 なら不問）。後方 30 m 以内に速い車が居るか
+        # attacker の確認（0 なら不問）。公式: アタッカー＝**レーン内**を 27 km/h 以上で走る車。
+        # レーンの縦範囲 ±α（40 m）に居る速い車を近似として使う（横の判定はゾーン幾何が
+        # 確定するまで省略＝保守側: 少し広めに武装するだけで、行動は横退避なので害がない）。
         if cfg.block_attacker_mps > 0.0 and rivals:
             total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
             found = False
@@ -1148,7 +1157,7 @@ class RaceTactics:
                     ds += total_s
                 elif ds > total_s / 2.0:
                     ds -= total_s
-                if -30.0 <= ds < 0.0 and math.hypot(rvx, rvy) >= cfg.block_attacker_mps:
+                if abs(ds) <= 40.0 and math.hypot(rvx, rvy) >= cfg.block_attacker_mps:
                     found = True
                     break
             if not found:

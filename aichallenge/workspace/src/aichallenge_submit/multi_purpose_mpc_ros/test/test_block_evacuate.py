@@ -50,6 +50,13 @@ def test_default_off_identity():
     assert a.block_evac_sec == 0.0
 
 
+def test_official_thresholds():
+    """公式値（sw-class.html・2026-09-05）が既定であること。27km/h = 7.5m/s・罰 20 秒。"""
+    c = TacticsConfig()
+    assert c.block_slow_mps == 7.5
+    assert c.block_attacker_mps == 7.5
+
+
 def test_fires_when_crawling_in_zone():
     t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
     ref = _ref()
@@ -63,7 +70,7 @@ def test_silent_when_fast_or_outside():
     """⑥ 速く走れている・ゾーン外では何もしない。"""
     ref = _ref()
     t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
-    _, off, diag = _run(t, ref, 60.0, 5.0)          # 速い
+    _, off, diag = _run(t, ref, 60.0, 8.0)          # 27km/h 超＝対象外
     assert "BLOCK退避" not in diag
     t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
     _, off2, diag2 = _run(t2, ref, 100.0, 1.0)      # ゾーン外
@@ -111,7 +118,7 @@ def test_cap_untouched():
 def test_attacker_gate():
     """⑤ attacker 条件つきなら、後方に速い車が居るときだけ発火。"""
     ref = _ref()
-    kw = dict(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=2.0)
+    kw = dict(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=2.0)  # 閾は試験用に低く
     # 後方 10m に 5m/s → 発火
     t = _tac(**kw)
     _, _, diag = _run(t, ref, 60.0, 1.0, rivals=[(50.0, 0.5, 5.0, 0.0)])
@@ -120,10 +127,14 @@ def test_attacker_gate():
     t2 = _tac(**kw)
     _, _, diag2 = _run(t2, ref, 60.0, 1.0, rivals=[(50.0, 0.5, 1.0, 0.0)])
     assert "BLOCK退避" not in diag2
-    # 前方にしか車が居ない → 発火しない
+    # 公式のアタッカーは「レーン内の速い車」＝前後は不問。前方 10m の速い車でも武装する
     t3 = _tac(**kw)
     _, _, diag3 = _run(t3, ref, 60.0, 1.0, rivals=[(70.0, 0.5, 5.0, 0.0)])
-    assert "BLOCK退避" not in diag3
+    assert "BLOCK退避" in diag3
+    # 遠い（40m 超）は不問
+    t4 = _tac(**kw)
+    _, _, diag4 = _run(t4, ref, 60.0, 1.0, rivals=[(110.0, 0.5, 5.0, 0.0)])
+    assert "BLOCK退避" not in diag4
 
 
 def test_stopped_car_not_armed():
