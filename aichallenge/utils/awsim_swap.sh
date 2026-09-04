@@ -36,7 +36,10 @@ detach() {
   [ -e "$OLD" ] && die "$OLD が既にある。手で確認して（二重退避は危険）"
   echo "旧版を $OLD へ退避（移動・コピーしない＝ディスクを食わない）"
   mv "$LIVE" "$OLD"
-  ln -s "$OLD" "$LIVE"
+  # ⚠️ **相対リンクにすること。** コンテナは同じディレクトリを `/aichallenge/...` に
+  # マウントするので、ホストの絶対パス（/home/mizuno/...）で張るとコンテナ内で
+  # 解決できず **AWSIM が起動しない**（2026-09-04 に踏んだ）。
+  ln -s "$(basename "$OLD")" "$LIVE"
 }
 
 case "${1:-status}" in
@@ -68,7 +71,7 @@ case "${1:-status}" in
       *) die "use new|old" ;;
     esac
     [ -d "$tgt" ] || die "$tgt が無い"
-    ln -sfn "$tgt" "$LIVE"
+    ln -sfn "$(basename "$tgt")" "$LIVE"   # ⚠️ 相対（コンテナ内でも解決できるように）
     status
     ;;
   *) die "status | install <zip|dir> | use new|old" ;;
