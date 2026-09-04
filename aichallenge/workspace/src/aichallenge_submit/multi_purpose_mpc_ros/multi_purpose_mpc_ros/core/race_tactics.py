@@ -196,6 +196,11 @@ class TacticsConfig:
     block_evac_lat: float = 3.0     # [m] 退避の横量（符号は余裕のある側を毎 tick 選ぶ）
     block_attacker_mps: float = 7.5 # [m/s] 公式 27 km/h。この速度以上の車が近くに居るときだけ武装
     block_arm_sec: float = 0.3      # [s] 継続がこの秒数続いてから発火（猶予は公式 3 秒・退避に約 1-2 秒）
+    block_lead_m: float = 25.0      # [m] ゾーンの**手前**この距離から退避を武装（★lap1 対策・2026-09-05）。
+                                    #   「hot 中に 27km/h 未満で触れたら**即発火・猶予なし**」なので、
+                                    #   遅いまま近づく場合は入る前に横へ寄っておく必要がある。
+                                    #   lap1 は全車が 16-25km/h でゾーンを通過し（実測 12 台の中央 7.13m/s）、
+                                    #   27km/h 超も 1/12 で実在＝hot になりうる。
 
 
     lane_min_clearance: float = 1.30   # [m] 物理的に通れる最小＝両車の半幅の和
@@ -1140,7 +1145,7 @@ class RaceTactics:
             return None                       # 既定 OFF
         ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
         v = float(state[3])
-        in_zone = cfg.block_zone_s0 <= ego_s <= cfg.block_zone_s1
+        in_zone = (cfg.block_zone_s0 - cfg.block_lead_m) <= ego_s <= cfg.block_zone_s1
         if not in_zone or v >= cfg.block_slow_mps or v < 0.05:
             self._block_slow_t = 0.0
             return None

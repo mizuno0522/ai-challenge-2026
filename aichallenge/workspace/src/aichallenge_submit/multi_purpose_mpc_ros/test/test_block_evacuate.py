@@ -66,6 +66,17 @@ def test_fires_when_crawling_in_zone():
     assert t.block_evac_sec > 0.0
 
 
+def test_lead_in_arms_before_zone():
+    """★助走域: ゾーン手前 25m でも、遅ければ退避を武装する（hot 中の低速進入は即発火・猶予なしのため）。"""
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    ref = _ref()
+    _, off, diag = _run(t, ref, 30.0, 1.0)          # s=30 = 手前 20m（lead 25 の内側）
+    assert "BLOCK退避" in diag
+    t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    _, _, diag2 = _run(t2, ref, 20.0, 1.0)          # 手前 30m（lead の外）
+    assert "BLOCK退避" not in diag2
+
+
 def test_silent_when_fast_or_outside():
     """⑥ 速く走れている・ゾーン外では何もしない。"""
     ref = _ref()
@@ -73,7 +84,7 @@ def test_silent_when_fast_or_outside():
     _, off, diag = _run(t, ref, 60.0, 8.0)          # 27km/h 超＝対象外
     assert "BLOCK退避" not in diag
     t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
-    _, off2, diag2 = _run(t2, ref, 100.0, 1.0)      # ゾーン外
+    _, off2, diag2 = _run(t2, ref, 110.0, 1.0)      # ゾーン外（後方・lead の外）
     assert "BLOCK退避" not in diag2
     assert t2.block_evac_sec == 0.0
 
