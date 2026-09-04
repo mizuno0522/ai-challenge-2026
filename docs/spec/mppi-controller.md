@@ -609,6 +609,26 @@ publish している。shibuya は +4.23（r = 0.507）で本物の目標を出�
 
 **陽性対照**: `_rear_clip_count` / `_rear_flip_count`。ON にして 0 回なら機構は不活性
 （[[positive_control_not_firing_count]]）。曝露は `aichallenge/utils/reverse_risk.py` で測る。
+
+#### ★発進の車線保持 — `start_hold_m`（2026-09-04 新設・既定 OFF・A/B 不採用で保留）
+
+52 レースの A/B で不採用（§50: 列の差は消えたが 2 位以内率は不変＝ゼロサム）。
+実装は残置・既定 0.0。詳細は台帳 §49-50。
+
+#### ★BLOCK 退避 — `block_zone_s0/s1` ほか（2026-09-05 新設・既定 OFF）
+
+| つまみ | env | 既定 | 意味 |
+|---|---|---|---|
+| `block_zone_s0/s1` | `BLOCK_ZONE_S0/S1` | **0/0（OFF）** | ゾーンの弧長帯。運営続報で差し替え（実測の下限 s≈55-67） |
+| `block_slow_mps` | — | 1.6 | これ未満で這っていたら武装（罰の制限は 1.39） |
+| `block_evac_lat` | `BLOCK_EVAC_LAT` | 3.0 | 退避の横量。**符号は余裕のある側を毎 tick 選ぶ**・corridor でクランプ |
+| `block_attacker_mps` | `BLOCK_ATTACKER` | 0.0 | 後方 30 m にこの速度以上の車が居るときだけ（0=不問） |
+
+**背景**: 新 AWSIM の BLOCK（1 件 20 秒）はゾーン内で slow 以下のまま attacker が居ると発火
+（台帳 §55 で判定式を解読）。処置は「這うことになったらゾーンの外へ横移動」。
+**速度は一切触らない＝臆病化ゼロが構造的に保証される**（試験で cap 不変を固定）。
+陽性対照: `block_evac_sec`。
+
 1 位チームの「4 秒で検知・空きの方へ 2 m・最大 3 回」の写しを ghost 停止版（`RIVAL_VMAX=0`）で復帰秒/事象で測る（analysis §21）。
 
 
