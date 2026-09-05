@@ -224,9 +224,17 @@ SIM では秒の損で済むが**実機では終わる**。
 | 壁接触中のアクセル抜き（G） | 実装予定（9/9-10）・ON | OFF（臆病化） |
 | V2X 遅延補償 | OFF（不採用） | OFF |
 
-⚠️ **開梱時の確認事項**: 決勝案内は「/awsim 依存 5 ファイルの削除」と読める記述。
-実装は use_sim_time ガード（実機では購読ゼロ）だが、**tar から文字どおりファイル削除が
-要るのか**は 9/6 に案内原文を再確認し、必要なら F1 の tar 生成でストリップする。
+✅ **解決（09-05 夜・運営回答）**: 「削除」は**ソースの物理削除ではなく、実機構成で
+/awsim の pub/sub が生成・起動されないこと**（回答原文: 「ソース削除までは不要で、
+実機構成で AWSIM 用通信が一切起動・生成されないよう launch／実装を分離すれば大丈夫」）。
+条件は `simulation:=false` **と** `use_sim_time:=false` の両方 — 我々の `run_autoware.bash`
+の vehicle モードは既に両方を渡しており（`simulation:=false use_sim_time:=false`）、
+ガード 3 箇所（boost_supervisor=launch／mpc_controller・stuck_recovery=コード内）で
+**実機モードの /awsim pub/sub はゼロ**。
+★**F1 の合格線に追加**: 実機用 launch で起動し `ros2 topic list | grep '^/awsim'` が
+**空であることを確認**してから提出（運営が推奨する確認手順そのもの）。
+⚠️ 備考: rosbag モード（simulation:=false・use_sim_time:=true）では use_sim_time ガードが
+開くが、これは再生用の開発モードであり提出要件の対象外。
 
 ### 0.13 ★本日（09-04）の実績と、そこから出た宿題
 
