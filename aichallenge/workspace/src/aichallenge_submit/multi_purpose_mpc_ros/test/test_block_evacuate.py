@@ -50,6 +50,14 @@ def test_default_off_identity():
     assert a.block_evac_sec == 0.0
 
 
+def test_no_rivals_means_no_evac_by_default():
+    """公式意味論: 相手が居なければ hot になり得ない → 既定（attacker 7.5）では発火しない。"""
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    ref = _ref()
+    _, _, diag = _run(t, ref, 60.0, 1.0)
+    assert "BLOCK退避" not in diag
+
+
 def test_official_thresholds():
     """公式値（sw-class.html・2026-09-05）が既定であること。27km/h = 7.5m/s・罰 20 秒。"""
     c = TacticsConfig()
@@ -58,7 +66,8 @@ def test_official_thresholds():
 
 
 def test_fires_when_crawling_in_zone():
-    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    # attacker 不問（=0）で機構そのものを見る。既定は公式値 7.5（相手なしでは発火しない）
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=0.0)
     ref = _ref()
     cap, off, diag = _run(t, ref, 60.0, 1.0)       # 0.6 秒 這う
     assert off > 0.0                                # 余裕は両側同じ→上側（+）
@@ -68,11 +77,11 @@ def test_fires_when_crawling_in_zone():
 
 def test_lead_in_arms_before_zone():
     """★助走域: ゾーン手前 25m でも、遅ければ退避を武装する（hot 中の低速進入は即発火・猶予なしのため）。"""
-    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=0.0)
     ref = _ref()
     _, off, diag = _run(t, ref, 30.0, 1.0)          # s=30 = 手前 20m（lead 25 の内側）
     assert "BLOCK退避" in diag
-    t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=0.0)
     _, _, diag2 = _run(t2, ref, 20.0, 1.0)          # 手前 30m（lead の外）
     assert "BLOCK退避" not in diag2
 
@@ -89,6 +98,20 @@ def test_silent_when_fast_or_outside():
     assert t2.block_evac_sec == 0.0
 
 
+def test_jittery_rival_speed_still_fires():
+    """★実走で踏んだバグの再発防止: 相手の V2X 速度が 7.5 を挟んで揺れても発火する。
+    即リセット式は 4 レース・武装条件のべ 221 秒で発火 0 だった（漏れ積分＋1 秒記憶で直す）。"""
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=7.5)
+    ref = _ref()
+    fired = False
+    for k in range(20):
+        rv = 7.8 if k % 2 == 0 else 7.2      # 1 tick ごとに閾を跨いで揺れる
+        _, off, diag = t.update(ref, (60.0, 0.0, 0.0, 1.0), 0.0, 0.0,
+                                [(50.0, 0.5, rv, 0.0)], 0.1, float("inf"))
+        fired = fired or ("BLOCK退避" in diag)
+    assert fired
+
+
 def test_arm_delay_prevents_flicker():
     """② 0.3 秒未満の這いでは発火しない。"""
     t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
@@ -100,17 +123,17 @@ def test_arm_delay_prevents_flicker():
 def test_evac_clamped_by_corridor():
     """③ 余裕のある側を選び、corridor の 0.5m 内側でクランプ。"""
     ref = _ref(ub=1.2, lb=-6.0)                     # 左が狭い→右（負）へ
-    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0)
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0, block_attacker_mps=0.0)
     _, off, _ = _run(t, ref, 60.0, 1.0)
     assert off < 0.0                                # 広い側（負）
     assert abs(off) <= 3.0
     ref2 = _ref(ub=6.0, lb=-1.2)                    # 右が狭い→左（正）へ
-    t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0)
+    t2 = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0, block_attacker_mps=0.0)
     _, off2, _ = _run(t2, ref2, 60.0, 1.0)
     assert off2 > 0.0
     # 両側とも狭ければ量が縮む
     ref3 = _ref(ub=1.4, lb=-1.2)
-    t3 = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0)
+    t3 = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_evac_lat=3.0, block_attacker_mps=0.0)
     _, off3, _ = _run(t3, ref3, 60.0, 1.0)
     assert abs(off3) <= 0.9 + 1e-9                  # 1.4-0.5
 
@@ -118,7 +141,7 @@ def test_evac_clamped_by_corridor():
 def test_cap_untouched():
     """④ ★速度には一切触らない。"""
     ref = _ref()
-    on = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    on = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=0.0)
     off_ = _tac()
     for _ in range(10):
         c1, _, _ = on.update(ref, (60.0, 0.0, 0.0, 1.0), 0.0, 0.0, [], 0.1, float("inf"))
@@ -150,7 +173,7 @@ def test_attacker_gate():
 
 def test_stopped_car_not_armed():
     """完全停止（v<0.05）は BLOCK の対象外（slow の定義は「這い」）— 誤発火させない。"""
-    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0)
+    t = _tac(block_zone_s0=50.0, block_zone_s1=70.0, block_attacker_mps=0.0)
     ref = _ref()
     _, _, diag = _run(t, ref, 60.0, 0.0)
     assert "BLOCK退避" not in diag

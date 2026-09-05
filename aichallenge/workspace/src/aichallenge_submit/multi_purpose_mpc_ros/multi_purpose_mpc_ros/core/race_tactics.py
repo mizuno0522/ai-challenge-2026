@@ -802,6 +802,7 @@ class RaceTactics:
         self.start_hold_sec = 0.0   # 保持を指令した秒（0 なら機構は不活性）
         # ★BLOCK 退避（§55）の状態と陽性対照
         self._block_slow_t = 0.0    # ゾーン内で這い続けている秒
+        self._block_att_clock = -9e9  # 最後に速い相手を見た時刻（1 秒の記憶・ジッタ対策）
         self.block_evac_sec = 0.0   # 退避を指令した秒（0 なら不活性）
         self._abeam_side_fixed = False
         self.active_sec = 0.0       # 能動版が指令を書いた秒
@@ -1147,15 +1148,20 @@ class RaceTactics:
         v = float(state[3])
         in_zone = (cfg.block_zone_s0 - cfg.block_lead_m) <= ego_s <= cfg.block_zone_s1
         if not in_zone or v >= cfg.block_slow_mps or v < 0.05:
-            self._block_slow_t = 0.0
+            # 【★即リセットしない・2026-09-05 実走で発見】V2X の速度推定はジッタが大きく、
+            # 「N tick 連続で成立」を要求すると**一度も完走しない**（4 レース・武装条件は
+            # のべ 221 秒成立していたのに発火 0＝軌跡でも退避 0 を確認）。
+            # 漏れ積分（外れた tick は 2 倍速で減衰）にして、ちらつきに耐える。
+            self._block_slow_t = max(0.0, self._block_slow_t - 2.0 * dt)
             return None
         # attacker の確認（0 なら不問）。公式: アタッカー＝**レーン内**を 27 km/h 以上で走る車。
         # レーンの縦範囲 ±α（40 m）に居る速い車を近似として使う（横の判定はゾーン幾何が
         # 確定するまで省略＝保守側: 少し広めに武装するだけで、行動は横退避なので害がない）。
-        if cfg.block_attacker_mps > 0.0 and rivals:
+        # ⚠️ V2X の速度推定はジッタが大きい（実走で 7.5 を挟んで揺れる）ので、
+        #    **1.0 秒の記憶**を持たせる: 直近 1 秒以内に速い車を見ていれば居るとみなす。
+        if cfg.block_attacker_mps > 0.0:
             total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
-            found = False
-            for rx, ry, rvx, rvy in rivals:
+            for rx, ry, rvx, rvy in (rivals or []):
                 _, rs, _ = self._project(ref, rx, ry)
                 ds = rs - ego_s
                 if ds < -total_s / 2.0:
@@ -1163,10 +1169,10 @@ class RaceTactics:
                 elif ds > total_s / 2.0:
                     ds -= total_s
                 if abs(ds) <= 40.0 and math.hypot(rvx, rvy) >= cfg.block_attacker_mps:
-                    found = True
+                    self._block_att_clock = self._clock
                     break
-            if not found:
-                self._block_slow_t = 0.0
+            if self._clock - self._block_att_clock > 1.0:
+                self._block_slow_t = max(0.0, self._block_slow_t - 2.0 * dt)
                 return None
         self._block_slow_t += dt
         if self._block_slow_t < cfg.block_arm_sec:
