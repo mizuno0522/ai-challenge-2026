@@ -201,7 +201,16 @@ class StuckRecovery(Node):
         # AWSIM の走行状態。"Start"/"Running" 相当になるまでスタック検知そのものを
         # 行わない。スタート地点では追従器が即座に 9.6m/s を指令する一方で車はまだ
         # 止まっており、「動きたいのに動けない」がそのまま成立してしまうため。
-        self.create_subscription(String, "/awsim/state", self._on_awsim_state, 1)
+        # 【★実機では /awsim を購読しない・2026-09-05】決勝案内の要件「提出コードは /awsim
+        # 依存を持たない」に合わせ、mpc_controller / boost_supervisor と同じ流儀
+        # （use_sim_time でガード）に揃えた。実機（use_sim_time=false）ではレース開始の
+        # 検知を **速度による武装（arm_speed）** に一本化する — この保険は最初から
+        # 実装されており（下の註釈: 「実際に走り出せば必ず武装する」）、/awsim/state は
+        # 早く武装するための最適化にすぎない。
+        if bool(self.get_parameter("use_sim_time").value):
+            self.create_subscription(String, "/awsim/state", self._on_awsim_state, 1)
+        else:
+            self.get_logger().info("実機モード: /awsim/state を購読しない（速度で武装）")
         self.create_subscription(
             V2XVehiclePositionArray, "/v2x/vehicle_positions", self._on_v2x, 1)
 
