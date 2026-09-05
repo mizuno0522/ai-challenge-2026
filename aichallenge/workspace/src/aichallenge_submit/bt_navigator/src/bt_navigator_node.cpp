@@ -908,6 +908,9 @@ void BtNavigatorNode::init_behavior_tree()
     this->declare_parameter<double>("boost_front_slow_gap_m", 15.0);
   boost_front_slow_speed_mps_ =
     this->declare_parameter<double>("boost_front_slow_speed_mps", 3.0);
+  // ★ブースト判定用の横フィルタ（§63）。0 = 従来（横不問）。1.5 で「同レーンの車だけ」。
+  boost_front_lat_m_ =
+    this->declare_parameter<double>("boost_front_lat_m", 0.0);
   blackboard_->set("param_start_dash_hold_box_m",
                    this->declare_parameter<double>("start_dash_hold_box_m", 0.0));
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
@@ -4038,6 +4041,24 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
   double front_gap = std::numeric_limits<double>::max();
   blackboard_->get("front_vehicle_valid", front_valid);
   blackboard_->get("front_vehicle_gap", front_gap);
+
+  // 【★ブースト判定は「同レーンの前方車」だけを見る・2026-09-05】
+  // 前方車の選定（update_front_vehicle）は「経路上の候補が無ければ最至近の経路外の車」を
+  // 選ぶフォールバックを持つ。P3 グリッドでは同レーン前方が空なので、**横 3.4 m の別レーンに
+  // 静止している d4 が「前方 1.94 m の低速車」として選ばれ、発進ブーストが 5/5 で保留**されていた
+  // （対 CUDA ゴーストベンチの実測・台帳 §63）。奇数グリッドの負けは発進 30 秒の −11〜−29 m で、
+  // その処方であるはずのブーストが幻の前方車に封じられていた。
+  // lateral_rel は自車姿勢基準の相対横位置（参照線を経由しない）。遠方でカーブ先だと巨大になる
+  // 既知の罠があるが、ここで見る gap はブースト系の近距離（<=20 m）なので影響しない。
+  // boost_front_lat_m = 0 で従来動作（横不問）。
+  if (boost_front_lat_m_ > 1e-3 && front_valid) {
+    double front_lat_rel = 0.0;
+    blackboard_->get("front_vehicle_lateral_rel", front_lat_rel);
+    if (std::abs(front_lat_rel) > boost_front_lat_m_) {
+      front_valid = false;
+      front_gap = std::numeric_limits<double>::max();
+    }
+  }
 
   // 【スタート窓では前方クリアランスを要求しない・2026-08-01】
   // boost_clearance_m_(15m) は「加速しても前に詰まらないか」を見る条件だが、

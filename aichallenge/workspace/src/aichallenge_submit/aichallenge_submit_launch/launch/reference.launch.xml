@@ -255,6 +255,10 @@
         <!-- 【★壁擦り検知・2026-08-29】既定 0.0 ＝ 無効。yaml の後に置いて上書き。
              速度だけの検知では壁を擦りながら 7-10m 動く型を拾えない
              （上位チームの STUCK #2-#4 はこの型）。 -->
+        <!-- ★§63: ブースト判定の横フィルタ。0=従来（横不問）。1.5 で「同レーンの車だけ」。
+             P3 グリッドで横 3.4m の別レーンの静止車が「前方 1.94m の低速車」と数えられ、
+             発進ブーストが 5/5 で封じられていた（対 CUDA ベンチ実測）。 -->
+        <param name="boost_front_lat_m" value="$(env BOOST_FRONT_LAT 0.0)"/>
         <param name="scrape_clearance" value="$(env BT_SCRAPE_CLEARANCE 0.0)"/>
         <param name="scrape_duration" value="$(env BT_SCRAPE_DURATION 1.5)"/>
         <param name="scrape_cooldown" value="$(env BT_SCRAPE_COOLDOWN 10.0)"/>

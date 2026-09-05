@@ -89,6 +89,8 @@ x-autoware-base: &autoware-base
     - BLOCK_ZONE_S1=${BLOCK_ZONE_S1:-0.0}
     - BLOCK_EVAC_LAT=${BLOCK_EVAC_LAT:-3.0}
     - BLOCK_ATTACKER=${BLOCK_ATTACKER:-0.0}
+    # ★§63: ブースト判定の横フィルタ（0=従来）。奇数グリッドの発進ブースト封じの修正
+    - BOOST_FRONT_LAT=${BOOST_FRONT_LAT:-0.0}
     - ESCAPE_REV_CAP=${ESCAPE_REV_CAP:-5.0}
     - BT_STUCK_MOVING=${BT_STUCK_MOVING:-2.0}
     - BT_STUCK_DUR=${BT_STUCK_DUR:-1.5}
