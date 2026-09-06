@@ -3472,3 +3472,28 @@ a non-ground object`**。旧 AWSIM では 16/17 勝だったので、**土俵の
 ずれていれば PIT 出口 WPS をその差分だけ平行移動。**闇雲なパラメータ揺らしはしない**
 （[[design_within_physical_limits]]）。Safety Gate は参加条件ではない（参考）ので、
 R の凍結を止める要因ではない — 統合検証までに直せれば載せる、直らなければ現状 PIT 値で出す。
+
+## §71 qa2 補足（田中運営統括 09-06 12:25）— スタートトリガーの awsim 非依存を確定
+
+運営補足:「**awsim control command をトリガーにスタートする構成だと実機でスタートできなくなる**。
+厳密にダメではないがバグの温床なので awsim 依存の pub/sub を作らないように」。
+
+我々の `stuck_recovery` は `/awsim/state=Start` でレース開始を武装していた＝**この懸念の当事者**。
+昨夜（§64）のガードで既に対応済み（実機は購読せず**速度で武装**）。運営が名指しした構成に
+先んじて対処できていた形。
+
+**提出対象（aichallenge_submit）内の /awsim 実 pub/sub は 3 箇所・全てガード済み**:
+- boost_supervisor（status/cmd）… launch の use_sim_time group で非起動
+- stuck_recovery（state）… コード内 use_sim_time 分岐で非購読・速度武装へ
+- mpc_controller（status）… コード内 use_sim_time で非生成
+
+bt_navigator の /awsim はコメント 1 行のみ（実 pub/sub なし）。autostart_orchestrator は
+aichallenge_system＝運営提供で提出対象外。
+
+### 71.1 ★F1（実機）提出前チェックリスト（確定）
+
+1. `simulation:=false` かつ `use_sim_time:=false` で起動
+2. `ros2 topic list | grep '^/awsim'` が**空**（または自ノードが /awsim に pub/sub を持たない）
+3. **スタートが速度武装で動く**（/awsim トリガー非依存＝awsim control command 無しで走り出す）
+4. tar に `docs/v2x_rear_usage_audit.md` を同梱（V2X コードチェック用）
+5. N1 後退ガード ON・BLOCK 退避 OFF・実機用の壁アクセル抜き（G・実装予定）
