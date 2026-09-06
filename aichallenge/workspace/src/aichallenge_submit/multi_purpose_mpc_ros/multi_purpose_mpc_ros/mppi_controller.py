@@ -468,6 +468,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._pit_speed = float(self.declare_parameter("pit_speed_mps", 2.5).value)
         self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
         self._pit_half_width = float(self.declare_parameter("pit_half_width_m", 1.0).value)
+        # 【★ピット判定の再武装・2026-09-07 §75】既定 0.0 ＝ OFF（従来と同一・1 回だけ判定）。
+        # >0 なら位置がその距離を 1 tick で跳んだとき（＝安全ゲート all 実行のシナリオ間テレポート）
+        # に判定をやり直す。クラウド Practice は 6 シーンを 1 セッションで回すため、1 回だけの判定
+        # では test1 のスポーンで消費されて test3 のピット発進が裸になる（§74 の真因）。
+        # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
+        self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
+        self._pit_last_xy = None
         # 【★K の自動調整・2026-08-30 T10 候補】adapt_k_default 0 ＝ 無効（num_samples 固定・従来と同一）。
         # >0 なら起動時に K をその値にし、solve 時間の窓で {min..max} の段を上下する（core/adapt_k.py）。
         self._adapt_k_default = int(self.declare_parameter("adapt_k_default", 0).value)
@@ -878,6 +885,18 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         """発進時に 1 回だけ判定し、ピット出口モードの出入りで解く器（self._mppi）を入れ替える。"""
         if self._pit_trigger_m <= 0.0:
             return
+        # ★再武装（既定 OFF）: シナリオ間テレポート（1 tick で pit_rearm_jump_m 超の跳び）を検知
+        # したら判定をやり直す。ピットモード中なら通常の器へ戻してから。
+        if self._pit_rearm_m > 0.0 and self._pit_last_xy is not None:
+            jump = math.hypot(state[0] - self._pit_last_xy[0], state[1] - self._pit_last_xy[1])
+            if jump > self._pit_rearm_m and self._pit_checked:
+                if self._pit_active:
+                    self._mppi = self._mppi_race
+                    self._pit_active = False
+                self._pit_checked = False
+                self.get_logger().warn(
+                    f"🅿️ピット判定を再武装: 位置が {jump:.1f} m 跳んだ（シナリオ切替とみなす）")
+        self._pit_last_xy = (float(state[0]), float(state[1]))
         if not self._pit_checked:
             self._pit_checked = True
             ref = self._mppi.ref
