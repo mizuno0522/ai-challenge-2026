@@ -463,6 +463,11 @@
       <!-- 【★舵の平滑・2026-08-29】既定は不変。1位チームは舵速度 p95 0.7 rad/s・
            反転 0.2-0.8回/周（我々 2.7-2.8・15-17回）。ふらつきが上流の差。 -->
       <param name="sigma_steer" value="$(env MPPI_SIGMA_STEER 0.055)" type="float"/>
+      <!-- ★近接時の広探索（§75・既定 0.0=OFF）。低速×前方近接だけ舵の探索幅を広げる。 -->
+      <param name="close_sigma_steer" value="$(env MPPI_CLOSE_SIGMA 0.0)" type="float"/>
+      <param name="close_rollout_dt" value="$(env MPPI_CLOSE_DT 0.0)" type="float"/>
+      <param name="close_speed_mps" value="$(env MPPI_CLOSE_SPEED 1.5)" type="float"/>
+      <param name="close_gap_m" value="$(env MPPI_CLOSE_GAP 6.0)" type="float"/>
       <param name="steer_knots" value="$(env MPPI_STEER_KNOTS 8)" type="int"/>
       <param name="smooth_window" value="$(env MPPI_SMOOTH_WINDOW 9)" type="int"/>
       <param name="lp_cutoff_hz" value="$(env MPPI_LP_CUTOFF 0.0)" type="float"/>

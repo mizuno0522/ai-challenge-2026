@@ -183,6 +183,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 減速の急さと直線の壁距離は同等なので、差は「ふらつき」に絞られる。
             # ⚠️ 既定は不変。env で動かして測るための配線。
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
+            # 【★近接時の広探索・2026-09-07 §75】core/mppi.py に実装済みだが配線ゼロだった。
+            # 低速×前方近接のときだけ舵のサンプリング幅を広げる（サロゲート実測: 低速の脱出経路が
+            # 既定 sigma で 0/256・0.40 で 56/256）。既定 0.0 ＝ 従来と同一。
+            close_sigma_steer=self.declare_parameter("close_sigma_steer", 0.0).value,
+            close_rollout_dt=self.declare_parameter("close_rollout_dt", 0.0).value,
+            close_speed_mps=self.declare_parameter("close_speed_mps", 1.5).value,
+            close_gap_m=self.declare_parameter("close_gap_m", 6.0).value,
             steer_knots=int(self.declare_parameter("steer_knots", 8).value),
             smooth_window=int(self.declare_parameter("smooth_window", 9).value),
             lp_cutoff_hz=self.declare_parameter("lp_cutoff_hz", 0.0).value,
