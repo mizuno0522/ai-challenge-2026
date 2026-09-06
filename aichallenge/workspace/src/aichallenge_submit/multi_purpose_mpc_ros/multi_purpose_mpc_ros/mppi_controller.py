@@ -1134,10 +1134,18 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         # ★T13: 戦術層の「近距離で速く接近中」をその周期だけ解く器へ渡す（門が閉じていれば False）
         self._mppi.hard_cap_force = bool(getattr(self._tactics, "closing_active", False)) if not self._use_bt_tactics else False
+        # 【★ピットモードは戦術層を通さない・2026-09-07 §75】ピット（場外）は占有格子で
+        # 「壁の中」なので、race_tactics の幅ゲートが cap=0 の栓をかけて 1mm も動けなくなる
+        # （gates6 test3: 130 秒で 4.2 m・SDF幅 1426 回）。ピット経路は §29 の設計どおり
+        # 埋め込み経路の追従だけで走る。_pit_active はレースでは発火しない（0/332 台・§73）。
+        if self._pit_active:
+            offset, cap, lane_arg = 0.0, self._pit_speed, None
+        else:
+            lane_arg = None if self._use_bt_tactics else self._tactics.lane
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
-            lateral_offset=offset, speed_cap=(min(cap, self._pit_speed) if self._pit_active else cap), steer0=steer0,
-            lane=(None if self._use_bt_tactics else self._tactics.lane))
+            lateral_offset=offset, speed_cap=cap, steer0=steer0,
+            lane=lane_arg)
         self._solve_ms.append(1e3 * (time.perf_counter() - t0))
         self._adapt_k_tick(self._solve_ms[-1])
         self._check_prediction(state, pred)
