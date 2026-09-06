@@ -109,8 +109,37 @@ def main():
     ap.add_argument("--t-max", type=float, default=420.0)
     ap.add_argument("--base-sec", type=float, default=BASE_SEC,
                     help="臆病化ガードの基準秒（base 設定の完走秒の中央）。これより遅い分は 2 倍で罰する")
-    ap.add_argument("--out", default="opt.jsonl")
+    # ★出力は必ず「リポジトリ内の日付入り絶対パス」に落とす（2026-09-06 §72.2）。
+    # 09-05 の第 1 ラウンドは相対既定 "opt.jsonl" が**揮発する cwd**（セッションの scratchpad）に
+    # 書かれて丸ごと消えた。既定を repo/output/surrogate/ の日付入りにし、相対指定も絶対化する。
+    ap.add_argument("--out", default=None,
+                    help="省略時は <repo>/output/surrogate/opt_<日時>.jsonl（相対指定も絶対化される）")
     a = ap.parse_args()
+    import datetime
+    _repo = Path(__file__).resolve().parents[3]
+    if a.out is None:
+        a.out = str(_repo / "output" / "surrogate" /
+                    f"opt_{datetime.datetime.now():%Y%m%d-%H%M%S}.jsonl")
+    a.out = str(Path(a.out).resolve())
+    Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+    print(f"out: {a.out}", flush=True)
+    # ★レース走行中は workers を 2 に頭打ち（2026-09-06 §72.2・§65 の構造化）。
+    # duel4.lock が保持されている＝ハーネスが走っている。--workers 8 でベンチを
+    # 13-17 Hz に落とした自損（§65）を、規律でなくコードで防ぐ。
+    try:
+        import fcntl
+        _lk = open("/tmp/duel4.lock", "a")
+        try:
+            fcntl.flock(_lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(_lk, fcntl.LOCK_UN)  # 走っていない: すぐ返す（lock は消さない）
+        except OSError:
+            if a.workers > 2:
+                print(f"⚠️ レース走行中（duel4.lock 保持中）: workers {a.workers} → 2 に制限（§65）",
+                      flush=True)
+                a.workers = 2
+        _lk.close()
+    except Exception:
+        pass
     import cma
     es = cma.CMAEvolutionStrategy(np.zeros(len(SPACE)), 0.6, {"popsize": a.pop, "seed": 1, "verbose": -9})
     pool = mp.Pool(a.workers)
@@ -136,6 +165,10 @@ def main():
             fo.write(json.dumps(rec, ensure_ascii=False) + "\n"); fo.flush()
             print(f"gen {g}: best {f[best]:.1f} mean {f.mean():.1f} {tset} {mset}", flush=True)
     pool.close()
+    # ★完走サマリ（2026-09-06 §72.2）: 「判定を台帳に書くまでが 1 ラウンド」。
+    # 平坦なら平坦と書けるだけの材料をここで必ず出す。
+    print(f"done: {a.gens} gens -> {a.out}", flush=True)
+    print("★この結果の判定（採用/平坦/持ち越し）を台帳 issue_tree_traffic_loss.md に書くこと", flush=True)
 
 
 if __name__ == "__main__":
