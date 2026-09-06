@@ -290,6 +290,9 @@
              （床 4.17 m/s が V_MAX 4.0 と衝突して常時前進を強いる＝這い込み接触の駆動源だった） -->
         <param name="min_cruise_speed_kmh" value="$(env BT_MIN_CRUISE_KMH 15.0)" type="float"/>
         <param name="forbid_emergency_stop" value="$(env BT_FORBID_ESTOP true)" type="bool"/>
+        <!-- 【★脱出前進舵の開放しきい・2026-09-07 §75】yaml は 20°（それ未満は 0.15rad=8.6° に
+             飽和）。ゲートでは「小さなずれでも左に切って抜ける」が要るので下げられるように。 -->
+        <param name="escape_forward_steer_open_deg" value="$(env BT_ESC_FWD_OPEN_DEG 20.0)" type="float"/>
         <!-- Own ID, used to drop ego from the V2X array. -->
         <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
         <!-- Measured drivable corridor of the reference line. Without it the avoidance
