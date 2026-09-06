@@ -12,8 +12,12 @@ test="${1:-all}"
 # （qualify.sh には 2026-07-31 に同じ理由で cd を入れてある。ゲート側が漏れていた。）
 cd "${LOG_DIR:-/output}" || exit 1
 
+# 【★台数はクラウド Practice に合わせて 4 が既定・2026-09-07 §75】
+# scenario1/2/4/5/6 は vehicles "2"-"4"（停止車・障害物）を定義しており、1 台で走らせると
+# それらがシーン既定の駐機位置 (89628-89633, 43128-43136) に残って test5 の経路を塞ぐ
+# （クラウドの test1 で相手が scenario 位置に居ることは P1 の ACC 停止 2.95 m で実測済み）。
 exec $AWSIM_DIRECTORY/AWSIM.x86_64 \
-    --vehicles 1 \
+    --vehicles "${GATE_VEHICLES:-4}" \
     --safety-gate "${test}" \
     --steer-source ackermann \
     --sound off \
