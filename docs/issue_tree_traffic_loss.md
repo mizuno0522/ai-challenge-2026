@@ -3554,3 +3554,21 @@ aichallenge_system＝運営提供で提出対象外。
 3. **スタートが速度武装で動く**（/awsim トリガー非依存＝awsim control command 無しで走り出す）
 4. tar に `docs/v2x_rear_usage_audit.md` を同梱（V2X コードチェック用）
 5. N1 後退ガード ON・BLOCK 退避 OFF・実機用の壁アクセル抜き（G・実装予定）
+
+## §72 実機モード起動確認と夜間バッチ投入（09-06 20:00）
+
+**実機モード起動確認（合格線 6 の残り・§71.1 の 1-2 を実測）**: `make autoware-vehicle`
+（RUN_MODE=vehicle）で起動し、
+- `ros2 topic list | grep '^/awsim'` → **空** ✅（チェックリスト 2）
+- ノード 22 個・死んだプロセス 0 ✅
+- **構成の確定**: 我々の mppi 構成では standalone `stuck_recovery` ノードは**元々起動しない**
+  （`USE_STUCK_RECOVERY` compose 既定 false・脱出は bt_navigator の BT 側＝
+  `ENABLE_STUCK_RECOVERY_BT` 既定 true で稼働）。qa2 の「awsim トリガー」懸念は
+  standalone ノード側の話で、レース構成では該当ノード自体が居ない＝二重に安全。
+- 残: チェックリスト 3「速度武装で走り出す」の実走確認は駆動系（driver または実機 rosbag）が
+  要るため 9/10 の rosbag 到着後 or 9/18 リハで。
+
+**夜間バッチ**: F0b 回帰の積み増し ROUNDS=9（36 レース・`duel4_f0b.manifest` へ追記）を 20:00 起動。
+最初の 2 レースの Hz 番人を仕掛けた（§65 規律）。**CMA-ES の再開は見送り**——正確な起動形
+（相手セット・目的関数・workers）が履歴から復元できず、誤起動は §65 の同族の自損になるため。
+明朝 06:00 に §2.5.3b の打ち切り規則 A-D だけを見る。
