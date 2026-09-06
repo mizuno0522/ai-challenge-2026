@@ -872,16 +872,31 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             f"🎛️K {old}→{nk}（直近 solve p95 {p95:.1f} ms・閾値 下げ>{self._adapt_k_down_ms:.0f}/上げ<{self._adapt_k_up_ms:.0f}・変更 {self._adapt_k_changes} 回）")
 
     def _pit_reference(self):
-        """埋め込み経路（"x,y;x,y;…"）を 0.5 m で補間して ReferenceArrays にする。幅は ±2.0 m。"""
-        pts = []
-        for tok in self._pit_wps_str.split(";"):
-            tok = tok.strip().strip("'\"")
-            if not tok or "," not in tok:
+        """埋め込み経路（"x,y;x,y;…"）を 0.5 m で補間して ReferenceArrays にする。幅は ±2.0 m。
+        【★複数経路・2026-09-07 §75】"|" 区切りで複数の誘導路を持てる（安全ゲート all 実行で
+        シーンごとに別の発進誘導が要るため）。判定時の自車位置に**始点が最も近い**経路を選ぶ。
+        "|" を含まない従来入力は 1 経路として同じ動作。"""
+        best = None
+        ego = getattr(self, "_pit_last_xy", None)
+        for group in self._pit_wps_str.split("|"):
+            pts = []
+            for tok in group.split(";"):
+                tok = tok.strip().strip("'\"")
+                if not tok or "," not in tok:
+                    continue
+                a, b = tok.split(",")[:2]
+                pts.append((float(a), float(b)))
+            if len(pts) < 2:
                 continue
-            a, b = tok.split(",")[:2]
-            pts.append((float(a), float(b)))
-        if len(pts) < 2:
+            d0 = 0.0 if ego is None else math.hypot(pts[0][0] - ego[0], pts[0][1] - ego[1])
+            if best is None or d0 < best[0]:
+                best = (d0, pts)
+        if best is None:
             return None
+        if best[0] > 15.0:
+            self.get_logger().warn(f"🅿️誘導路: 最寄り始点まで {best[0]:.1f} m ＝ 遠すぎるので使わない")
+            return None
+        pts = best[1]
         xs, ys = [], []
         for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
             n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 0.5))
