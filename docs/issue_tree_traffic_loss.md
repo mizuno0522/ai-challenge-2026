@@ -3584,23 +3584,6 @@ optimize.py の docstring に全部残っていた**。出力物だけが §65 �
 - **臆病化ガードを較正**: base 設定のサロゲート完走秒を実測 342.9 / 309.1 → `--base-sec 325`
 - **投入**: `optimize.py --gens 8 --pop 8 --seeds 1 --workers 2`（§65 規律内・nice 19）。
   約 4 時間で完了見込み（seeds は npz 4 本の多様性で代替）
-- **Hz 番人**: 並走する回帰レースの次の 2 本で 29 Hz 割れを監視（判断点②）
-
-的は §0.2c どおり追突 4.5 秒/台（SPACE の近接系: pass_gate_need / pass_clearance / w_obs /
-r_safe_lat ほか 8 次元）。候補が出ても**サロゲートの答えはそのまま採らず**、
-決勝土俵の A/B（帰無ペア 2 組）に掛けてから判断する。
-
-### 72.1 CMA-ES 第 2 ラウンドを正しく再投入（09-06 20:20・見送りを撤回）
-
-「起動形が復元できない」で見送ったが、利用者の指摘で再考——**CLI とレシピは台帳と
-optimize.py の docstring に全部残っていた**。出力物だけが §65 の停止で消えていた。
-
-- **相手セットを新 AWSIM の bag から作り直し**（規律「旧 bag は存在しない世界への最適化」）:
-  今朝の F0b 回帰 4 レースの d1 mcap → `extract_race.py` → `output/surrogate/new_12*.npz`
-  （各 3 rivals・150 ms 遅延込みの世界）
-- **臆病化ガードを較正**: base 設定のサロゲート完走秒を実測 342.9 / 309.1 → `--base-sec 325`
-- **投入**: `optimize.py --gens 8 --pop 8 --seeds 1 --workers 2`（§65 規律内・nice 19）。
-  約 4 時間で完了見込み（seeds は npz 4 本の多様性で代替）
 - **Hz 番人**: CMA-ES 起動**後**に走る回帰 2 本（manifest 45-46 行目）で 29 Hz 割れを監視（判断点②）
 
 的は §0.2c どおり追突 4.5 秒/台（SPACE の近接系: pass_gate_need / pass_clearance / w_obs /
