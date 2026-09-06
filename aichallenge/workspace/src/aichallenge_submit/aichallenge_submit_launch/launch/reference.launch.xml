@@ -285,6 +285,11 @@
         <!-- 層を減らす A/B のスイッチ。yaml の後に置いて上書きする。 -->
         <param name="enable_overtake" value="$(var enable_overtake)"/>
         <param name="enable_stuck_recovery" value="$(var enable_stuck_recovery_bt)"/>
+        <!-- 【★レース規則の env 化・2026-09-07 §75】既定はレース値（15 km/h 床・緊急停止禁止）。
+             安全ゲートは接触＝即不合格なので、GATE プロファイルでは床 0・緊急停止許可にする。
+             （床 4.17 m/s が V_MAX 4.0 と衝突して常時前進を強いる＝這い込み接触の駆動源だった） -->
+        <param name="min_cruise_speed_kmh" value="$(env BT_MIN_CRUISE_KMH 15.0)" type="float"/>
+        <param name="forbid_emergency_stop" value="$(env BT_FORBID_ESTOP true)" type="bool"/>
         <!-- Own ID, used to drop ego from the V2X array. -->
         <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
         <!-- Measured drivable corridor of the reference line. Without it the avoidance
