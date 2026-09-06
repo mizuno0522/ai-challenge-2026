@@ -357,6 +357,7 @@
       <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 4.0)" type="float"/>
       <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.8)" type="float"/>
       <param name="pit_rearm_jump_m" value="$(env MPPI_PIT_REARM 0.0)" type="float"/>
+      <param name="static_obstacles" value="$(env MPPI_STATIC_OBS '')" type="str"/>
       <param name="adapt_k_default" value="$(env MPPI_ADAPT_K 0)" type="int"/>
       <param name="adapt_k_min" value="$(env MPPI_ADAPT_K_MIN 256)" type="int"/>
       <param name="adapt_k_max" value="$(env MPPI_ADAPT_K_MAX 768)" type="int"/>

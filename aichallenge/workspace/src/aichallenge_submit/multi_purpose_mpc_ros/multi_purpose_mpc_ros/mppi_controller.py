@@ -482,6 +482,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
         self._pit_last_xy = None
+        # 【★静的障害物リスト・2026-09-07 §75】"x,y;x,y;…"。既定空＝挙動不変（ゲート専用）。
+        self._static_obs = []
+        for tok in str(self.declare_parameter("static_obstacles", "").value).split(";"):
+            tok = tok.strip()
+            if not tok:
+                continue
+            try:
+                sx, sy = (float(v) for v in tok.split(","))
+                self._static_obs.append((sx, sy, 0.0, 0.0))
+            except ValueError:
+                self.get_logger().warn(f"static_obstacles を読めない: {tok!r}")
         # 【★K の自動調整・2026-08-30 T10 候補】adapt_k_default 0 ＝ 無効（num_samples 固定・従来と同一）。
         # >0 なら起動時に K をその値にし、solve 時間の窓で {min..max} の段を上下する（core/adapt_k.py）。
         self._adapt_k_default = int(self.declare_parameter("adapt_k_default", 0).value)
@@ -917,7 +928,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                     self.get_logger().error("🅿️ピット出口: 発進が参照線から離れているが経路が無い（pit_exit_wps）")
                     return
                 self._mppi_race = self._mppi
-                self._mppi_pit = MPPI(self._cfg, pit_ref)      # SDF は渡さない＝壁コスト無し・幅 ±2.0
+                # ★ピット器は広探索を切る（2026-09-07 §75）: スロットは ±1.1 m しか無く、
+                # close_sigma のジッタで壁を掠る（gates8 test3 実測）。精密追従に徹する。
+                import dataclasses as _dc
+                _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=0.0, close_rollout_dt=0.0)
+                self._mppi_pit = MPPI(_pit_cfg, pit_ref)      # SDF は渡さない＝壁コスト無し・幅 ±2.0
                 self._mppi = self._mppi_pit
                 self._pit_active = True
                 self.get_logger().warn(
@@ -1077,6 +1092,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._republish_gear_relay()
         state = self._ego_state()
         rivals = self._rivals
+        # 【★静的障害物の注入・2026-09-07 §75】既定空＝挙動不変。安全ゲートのシーンには
+        # V2X に載らない常設カート（駐機列 (89629-89633, 43128-43136)）があり、LiDAR off の
+        # ゲート構成では原理的に見えない。位置は Unity シーンから既知なので env で渡す。
+        if self._static_obs:
+            rivals = list(rivals) + self._static_obs
 
         ref = self._mppi.ref
         wp = int(ref.grid.query(np.array([state[0]]), np.array([state[1]]))[0])
