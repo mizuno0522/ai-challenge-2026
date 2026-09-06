@@ -201,7 +201,7 @@
   <div class="wrap">
     <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20</p>
     <h1>決勝ブラッシュアップ台帳</h1>
-    <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。</p>
+    <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。<br><span style="opacity:.85">09-06時点：連鎖切りパッケージ（N1＋BLOCK退避）は<b>64レースで「タダ」を確認して採用</b>。/awsimガード込みの<b>F0b が回帰40レースに合格</b>し「最悪でも出せる版」を確保。残る穴はgate3（新AWSIMでスポーンが0.89m動いた・修正中）と統合検証だけ。</span></p>
     <div class="facts">
       <div class="fact"><div class="v">6.61<em>秒</em></div><div class="k">進出の境目（3位−2位の中央）</div></div>
       <div class="fact"><div class="v">0.45<em>件/台</em></div><div class="k">追突（旧比5倍）＝期待4.5秒</div></div>
@@ -382,7 +382,10 @@
           <tr><td>まっさら環境でbuild</td><td><span class="st st-ok">✅ 通過</span></td><td>R合格線2。⚠️ 会場PCを使うので<b>手元の所要時間は当てにならない</b>。時間は9/18に会場PCで実測する</td></tr>
           <tr><td>gate1</td><td><span class="st st-ok">✅ 合格</span></td><td>ゲート処方ありで合格（13.40 m まっすぐ前進してSTOPゾーンで停止）。<b>出荷既定では不合格</b>——処方をレース本体に混ぜると逆効果、という08-30の判断は今のコードでも成り立つ。⚠️ <b>原典は今も「決勝以降はすべてクリアする必要があります」</b>なので、Q&amp;Aの「参考」を鵜呑みにせず<b>3種合格の状態を維持する</b></td></tr>
           <tr><td>gate2</td><td><span class="st st-ok">✅ 合格</span></td><td>出荷既定のまま合格</td></tr>
-          <tr><td>gate3</td><td><span class="st st-wip">要再確認</span></td><td>PIT値は旧土俵で決めた。<b>新AWSIMで取り直す</b>（9/7）</td></tr>
+          <tr class="hi"><td>gate3</td><td><span class="st st-ng">新AWSIMで不合格</span></td><td>test3 collision（09-06）。原因は特定済み：<b>スポーン位置が0.89m動いた</b>（自車xy 旧(89666.0, 43125.1)→新(89665.2, 43124.7)を実測・出口判定10.4→9.7mとも整合）。次はPIT出口WPSをその差分だけ平行移動→3本連続→レース中発火0の陽性対照。<b>参加条件ではない（qa1）ので凍結は止めない</b>——直らなければ現状PIT値で出す</td></tr>
+          <tr><td>F0b 回帰</td><td><span class="st st-ok">✅ 合格</span></td><td>09-06 12:42・40レース160台。総秒中央 <b>309.5＝蓄積基線と完全一致</b>・罰1.52→1.29・未完走0。/awsimガード・採用機構（既定OFF）込みの現行コードは後退なし＝<b>「最悪でも出せる版」を確保</b></td></tr>
+          <tr><td><code>/awsim</code> 依存</td><td><span class="st st-ok">✅ ガード済</span></td><td>提出対象内の実pub/subは3箇所（boost_supervisor・stuck_recovery・mpc_controller）で全てガード済み。スタートは<b>速度武装</b>＝運営qa2（09-06）が名指しした「awsimトリガー起動」の懸念に先行対応。残：実機モードで起動して1周の実走確認</td></tr>
+          <tr><td>Practice tar</td><td><span class="st st-ok">✅ 2本作成</span></td><td>P1practice（7e23f6e3・SAFE腕そのもの・128台検証済み）／P2gates（64655b96・gate処方ON）。<b>P2gatesは偵察専用でレースに流用しない</b>（gate処方はレースで逆効果の実測あり）</td></tr>
           <tr><td>AWSIM差し替え</td><td><span class="st st-ok">✅ 完了</span></td><td><code>awsim_swap.sh</code> で旧版を消さずに登録・可逆。BLOCKが再現できるようになった</td></tr>
           <tr><td>手動→自動</td><td><span class="st st-ok">✅ 判明</span></td><td>AWSIM画面左上の<b>A/Mボタン</b></td></tr>
           <tr><td><code>gate.sh</code> の実バグ</td><td><span class="st st-ok">✅ 修正</span></td><td>結果jsonをカレントに書くので、走行のたびに上書きされて<b>どの走行の結果か分からなかった</b>。<code>qualify.sh</code> には7月に同じ理由で入れた対処があったのに、<code>gate.sh</code> だけ漏れていた</td></tr>
@@ -491,8 +494,8 @@
           <tr class="hi"><td><b>A/Mボタンは誰が押すのか</b></td><td><span class="st st-ng">要確認</span> 原典は<b>「AWSIM画面は操作できません」</b>、アナウンスは「開始時に手動→自動の切替が必要」。忘れると0周なので<b>最優先で確認</b>。9/18の事前練習で実地に確かめる</td></tr>
           <tr class="hi"><td><b>安全ゲートは必須か参考か</b></td><td><span class="st st-ng">食い違い</span> 原典は「決勝以降はすべてクリアする必要があります」、Q&amp;Aとアナウンスは「参考・制限はない」。<b>安全側に倒して3種合格を維持する</b></td></tr>
           <tr><td>オーバーテイクゾーンの正確な多角形</td><td><span class="st st-wip">続報待ち</span> 幅2.5 m×長さ36 mは確定。地図座標での位置は実測拘束 s∈[53.9, 66.8] から<b>保守帯 s∈[45, 85]</b>を採用。<code>--vehicle-poses</code> と <code>dev.sh</code> のレーンonで較正走行1本でも決められる</td></tr>
-          <tr><td>練習環境 Practice</td><td><span class="st st-wip">続報待ち</span></td></tr>
-          <tr><td>実機決勝の昨年度rosbag</td><td><span class="st st-wip">続報待ち</span> 実機の挙動を事前に知る唯一の材料になりうる</td></tr>
+          <tr><td>練習環境 Practice</td><td><span class="st st-ok">✅ tar 2本準備済み</span> P1practice（SAFE腕・128台検証済み）／P2gates（gate処方ON・偵察専用）。F0の提出は依頼済み。読み方：F0→P1差分＝N1/退避のシーン効果、P1→P2差分＝Stop系シーンの正体</td></tr>
+          <tr><td>実機のrosbag（V2X入り）</td><td><span class="st st-wip">9/10頃配布（qa1）</span> 実機の挙動を事前に知る唯一の材料。Gと/awsim空の実データ確認に使う</td></tr>
           <tr><td>実機の規定時間</td><td><span class="st st-todo">未</span> 原典は「例：8分」。時間内自由走行型なので<b>周回数が2番目の基準</b>になる</td></tr>
           <tr class="hi"><td><b>決勝の形に近い土俵の作り方</b></td><td><span class="st st-ng">未解決</span> <code>duel4</code> では「他チームに対する差」を測れない。<code>--replay0</code> と <code>--vehicle-poses</code> が公式機能と分かったので、AWSIM側でも1台対再生相手のハーネスが組める</td></tr>
         </tbody>
@@ -506,29 +509,30 @@
 <div class="panel" id="p-plan" role="tabpanel" aria-labelledby="tab-plan" hidden>
   <div class="wrap">
     <div class="block">
-      <h2 class="sec">ロジックツリー（09-05・公式ルール確定後）</h2>
+      <h2 class="sec">ロジックツリー（09-06・連鎖切り採用とF0b合格を反映）</h2>
       <ul class="tree">
         <li><span class="node">🎯 9/19 SIM選抜戦で4台中2位以内</span>（→ 9/20実機決勝）
           <ul>
             <li>効果量の線 ＝ <b>6.61秒</b>／罰1件＝順位1つ／判定は必ず帰無ペア付き／<b>合格線がその n で見えるかを先に測る</b>／臆病化・チキン化は負け</li>
             <li><span class="node">★N. 新ルールへの適合【本命】</span>
               <ul>
-                <li><b>N1. 後退の後方確認</b> <span class="st st-ok">昇格</span> 公式が名指しで推奨＋合法と明記。実装済み（②臆病化なし・③④無害を確認済み）。的は小さい（crashの11%）が<b>タダ</b>。実機用F1にON候補</li>
-                <li><b>N2. BLOCK横退避</b> <span class="st st-wip">実装済・既定OFF</span> 公式値（27 km/h・3秒・20秒）に更新済み。「加速しても退出義務は消えない」＝<b>横退避が唯一の適法反応</b>。⚠️ <b>適用はSIM決勝のみ＝F2だけに載せる</b>（実機は25 km/h上限でアタッカーが成立しない）。次は較正と煙試験 → A/B</li>
+                <li><b>N1. 後退の後方確認</b> <span class="st st-ok">✅ 採用</span> 連鎖切りA/B合格（09-05・64レースで<b>タダ</b>を確認）。公式が名指しで推奨＋合法と明記。<b>F1・F2の両方にON</b></li>
+                <li><b>N2. BLOCK横退避</b> <span class="st st-ok">✅ 採用（F2のみ）</span> 不発バグ（V2Xジッタで武装が完走しない）を実走で発見・修正 → 連鎖切りA/B合格。保守帯 s∈[45,85]・攻撃閾6.5（推定遅れ補償）。<b>SIM決勝限定ルールなのでF2だけ</b>（実機は25 km/h上限でアタッカー不成立）</li>
                 <li class="closed"><span class="node">N3. V2X遅延補償（72レース・2位以内 72/144 対 72/144・機構レベルでも平坦）</span></li>
                 <li><b>N6.【新】追突 0.45件/台 ＝ 期待4.5秒/台</b>。線6.6秒に近い<b>測る価値のある的</b>。150 ms古い前走車に突っ込む構図。残る手は<b>前走車への余裕距離</b>（公式も推奨）＝CMA-ESの候補待ち</li>
                 <li>✅ N4/N5. AWSIM差し替え完了（可逆）／手動→自動＝A/Mボタンと確定</li>
               </ul>
             </li>
-            <li><span class="node">★R. リリース</span>
+            <li><span class="node">★★R. リリース【主軸】</span>
               <ul>
-                <li>✅ F0完成・既定値17/17・回帰35レースで後退なし・<b>まっさらbuild通過</b>・symlink点検を自動化</li>
-                <li>✅ gate1（処方あり）・gate2（出荷既定）合格。残：<b>gate3を新AWSIMで再確認</b>／<code>/awsim</code> 切替</li>
-                <li><b>実機用F1 = 9/13凍結 → 9/14 18:00</b> ／ <b>SIM用F2 = 9/17凍結 → 9/18午前</b></li>
+                <li>✅ F0・まっさらbuild・symlink・gate1/2・<code>/awsim</code>ガード3箇所（qa2適合）・<b>F0b回帰合格</b>（40レース・総秒中央が基線と完全一致）＝<b>退路確保</b></li>
+                <li>⚠️ 残：<b>gate3</b>（スポーン0.89m移動を実測→WPS平行移動で再走・参考扱い）／<b>実機モードで1周</b>／<b>G実装</b>／統合検証（9/12-13）</li>
+                <li><b>実機用F1 = 9/13凍結 → 9/14 18:00</b>（チェックリスト5項目確定）／ <b>SIM用F2 = 9/17凍結 → 9/18午前</b></li>
               </ul>
             </li>
+            <li><span class="node">B. 発進ブースト</span> <span class="st st-ng">一律解禁は不採用</span>（62有効レース・42%・最後尾全敗）。封じバグ（幻の前方車）は発見・修正済み（既定OFF）。是非は<b>前列/後列で反転</b>——残り弾は「前列だけ許可」（9/15-17のSIM枠・一晩）</li>
             <li><span class="node">G. 実機用だけの差分</span>（壁接触中はアクセルを抜く）— 締切が分かれたので可能。⚠️ ただし<b>「著しく低速走行・理由なき停止・コース端以外での停車」は実機の反則</b>なので、抜くのは接触の瞬間だけにしてすぐ復帰へ移す</li>
-            <li><span class="node">探索. CMA-ES</span> — 近接系（<code>pass_gate_need</code>・<code>pass_clearance</code>・<code>w_obs</code>・<code>r_safe_lat</code>）。<b>duel4で測れない「他チームに対する差」を測れる唯一の手持ちの土俵</b></li>
+            <li><span class="node">探索. CMA-ES</span> — 近接系。<b>duel4で測れない「他チームに対する差」を測れる唯一の土俵</b>。⚠️ 09-05夜に--workers 8で走行ベンチを13-17Hzへ落とし13レース汚染（自損）→ <b>workers 2＋最初の2レースでHz確認</b>の規律で再開</li>
             <li class="closed"><span class="node">S. 左列の不利（52レース・2位以内 53%→47%・ゼロサムだった）／時間の裾／B2・B3・B4・C／交通型つまみ①②／壁コスト3処置／脱出つまみ8種／T8差し替え／線の節点探索</span></li>
             <li><span class="node">F. 当日の運用</span>
               <ul><li>締切：9/11 12:00 メール／<b>9/14 18:00 実機用</b>／9/17 12:00 ポスター／<b>9/18 18:00 SIM用</b>／9/19 受付10:00</li></ul>
@@ -564,13 +568,13 @@
       </div>
 
       <div class="pri">
-        <div class="pri-head"><span class="pri-tag">SAFE</span><span class="pri-title">「連鎖切り」パッケージのA/B</span><span class="pri-when">9/5 夜</span></div>
+        <div class="pri-head"><span class="pri-tag">SAFE</span><span class="pri-title">「連鎖切り」パッケージのA/B — 合格・採用</span><span class="pri-when">9/5 17:05 判定</span></div>
         <div class="pri-body">
-          <p>腕を [BASE, BASE2, SAFE, SAFE2] にして一晩70レース。<b>SAFE ＝ N1後退ガード ＋ BLOCK退避</b>。どちらも速度を落とさない機構なので、狙いは「効く」ことより<b>「無害である」ことの確認</b>。</p>
-          <p>⚠️ <b>合格しても載せ先が違う。</b>BLOCK退避は<b>SIM決勝にしか存在しないルール</b>への対応なので<b>F2だけ</b>。実機用F1に入れると意味の無い横移動をして進路妨害と取られかねない。N1は公式が実機の文脈でも推奨しているので<b>F1・F2の両方</b>。</p>
+          <p>腕を [BASE, BASE2, SAFE, SAFE2] にして64レース。<b>SAFE ＝ N1後退ガード ＋ BLOCK退避</b>。どちらも速度を落とさない機構なので、狙いは「効く」ことより<b>「無害である」ことの確認</b>——そして<b>3条件とも合格した</b>（①総秒・完走順が帰無ペア以内＝タダ ②crash・block増えず ③陽性対照の発火あり）。</p>
+          <p>載せ先はルールの適用範囲で分けた：BLOCK退避は<b>SIM決勝にしか存在しないルール</b>への対応なので<b>F2だけ</b>（実機に載せると意味の無い横移動が進路妨害と取られかねない）。N1は公式が実機の文脈でも推奨しているので<b>F1・F2の両方</b>。</p>
           <div class="meas">
-            <div><span>判定</span><strong>①<b>タダであること</b>（総秒・完走順が帰無ペア以内）②crash・blockが増えない ③陽性対照の発火</strong></div>
-            <div><span>載せ先</span><strong>N1 → F1・F2の両方／BLOCK退避 → <b>F2のみ</b></strong></div>
+            <div><span>判定（09-05 17:05）</span><strong><span class="st st-ok">✅ 合格</span> 64レース・タダであることを確認</strong></div>
+            <div><span>載せ先（確定）</span><strong>N1 → F1・F2の両方にON／BLOCK退避 → <b>F2のみ</b>ON（保守帯 s∈[45,85]・攻撃閾6.5）</strong></div>
           </div>
         </div>
       </div>
@@ -646,10 +650,10 @@
           <tr><td>9/5 朝</td><td>✅ N3不採用を確定・BLOCK判定式を解読・公式ルールの答え合わせ</td><td>✅ サロゲート再稼働（検算18/22）→ CMA-ES稼働中</td><td>済</td></tr>
           <tr class="hi"><td><b>9/5 午後</b></td><td><b>BLOCK退避の較正と煙試験</b>：<code>--vehicle-poses</code> で「ゾーン内で這う車＋アタッカー」を作り、<b>退避OFFで出る／ONで出ない</b>を対で確認</td><td>CMA-ES完了 → 候補を多seedで再評価</td><td>BLOCK退避の陽性対照</td></tr>
           <tr class="hi"><td><b>9/5 夜</b></td><td><b>「連鎖切り」パッケージのA/B</b>（一晩70レース・SAFE ＝ N1 ＋ BLOCK退避）</td><td>文書</td><td>無害なら<b>実機用F1にON</b></td></tr>
-          <tr><td>9/6</td><td>朝：パッケージA/Bの判定／午後：CMA-ES候補のA/B</td><td>二回目の探索（余裕距離＝追突4.5秒の的に絞る）</td><td>候補の採否</td></tr>
-          <tr><td>9/7</td><td><b>gate 1/2/3 を新AWSIMで再確認</b></td><td><code>/awsim</code> 削除の切替を実装</td><td>R合格線 4・6</td></tr>
-          <tr><td>9/8</td><td>F0b（採用分＋<code>/awsim</code>切替）で回帰</td><td>—</td><td>F0に対して後退なし</td></tr>
-          <tr><td>9/9 – 9/10</td><td>二の矢 or 予備</td><td>★<b>実機用の差分G</b>を実装・検証</td><td>実機用の材料</td></tr>
+          <tr><td>9/6 午前</td><td>✅ ブースト一律解禁は<b>不採用</b>（62有効レース・前列/後列で反転）／<b>F0b回帰 合格</b>（40レース・総秒中央が基線と一致）／Practice tar 2本作成</td><td>✅ <code>/awsim</code>ガード（qa2適合を確認）</td><td>済・<b>退路（F0b）確保</b></td></tr>
+          <tr class="hi"><td><b>9/6 夜</b></td><td><b>gate3の決着</b>：PIT出口WPSをスポーン差分（−0.8, −0.4）だけ平行移動 → 3本連続 → 陽性対照。／実機モードで起動確認</td><td>夜間：F0b回帰の積み増し＋CMA-ES再開（workers 2・Hz番人つき）</td><td>gate3「直す／現状で出す」の二択</td></tr>
+          <tr><td>9/7 – 9/9</td><td>回帰の積み増し（分解能を本数で越える）／CMA-ES候補が出ればA/B</td><td>★<b>実機用の差分G</b>を前倒し実装（9/10のrosbag前にコードを用意）</td><td>Gの実装・候補の採否</td></tr>
+          <tr><td>9/10</td><td>—</td><td>実機rosbag（V2X入り・配布9/10頃）でGと/awsim空を実データ確認</td><td>実機用の材料確定</td></tr>
           <tr><td>9/11</td><td>統合の下ごしらえ</td><td>—</td><td>⚠️ <b>12:00 メール提出</b></td></tr>
           <tr><td>9/12 – 9/13</td><td><b>統合検証40レース</b>（新AWSIM・帰無ペア）</td><td>文書・ランブック</td><td><b>9/13 21:00 凍結 → F1確定</b></td></tr>
           <tr class="hi"><td><b>9/14</b></td><td>—</td><td>tarのmd5・tag・Release</td><td>⚠️ <b>18:00 実機用コード提出</b></td></tr>
@@ -694,6 +698,56 @@
       </div>
 
       <!-- LOG:NEW ここに新しい記録を追加する -->
+
+      <article class="log">
+        <div class="logdate"><b>09-06</b>13:00</div>
+        <div class="logmain">
+          <div class="loghead"><h4>gate3は新AWSIMで不合格 — 原因はスポーンの0.89m移動と実測で特定</h4><span class="st st-wip">原因特定・修正中</span></div>
+          <p class="logmeta">土俵：新AWSIMのgate3（純既定F0・PIT値は既定に組込み済み）</p>
+          <p>test3がcollisionで不合格。旧AWSIMでは16/17勝だった設定なので土俵の変化を疑い、MPPI診断行の自車xyで新旧を突き合わせた：旧 (89666.0, 43125.1) → 新 (89665.2, 43124.7)、<b>Δ=(−0.8, −0.4)＝0.89 m</b>。ピット出口判定の10.4→9.7 m（−0.7 m）とも整合する。⚠️ 旧側はEKF収束前の1点しか診断が無く±0.2-0.3 mの不確かさは残る。wp=0のref.psiも−2.531→−2.610とずれており、参照の掴む点も動いている可能性がある。gateではbagが残らないため、解析はautoware.logの診断行で行う運用に固定した。</p>
+          <p class="verdict"><b>決めたこと：</b>事前登録済みの方針「ずれていればWPSをその差分だけ平行移動」に該当。<b>PIT出口WPSをΔだけ動かして再走→3本連続→レース中発火0の陽性対照</b>。闇雲なパラメータ揺らしはしない。gate3は参加条件ではない（qa1）ので、直らなくても凍結・提出は止めず現状PIT値で出す。</p>
+        </div>
+      </article>
+
+      <article class="log">
+        <div class="logdate"><b>09-06</b>12:42</div>
+        <div class="logmain">
+          <div class="loghead"><h4>F0b回帰 — 合格。「最悪でも出せる版」を確保</h4><span class="st st-ok">合格</span></div>
+          <p class="logmeta">土俵：duel4・40レース160台・蓄積基線272台との比較</p>
+          <p>/awsimガード3箇所・全採用機構（N1・BLOCK退避・ブースト封じ修正＝レース挙動に効く既定はOFF）込みの現行コードで回帰。総秒中央 <b>309.5＝基線と完全一致（Δ0.0）</b>・p90は331.0→324.3・罰/台 1.52→1.29・crash/台 0.36→0.39・未完走0。打ち切り規則A/B/Cのいずれにも当たらず。</p>
+          <p class="verdict"><b>決めたこと：</b>Rの回帰要件クリア。<b>F0bがF1のベース＝退路として確定</b>（以後の探索・gate3修正が全部失敗してもこれを出せる）。回帰は空き時間にmanifestへ追記を続け、毎朝1回だけ集計する。</p>
+        </div>
+      </article>
+
+      <article class="log">
+        <div class="logdate"><b>09-06</b>12:25</div>
+        <div class="logmain">
+          <div class="loghead"><h4>運営qa2 — 「awsimトリガーで開始する構成は実機で走れない」に先行対応できていた</h4><span class="st st-ok">前提の確定</span></div>
+          <p class="logmeta">土俵：運営統括の補足（Slack）</p>
+          <p>運営から「awsim control commandをトリガーにスタートする構成だと実機でスタートできなくなる。バグの温床なのでawsim依存のpub/subを作らないように」と補足。我々の<code>stuck_recovery</code>は<code>/awsim/state=Start</code>でレース開始を武装していた＝<b>この懸念の当事者</b>だったが、前夜のガード（実機は購読せず<b>速度で武装</b>）で対応済みだった。提出対象内の/awsim実pub/subは3箇所すべてガード済みを再確認。</p>
+          <p class="verdict"><b>決めたこと：</b>F1提出前チェックリストを5項目で確定——①<code>simulation:=false</code>かつ<code>use_sim_time:=false</code> ②<code>/awsim</code> topicが空 ③スタートが速度武装で動く ④V2X監査文書をtarに同梱 ⑤N1 ON・BLOCK退避OFF・G（壁アクセル抜き）。</p>
+        </div>
+      </article>
+
+      <article class="log">
+        <div class="logdate"><b>09-06</b>朝</div>
+        <div class="logmain">
+          <div class="loghead"><h4>発進ブースト：封じバグは直したが、一律解禁は不採用</h4><span class="st st-ng">不採用（半分だけ生存）</span></div>
+          <p class="logmeta">土俵：duel4・夜間A/B・62有効レース</p>
+          <p>09-05夜、奇数グリッドの解剖で<b>発進ブーストが幻の前方車に封じられている</b>のを発見（5/5ログ確認）・修正（<code>boost_front_lat_m</code>・既定OFF）。一律解禁（BOOST_FRONT_LAT=1.5）をA/Bに掛けたら<b>42%で不採用</b>——<b>最後尾スタートが全敗</b>した。ただし前列は改善方向で、当初の仮説「奇数/偶数」は外れ、<b>効く軸は前列/後列</b>と判明。</p>
+          <p class="verdict"><b>決めたこと：</b>既定0（封じたまま）に据え置き。残り弾は<code>start_boost_max_grid</code>で<b>前列スタートのときだけ許可</b>する変種——9/15-17のSIM伸ばし枠で一晩測る。</p>
+        </div>
+      </article>
+
+      <article class="log">
+        <div class="logdate"><b>09-05</b>夜〜<b>09-06</b>朝</div>
+        <div class="logmain">
+          <div class="loghead"><h4>自損2件 — 自分のCMA-ESでベンチを汚し、自分のrmで排他を壊した</h4><span class="st st-ng">規律を修正</span></div>
+          <p class="logmeta">土俵：夜間ベンチ13レース＋gate3検証1回（いずれも無効化）</p>
+          <p><b>①</b> CMA-ESを--workers 8で走らせたら走行ベンチが30→13-17 Hzに落ち、13レースを汚染（29Hzフィルタも漏れて追突関門が誤発動）。<b>②</b> 連結スクリプトが<code>/tmp/duel4.lock</code>を<code>rm -f</code>してから起動していて、flockの排他を自分で破壊——ベンチとgate3のAWSIMが二重走行し、gate3検証1回が無駄に。さらに「62/64の集計を見て完走と誤認」（完走マーカー未生成）も重なった。</p>
+          <p class="verdict"><b>決めたこと（恒久）：</b>走行中の並列計算は禁止（解析1プロセスまで）・ad-hoc集計にもHzフィルタ／<b>lockファイルは絶対に消さない</b>（flockは保持者の終了で自動解放）／ハーネスを使う全スクリプトが同じflockを通る（gate_one.shにも追加）／<b>完走の判定は必ずマーカー</b>（行数・集計値で「終わったはず」と判断しない）。</p>
+        </div>
+      </article>
 
       <article class="log">
         <div class="logdate"><b>09-05</b>原典</div>
@@ -1179,11 +1233,11 @@
       <table class="tbl">
         <thead><tr><th style="width:13%">予定</th><th style="width:26%">実験</th><th style="width:14%">状態</th><th>記録すること</th></tr></thead>
         <tbody>
-          <tr class="hi"><td>9/5 午後</td><td>BLOCK退避の較正と煙試験</td><td><span class="st st-wip">今日</span></td><td><b>退避OFFでBLOCKが出る／ONで出ない</b>を対で。ゾーン保守帯の妥当性も同時に較正</td></tr>
-          <tr class="hi"><td>9/5 夜</td><td>「連鎖切り」パッケージのA/B（70レース）</td><td><span class="st st-todo">未着手</span></td><td>①タダであること（総秒・完走順が帰無ペア以内）②crash・blockが増えない ③陽性対照の発火</td></tr>
-          <tr><td>9/5-9/6</td><td>CMA-ES候補（近接系・余裕距離）</td><td><span class="st st-wip">稼働中</span></td><td>候補が出るか、多seedで再評価して残るか。<b>雑音床を先に測ってから合格線</b></td></tr>
-          <tr><td>9/7</td><td>gate 1/2/3 を新AWSIMで再確認</td><td><span class="st st-todo">未着手</span></td><td>⚠️ gate3のPIT値は旧土俵で決めたもの</td></tr>
-          <tr><td>9/9 – 9/10</td><td>実機用の差分G（壁接触中はアクセルを抜く）</td><td><span class="st st-todo">未着手</span></td><td>実機用ブランチだけに入ること、SIM側に混ざっていないこと</td></tr>
+          <tr><td>9/5 午後</td><td>BLOCK退避の較正と煙試験</td><td><span class="st st-ok">✅ 済</span></td><td>不発バグ（V2Xジッタ）を発見・修正のうえ陽性対照を確認（実験ログ参照）</td></tr>
+          <tr><td>9/5 夜</td><td>「連鎖切り」パッケージのA/B（64レース）</td><td><span class="st st-ok">✅ 合格</span></td><td>3条件とも合格＝タダ。N1→F1/F2・BLOCK退避→F2のみで採用</td></tr>
+          <tr class="hi"><td>9/6 夜</td><td><b>gate3のWPS平行移動 → 3本連続 → 陽性対照</b></td><td><span class="st st-wip">今夜</span></td><td>スポーンΔ(−0.8, −0.4)を実測済み。レース中PIT発火0も対で確認</td></tr>
+          <tr><td>9/6-9/7</td><td>CMA-ES再開（workers 2・Hz番人つき）</td><td><span class="st st-wip">再開</span></td><td>最初の2レースで30 Hz確認。候補が出たら帰無ペア2組でA/B</td></tr>
+          <tr><td>9/7 – 9/9</td><td>実機用の差分G（壁接触中はアクセルを抜く）＋実機モードで1周</td><td><span class="st st-todo">前倒し</span></td><td>実機用にだけ入ること、SIM側に混ざっていないこと。9/10のrosbagで答え合わせ</td></tr>
           <tr><td>9/12 – 9/13</td><td>統合検証40レース → F1確定</td><td><span class="st st-todo">未着手</span></td><td>完走順、罰の内訳、md5、symlink、まっさらbuild</td></tr>
           <tr><td>未定</td><td><b>決勝の形に近い土俵</b>（1台 対 再生相手3台）</td><td><span class="st st-ng">未解決</span></td><td><code>--replay0</code>／<code>--vehicle-poses</code> で組めるか。相手が我々に似ている限界も併記する</td></tr>
         </tbody>
@@ -1389,7 +1443,7 @@
           <tr><td>BLOCKを食らう</td><td>1件20秒＝壁の4倍。発生率1.4%だが<b>食らった車は事実上その試合を失う</b></td><td>横退避を実装済み（既定OFF）。ゾーンは保守帯 s∈[45,85]。較正走行で範囲を詰める</td></tr>
           <tr><td>ゾーンの正確な範囲が未確定</td><td>Unity→地図の座標変換が未解決。実測拘束からの推定に頼っている</td><td>保守側に広くても害がない設計（横移動だけ・速度不変）。<code>--vehicle-poses</code> の較正走行1本で詰められる</td></tr>
           <tr><td>公式の推奨と実測の食い違い</td><td>公式はV2Xの外挿を推奨するが、我々の72レースでは効果ゼロだった</td><td>実測を優先して不採用。ただし「余裕距離の確保」の側はCMA-ESで探索中</td></tr>
-          <tr><td>gate3のPIT値は旧土俵で決めた</td><td>新AWSIMでの妥当性が未確認</td><td>9/7にgate 1/2/3をまとめて新AWSIMで再確認する</td></tr>
+          <tr><td>gate3が新AWSIMで通らない</td><td>スポーンが0.89 m動いてtest3 collision（原因は実測で特定済み）</td><td>PIT出口WPSをΔだけ平行移動して再走（9/6夜）。<b>参加条件ではない（qa1）ので未達でも凍結・提出は止めない</b></td></tr>
           <tr><td>探索が平坦に終わる</td><td>過去2回のCMA-ESはどちらも平坦だった（4,488本／392本）</td><td>前回は「同速の相手は幾何的に抜けない」＝解の無い空間だった。今回は的が「罰を受けない」で相手セットも新世界。<b>それでも出なければ諦めてF0bを出す</b></td></tr>
           <tr class="hi"><td><b>実機で壁に張り付く</b></td><td>当たったまま踏み続けると再起不能＝最下位</td><td>実機用の版にだけ「壁接触中はアクセルを抜く」保険（枝G）。SIM用に入れると臆病化するので分ける</td></tr>
           <tr class="hi"><td><b>A/M切替の忘れ・誰が押すか不明</b></td><td>忘れると0周＝確実に最下位。しかも原典は「AWSIM画面は操作できません」でアナウンスと食い違う</td><td>ランブックの0番。<b>最優先で運営に確認し、9/18に実地で確かめる</b>。ROS側から切り替えられるならコマンドを紙に</td></tr>
@@ -1415,7 +1469,7 @@
 
 <footer>
   <div class="wrap">
-    <p>SIM選抜戦 2026-09-19（東京国際交流館 プラザ平成 3F 国際交流会議場）／実機決勝 2026-09-20（City Circuit Tokyo Bay）。<br>本ページは09-05時点の計画・台帳と、公式ドキュメント／決勝案内PDF／運営Q&amp;A／運営アナウンス／確定した公式ルールを突き合わせたもの。ルールは更新されるため、判断の前に原典と最新のアナウンスを確認してください。</p>
+    <p>SIM選抜戦 2026-09-19（東京国際交流館 プラザ平成 3F 国際交流会議場）／実機決勝 2026-09-20（City Circuit Tokyo Bay）。<br>本ページは09-06時点の計画・台帳と、公式ドキュメント／決勝案内PDF／運営Q&amp;A／運営アナウンス／確定した公式ルールを突き合わせたもの。ルールは更新されるため、判断の前に原典と最新のアナウンスを確認してください。</p>
     <ul>
       <li><a href="https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sw-class.html">Sim to Real部門 説明（ルール原典）</a></li>
       <li><a href="https://automotiveaichallenge.github.io/aichallenge-documentation-racingkart/competition/sim-finals.html">SIM決勝特設ページ（2026/9/19）</a></li>
