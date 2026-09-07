@@ -496,6 +496,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 4.0 m より遠いときの目標速度。test3 のスロット（壁 1.3-2.9 m）は従来の pit_speed のまま、
         # test5 の合流路（壁 9-15 m）だけ速く走る（1.2 m/s だと 25 m の合流に 23 秒かかり 120 秒の枠を圧迫）。
         self._pit_speed_open = float(self.declare_parameter("pit_speed_open_mps", 0.0).value)
+        # 【★誘導路 PP の舵上限・§84】0＝本線 cfg.delta_max。レース既定 32° のままだと test3 のスロットで舵が足りず
+        #   入口の前右隅が当たる（raceG_1）。PP は幾何学的追従なので車両の可動範囲（36.7°）を使ってよい。
+        self._pit_delta_max = math.radians(float(self.declare_parameter("pit_delta_max_deg", 0.0).value))
+        # 【★低速先頭車の tick だけ MPPI の SDF 壁 margin を緩める・§84】0＝従来。レース既定 1.3 だと停止車の横へ
+        #   出る余地が壁コストで潰れ、相手コストとの板挟みで 0.1-0.3 m/s に落ちる（raceG_2 test5 car4）。
+        self._stopped_sdf_margin = float(self.declare_parameter("stopped_sdf_margin", 0.0).value)
         self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
         self._pit_half_width = float(self.declare_parameter("pit_half_width_m", 1.0).value)
         # 【★ピット判定の再武装・2026-09-07 §75】既定 0.0 ＝ OFF（従来と同一・1 回だけ判定）。
@@ -1036,13 +1042,21 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         if self._scene_jump_m <= 0.0:
             return
         xy = (float(state[0]), float(state[1]))
+        v_now = float(state[3])
         last = self._scene_last_xy
+        last_v = getattr(self, "_scene_last_v", None)
         self._scene_last_xy = xy
-        if last is None:
+        self._scene_last_v = v_now
+        if last is None or last_v is None:
             return
         jump = math.hypot(xy[0] - last[0], xy[1] - last[1])
-        if jump <= self._scene_jump_m:
+        # ★速度の不連続でも切替とみなす（§84）: テレポートは速度を 0 に戻す。1 tick で 3 m/s 以上落ちて 0 付近は
+        #   物理では起きない（減速 3 m/s² × 0.033 s = 0.1 m/s）。test5 の終点が test6 の発進点に重なると位置では検知できない。
+        v_drop = (last_v - v_now) > 3.0 and v_now < 0.5
+        if jump <= self._scene_jump_m and not v_drop:
             return
+        if v_drop and jump <= self._scene_jump_m:
+            jump = -1.0   # ログで区別（負＝速度の不連続で検知）
         self._scene_epoch += 1
         try:
             self._tactics = RaceTactics(self._tcfg)
@@ -1054,7 +1068,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             self.get_logger().error(f"⚠️ 脱出状態の初期化に失敗: {e}")
         self._hold_since = None
         self.get_logger().warn(
-            f"🔄 シーン切替 #{self._scene_epoch}: 位置が {jump:.1f} m 跳んだ → 戦術・脱出・停止保持の状態を初期化")
+            f"🔄 シーン切替 #{self._scene_epoch}: " + (f"位置が {jump:.1f} m 跳んだ" if jump >= 0 else "速度が 1 tick で 0 に落ちた")
+            + " → 戦術・脱出・停止保持の状態を初期化")
 
     def _update_pit_mode(self, state) -> None:
         """発進時に 1 回だけ判定し、ピット出口モードの出入りで解く器（self._mppi）を入れ替える。"""
@@ -1064,7 +1079,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # したら判定をやり直す。ピットモード中なら通常の器へ戻してから。
         if self._pit_rearm_m > 0.0 and self._pit_last_xy is not None:
             jump = math.hypot(state[0] - self._pit_last_xy[0], state[1] - self._pit_last_xy[1])
-            if jump > self._pit_rearm_m and self._pit_checked:
+            _lv = getattr(self, "_pit_last_v", None)
+            _vdrop = _lv is not None and (_lv - float(state[3])) > 3.0 and float(state[3]) < 0.5
+            if (jump > self._pit_rearm_m or _vdrop) and self._pit_checked:
                 if self._pit_active:
                     self._mppi = self._mppi_race
                     self._pit_active = False
@@ -1072,6 +1089,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 self.get_logger().warn(
                     f"🅿️ピット判定を再武装: 位置が {jump:.1f} m 跳んだ（シナリオ切替とみなす）")
         self._pit_last_xy = (float(state[0]), float(state[1]))
+        self._pit_last_v = float(state[3])
         if not self._pit_checked:
             self._pit_checked = True
             ref = self._mppi.ref
@@ -1244,7 +1262,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 L = float(self._cfg.length)
                 ld = max(1.0, d_t)
                 steer = -math.atan2(2.0 * L * math.sin(alpha), ld)
-                dmax = float(self._cfg.delta_max)
+                dmax = self._pit_delta_max if self._pit_delta_max > 0.0 else float(self._cfg.delta_max)
                 steer = max(-dmax, min(dmax, steer))
                 now_s = self.get_clock().now().nanoseconds * 1e-9
                 if now_s - getattr(self, "_pp_dbg_t", 0.0) >= 0.5:
@@ -1286,7 +1304,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         alpha = math.atan2(math.sin(alpha), math.cos(alpha))
         L = float(self._cfg.length)
         steer = math.atan2(2.0 * L * math.sin(alpha), ld)
-        dmax = float(self._cfg.delta_max)
+        dmax = self._pit_delta_max if self._pit_delta_max > 0.0 else float(self._cfg.delta_max)
         steer = max(-dmax, min(dmax, steer))
         v_t = float(self._pit_speed)
         if getattr(self, "_pit_speed_path", 0.0) > 0.0:
@@ -1538,6 +1556,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         # ★T13: 戦術層の「近距離で速く接近中」をその周期だけ解く器へ渡す（門が閉じていれば False）
         self._mppi.hard_cap_force = bool(getattr(self._tactics, "closing_active", False)) if not self._use_bt_tactics else False
+        if self._stopped_sdf_margin > 0.0 and not self._use_bt_tactics and not self._pit_active:
+            _slow = getattr(self._tactics, "_span_stop", None) is not None
+            _want = self._stopped_sdf_margin if _slow else float(self._cfg.sdf_margin)
+            if abs(float(self._mppi.cfg.sdf_margin) - _want) > 1e-9:
+                import dataclasses as _dc2
+                self._mppi.cfg = _dc2.replace(self._mppi.cfg, sdf_margin=_want)
+                self._sdf_overlay_n = getattr(self, "_sdf_overlay_n", 0) + 1
         # 【★ピットモードは戦術層を通さない・2026-09-07 §75】ピット（場外）は占有格子で
         # 「壁の中」なので、race_tactics の幅ゲートが cap=0 の栓をかけて 1mm も動けなくなる
         # （gates6 test3: 130 秒で 4.2 m・SDF幅 1426 回）。ピット経路は §29 の設計どおり

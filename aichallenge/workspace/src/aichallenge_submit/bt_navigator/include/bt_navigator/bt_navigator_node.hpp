@@ -310,6 +310,8 @@ private:
   // 各ノードは epoch が変わった最初の tick で自分の状態を初期値へ戻す。0.0 で無効（既定・従来）。
   double scene_jump_m_ = 0.0;
   uint64_t scene_epoch_ = 0;
+  double last_speed_ = 0.0;        // §84: 速度の不連続による切替検知
+  bool has_last_speed_ = false;
 
   // 【ライバルの走行プロファイル・2026-08-01】弧長を等間隔のビンに割り、各車の
   // 速度と走行ライン（参照線からの横距離）を溜める。

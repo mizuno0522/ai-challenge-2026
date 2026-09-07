@@ -1216,9 +1216,14 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     // 見送り/倍率・EmergencyStop の凍結秒・スタート窓）が持ち越され、次シーンの発進 2 秒で
     // 「同じ場所で再発 cycle=3」の深い後退が出て test4 を落とした（p4S4/p4S5）。
     // レースにテレポートは無いので既定 0.0（無効）。ゲート profile で 8.0（MPPI の pit_rearm と同値）。
+    // ★速度の不連続（1 tick で 3 m/s 以上落ちて 0 付近）も切替とみなす（§84）: 前シーンの終点が次の発進点に
+    //   重なると位置の跳びでは検知できない（raceG_1 test6）。テレポートは速度を 0 に戻す。
+    const double sp_now = std::hypot(vx, vy);
+    const bool v_drop = has_last_speed_ && (last_speed_ - sp_now) > 3.0 && sp_now < 0.5;
+    last_speed_ = sp_now; has_last_speed_ = true;
     if (scene_jump_m_ > 0.0 && has_last_xy_) {
       const double dj = std::hypot(x - last_x_, y - last_y_);
-      if (dj > scene_jump_m_) {
+      if (dj > scene_jump_m_ || v_drop) {
         ++scene_epoch_;
         start_distance_m_ = 0.0;
         start_window_done_ = false;

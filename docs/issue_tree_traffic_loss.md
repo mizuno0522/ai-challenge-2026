@@ -4191,3 +4191,14 @@ MPPI_STOPPED_SDF_ROOM=0.0 MPPI_STOPPED_OVERLAP=4.5 MPPI_STOP_BRAKE_DEC=2.0 MPPI_
 **リリース v2（09-08 01:21）**: `submit/aichallenge_submit_P4gates_v2.tar.gz` md5 10d00d4b3373390a10fa1517db5d6302・tag `P4gates_v2`・
 commit 086f4f7・mine/main へ push。一括 p4T13_1/p4T13_2 で **6/6・6/6**（実壁 SDF あり・test1 は 15 s で v=0 静止・test5 箱 108 s・test6 47 s）。
 v1 との差: 制動則の停止不感帯（コード）・MPPI_ESCAPE_HOLD_MAX 4→12。
+
+### 84.4 途中経過（09-08 01:30）
+
+- raceG_1（レース既定＋RSM＋誘導路）: **test1/2/4/5 P**・test3 F（舵上限 32° でスロットに入れず→ `MPPI_PIT_DELTA_MAX_DEG` を新設し PP だけ 36.7°）
+  ・test6 F（切替 #5 未検知: V_MAX 10 で test5 の終点が test6 の発進点に重なり位置の跳びが閾値未満）。
+- 切替検知に**速度の不連続**（1 tick で 3 m/s 以上落ちて 0 付近）を追加（MPPI・BT・ピット再武装）。位置だけの検知は構造的に抜ける。
+- レース側の停止車モジュールは test5（線上の停止車 3 台を 1 周で抜く）を**レース既定のまま**通した＝組み込みの筋は立った。
+- raceG_2: test5 は **car4 の手前 3.3 m で 0.1-0.3 m/s に落ちて 50 s 以上進めず** timeout。OVERTAKE（目標 −1.55・硬い cap 1.5-4.0）なのに
+  MPPI が動かない＝相手コスト（横 1.8 以内）と壁 SDF（margin 1.3・右縁）の板挟み。ゲート profile（margin 0.8）は同じ場所を 24 s で通過。
+  → RSM に **低速先頭車の tick だけ MPPI の SDF margin を緩める** `MPPI_STOPPED_SDF_MARGIN=0.8`（core の cfg を tick 単位で差し替え）を追加。
+  あわせて誘導路 PP の舵上限 `MPPI_PIT_DELTA_MAX_DEG=36.7`（test3）・切替の速度不連続検知（test6）。キャンペーンを全修正入りで再実行（01:31）。

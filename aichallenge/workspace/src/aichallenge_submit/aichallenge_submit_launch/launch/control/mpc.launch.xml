@@ -356,6 +356,7 @@
       <param name="stopped_max_offset" value="$(env MPPI_STOPPED_MAX_OFFSET 0.0)" type="float"/>
       <param name="stopped_sdf_room_m" value="$(env MPPI_STOPPED_SDF_ROOM -1.0)" type="float"/>
       <param name="stopped_overlap_active_m" value="$(env MPPI_STOPPED_OVERLAP 0.0)" type="float"/>
+      <param name="stopped_sdf_margin" value="$(env MPPI_STOPPED_SDF_MARGIN 0.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
       <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
@@ -367,6 +368,7 @@
       <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '89659.30,43120.20;89657.60,43119.20;89655.60,43117.50;89653.20,43116.60;89650.60,43116.90;89648.00,43118.40')" type="str"/>
       <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.0)" type="float"/>
       <param name="pit_speed_open_mps" value="$(env MPPI_PIT_SPEED_OPEN 0.0)" type="float"/>
+      <param name="pit_delta_max_deg" value="$(env MPPI_PIT_DELTA_MAX_DEG 0.0)" type="float"/>
       <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 4.0)" type="float"/>
       <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.8)" type="float"/>
       <param name="pit_rearm_jump_m" value="$(env MPPI_PIT_REARM 0.0)" type="float"/>
