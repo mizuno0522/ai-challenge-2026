@@ -482,6 +482,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
         self._pit_last_xy = None
+        # 【★忍び足・2026-09-07 §75】既定 0.0＝OFF（ゲート専用）。停止が crawl_after_sec 続き
+        # 戦術層の cap が crawl_speed 未満のとき、cap を crawl_speed へ持ち上げる。
+        # 進むかどうかの判断は MPPI の障害物コスト＋近接広探索に委ねる（本当に塞がっていれば
+        # ロールアウトが全部高コストになり動かない）。test6 型「密集の隙間を縫う」用。
+        self._crawl_after = float(self.declare_parameter("crawl_after_sec", 0.0).value)
+        self._crawl_speed = float(self.declare_parameter("crawl_speed_mps", 0.8).value)
+        self._stopped_since = None
         # 【★静的障害物リスト・2026-09-07 §75】"x,y;x,y;…"。既定空＝挙動不変（ゲート専用）。
         self._static_obs = []
         for tok in str(self.declare_parameter("static_obstacles", "").value).split(";"):
@@ -1184,6 +1191,15 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             offset, cap, lane_arg = 0.0, self._pit_speed, None
         else:
             lane_arg = None if self._use_bt_tactics else self._tactics.lane
+            # ★忍び足（既定 OFF）: 停止が続いたら cap を crawl_speed へ。解除は動き出したら。
+            if self._crawl_after > 0.0:
+                if float(state[3]) < 0.15:
+                    if self._stopped_since is None:
+                        self._stopped_since = now_s
+                    elif (now_s - self._stopped_since) > self._crawl_after and cap < self._crawl_speed:
+                        cap = self._crawl_speed
+                else:
+                    self._stopped_since = None
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
             lateral_offset=offset, speed_cap=cap, steer0=steer0,
