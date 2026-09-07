@@ -498,6 +498,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # を 0.1 m 格子に落として SDF を作る。空文字＝占有格子（従来）。pit_sdf_margin 0＝cfg の値。
         self._pit_walls_file = str(self.declare_parameter("pit_walls_file", "").value)
         self._pit_ignore_escape = bool(int(self.declare_parameter("pit_ignore_escape", 0).value))
+        # 【★ピット器の舵探索幅・2026-09-07 §82】0＝本線 cfg と同じ。本線側を test4 用に広げても
+        # （sigma 0.15）、ピット器は狭い探索で経路を精密に追う（t3d: 低速×広探索で向きが 30° 暴れて入口で接触）。
+        self._pit_sigma_steer = float(self.declare_parameter("pit_sigma_steer", 0.0).value)
         self._pit_sdf_margin = float(self.declare_parameter("pit_sdf_margin", 0.0).value)
         self._pit_last_xy = None
         # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。
@@ -1001,7 +1004,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                                        close_rollout_dt=(0.10 if _psig > 0 else 0.0),
                                        close_speed_mps=3.0, close_gap_m=3.0,
                                        sdf_margin=(self._pit_sdf_margin if self._pit_sdf_margin > 0.0
-                                                   else self._cfg.sdf_margin))
+                                                   else self._cfg.sdf_margin),
+                                       sigma_steer=(self._pit_sigma_steer if self._pit_sigma_steer > 0.0
+                                                    else self._cfg.sigma_steer))
                 self._mppi_pit = MPPI(_pit_cfg, pit_ref)
                 # ★ピット器にも壁コスト（SDF）を渡す・2026-09-07 §81（利用者「壁が見えていれば
                 # MPPI が探索して進めそう」）: 従来は SDF を渡さず壁が見えないので埋め込み経路を
