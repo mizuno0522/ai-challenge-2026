@@ -4083,3 +4083,47 @@ car2 は 2 m 前・右 1.9、car4 は 1 m 後ろ・右 2.0。**左は壁まで�
 |---|---|---|
 | t6A_1/2 | F/F | 後退 9 m→右旋回で経路より 1 m 外（−5.7）へ膨らみ右の段差に接触。t6A_2 は car2/car4 は 2.3/2.6 で通過していた |
 | **t6B_1** | **P** | 後退 11.2 m→前進 0.7-0.85 m/s（左の段差を SDF が見て減速）→ car4 2.13・car2 2.60 → **箱 65 s** |
+
+### 83.5 6 シーン一括での差（09-08 00:00-00:10・利用者「個別にクリアしたときと何が違う？」）
+
+| 一括 | 結果 | 一括で落ちた理由（単独との差） |
+|---|---|---|
+| p4R1（リセットのみ） | 1-3 P・4 F・5 F・6 F | test5: 旧 WPS5／test6: リセットで IsStuck が武装せず 120 s 静止 |
+| p4T7_1（統合候補） | 1 F・2 P・3 P・4 F・**5 P**・6 F | test1: 制動則 cap 5.1→3.2 が**軟い**目標で 2.1→3.8 m/s へ加速、hard_stop(<1.5) が gap 4 で間に合わず中心間 1.4／test4: cap 3.6→1.5 を計算しながら加速 +2.0（同じ軟さ）／test6: 判定直後の make down でログが 10 秒欠落し解析不能 |
+| p4T7b_1（同） | 1 P・2 P・3 P・4 F・5 P・6 F | test4: car2/car3 を左で抜いた OVERTAKE が car4 に lead が替わっても側を再評価せず、幅 1.4 の左へ +1.15 のまま接触。単独では追い越しが早く終わっていて出なかった |
+
+**単独と一括の本質的な差**は 3 つ: ①BT/MPPI の状態持ち越し（リセットで大半は消えたが、追い越し状態は lead の同一性を見ない）
+②前シーンの末尾の速度・舵・ギア ③ログの欠落（判定直後の停止）。処置: 停止車モードで制動則 cap と追い越し中 cap を
+`closing_active`（hard_cap_force）で硬く／lead の横位置が 1.0 m 跳んだら FOLLOW へ戻して側を決め直す／runner に flush 待ち 8 s。
+
+### 83.6 一括 5/6 → 6/6 への最後の 3 つ（09-08 00:10-00:35）
+
+| 一括 | 結果 | 露出した欠陥 |
+|---|---|---|
+| p4T8_1 / p4T8_2 | 1-4 P・5 F（timeout 126 s／未到達）・6 P | test5: car4 手前で「速度上限で遅い→追い越し中断→FOLLOW cap 0→再着手」を 20 秒反復。合流が 23 s（PP 加速ゲイン 1.0 で 1.3 m/s 止まり） |
+| p4T9_1 | 同 5/6（test5 129 s） | 上と同じ（修正前コードで走った） |
+| p4T9_2 | 1-5 P・**6 F** | **test5 の終点が test6 の発進点から 6.9 m** で、テレポートの跳びが閾値 8 m 未満＝切替 #5 が検知されず、誘導路が立たないままレース制御で密集へ（他の切替は 35-60 m） |
+
+処置: 停止車モードでは低速を追い越し中断の理由にしない／PP 加速ゲイン 1.0→2.0・開けた判定 4→1.8 m／上限速度 5→6／
+切替検知の閾値 8→3 m（`MPPI_SCENE_JUMP_M` `BT_SCENE_JUMP_M` `MPPI_PIT_REARM`。1 tick で 3 m は物理的に起き得ない）。
+
+**P4gates 最終プロファイル（T11・46 項目＋誘導路 3 本）**:
+```
+MPPI_PIT_DONE=2.0 MPPI_PIT_TRIGGER=2.5 MPPI_PIT_HW=0.4 MPPI_PIT_SPEED=1.2 MPPI_CLOSE_SIGMA=0.30 MPPI_CLOSE_DT=0.15 
+MPPI_CLOSE_SPEED=6.0 MPPI_CLOSE_GAP=8.0 BT_ESC_FWD_OPEN_DEG=5.0 BT_STUCK_DUR=2.0 MPPI_SIDE_SWAP_RESPECTS_RIVAL=true 
+BT_MIN_CRUISE_KMH=0.0 BT_FORBID_ESTOP=false ENABLE_STUCK_RECOVERY_BT=true ESCAPE_REAR_GUARD=4.0 MPPI_PASS_CLEAR=2.6 
+MPPI_PASS_GATE=2.1 MPPI_V_MAX=6.0 MPPI_ESCAPE_HOLD_STOPPED=5.0 MPPI_STOPPED_ROW=3.2 MPPI_STOPPED_GAP=3.0 
+MPPI_STOP_BRAKE_DEC=2.0 MPPI_HARD_STOP_CAP=1.5 MPPI_PIT_REARM=3.0 BT_REV_STEER_MAX=0.45 MPPI_ESCAPE_HOLD_MAX=4.0 
+MPPI_PIT_USE_SDF=1 MPPI_PIT_WALLS=env/pit/gate_walls_xy.npy MPPI_PIT_SDF_MARGIN=0.4 MPPI_PIT_CLOSE_SIGMA=0.0 
+MPPI_PIT_IGNORE_ESCAPE=1 MPPI_PIT_SIGMA_STEER=0.055 MPPI_PIT_FOLLOW=1 MPPI_PIT_PP_LOOKAHEAD=1.0 MPPI_DELTA_MAX_DEG=36.7 
+MPPI_SIGMA_STEER=0.15 MPPI_SCENE_JUMP_M=3.0 BT_SCENE_JUMP_M=3.0 MPPI_SDF_ROOM=0.0 MPPI_MAX_OFFSET=3.5 
+MPPI_STOPPED_ROOM_SPAN=4.0 MPPI_PIT_SPEED_OPEN=2.0 MPPI_GATE_FLIP_SLACK=1 MPPI_OVERLAP_ACTIVE=4.5 
+MPPI_PIT_START_NEAR=3.0 MPPI_SDF_MARGIN=0.8
+```
+
+### 83.7 一括の結果（09-08 00:27-）
+
+| 一括 | 構成 | 結果 |
+|---|---|---|
+| p4T10_1 | T7＋V_MAX 6（閾値 8） | 1-5 P・6 F（切替 #5 未検知）。test5 箱 119 s |
+| **p4T11_1** | **T11**（＋閾値 3 m） | **6/6 全 P**。test4 car4 中心間 1.77・test5 箱 118 s（car2 1.76/car3 2.00/car4 2.48）・test6 箱 56 s（car4 2.13/car2 2.46） |

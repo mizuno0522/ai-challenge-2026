@@ -1289,8 +1289,29 @@ class RaceTactics:
             self.probe_lead_sec += dt
 
         # ---- 追い越し中 ----
+        # ★停止車モード（§83）: 追い越し中に lead が別の車へ切り替わったら（横位置が 1.0 m 以上跳ぶ）
+        #   側を決め直す。p4T7b_1 test4: car2/car3 を左で抜いた OVERTAKE が car4（線上）に持ち越され、
+        #   幅 1.4 m しか無い左へ +1.15 のまま突っ込んで接触。
+        if cfg.stopped_room_span_m > 0.0 and lead is not None:
+            _llat_now = float(lead[1])
+            _prev = getattr(self, "_lead_lat_prev", None)
+            if (self.state == self.OVERTAKE and _prev is not None
+                    and abs(_llat_now - _prev) > 1.0 and lead[2] < cfg.stopped_rival_mps):
+                self._enter(self.FOLLOW)
+                self._target_offset = 0.0
+                self.lead_switch_n = getattr(self, "lead_switch_n", 0) + 1
+                self.commit_log = (f"🔁lead 切替 s={ego_s:.0f} 相手 lat {_prev:+.2f}→{_llat_now:+.2f} "
+                                   f"gap={lead[0]:.1f} → 側を決め直す")
+            self._lead_lat_prev = _llat_now
+        elif cfg.stopped_room_span_m > 0.0:
+            self._lead_lat_prev = None
         if self.state == self.OVERTAKE:
             self._slow_since = self._slow_since + dt if v < cfg.abort_speed else 0.0
+            if (cfg.stopped_room_span_m > 0.0 and lead is not None
+                    and lead[2] < cfg.stopped_rival_mps):
+                # ★停止車モード（§83）: 低速は自分の速度上限（横に出切るまで cap）の結果なので中断理由にしない。
+                #   p4T8_1 test5: car4 の手前 1 m で「遅い→中断→FOLLOW cap 0→再着手」を 20 秒繰り返しタイムアウト。
+                self._slow_since = 0.0
             abort = (self._slow_since >= cfg.abort_time or abs(head) > cfg.abort_head_err)
             done = lead is None or lead[0] > cfg.finish_margin + cfg.lookahead
             # 【★継続ゲート】抜ける側の幅が要求を割ったら畳む。既定 OFF。
@@ -1510,6 +1531,8 @@ class RaceTactics:
             # ★停止車を抜く間は横に出切るまで制動則の上限を残す（§83・stopped_room_span_m>0 のときだけ）。
             #   t5E_2: OVERTAKE の cap=∞ で 6.1 m/s のまま横目標に届かず gap 1 m で追突。
             #   下限 1.5 m/s（止まらない）・上限 sqrt(2·a·(gap−1)) で相手の 1 m 手前が v=1.5 になる。
+            if cfg.stopped_room_span_m > 0.0:
+                self.closing_active = False   # OVERTAKE 中は閉じ込め制動の枝を通らないので毎 tick 明示
             if (cfg.stopped_room_span_m > 0.0 and lead is not None
                     and not (abort or done or hold_drop)):
                 g_sp, llat_sp, lspd_sp = lead
@@ -1517,6 +1540,9 @@ class RaceTactics:
                         and abs(ego_lat - llat_sp) < cfg.pass_clearance - 0.3):
                     a_dec = cfg.stop_brake_dec if cfg.stop_brake_dec > 0.0 else 2.0
                     cap = min(cap, max(1.5, math.sqrt(2.0 * a_dec * max(0.0, g_sp - 1.0))))
+                    # ★cap は既定では速度コストの目標（軟）で、進行コストに負けて 5.8 m/s まで伸びた（p4T7_1 test4）。
+                    #   closing_active を立てると宿主が hard_cap_force で入力を cap に**硬く**クランプする。
+                    self.closing_active = True
                     self.stopped_pass_cap_sec = getattr(self, "stopped_pass_cap_sec", 0.0) + dt
             extra = None
             if cfg.rival_bound_m > 0.0 and lead is not None and not (abort or done or hold_drop):
@@ -1707,6 +1733,11 @@ class RaceTactics:
             tgt = cfg.stopped_min_gap_m if cfg.stopped_min_gap_m > 0.0 else target_gap
             cap = math.sqrt(2.0 * cfg.stop_brake_dec * max(0.0, gap - tgt - 0.5))
             self.stop_brake_sec = getattr(self, "stop_brake_sec", 0.0) + dt
+            if cfg.stopped_room_span_m > 0.0:
+                # ★停止車モード（§83）: 制動則の cap を**硬く**（hard_cap_force）。軟い速度コストだけだと
+                #   p4T7_1 test1 で cap 5.1→3.2 の間に 2.1→3.8 m/s へ加速し、hard_stop（<1.5）が gap 4 m で
+                #   間に合わず中心間 1.4 で接触した。
+                self.closing_active = True
 
         # 抜く側を決める。相手の反対側で、かつ走路の余裕が大きいほうを選ぶ。
         # 相手が線の近くに居るときは前回の側を保つ。符号だけで決め直すと、

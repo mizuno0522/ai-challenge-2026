@@ -951,9 +951,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         for group in self._pit_wps_str.split("|"):
             pts = []
             rev_m = 0.0
+            v_path = 0.0
             for tok in group.split(";"):
                 tok = tok.strip().strip("'\"")
                 if not tok:
+                    continue
+                # 【★誘導路ごとの速度・§83】先頭トークン "V2.0" ＝ この経路の目標速度（壁 SDF の減速は従来どおり効く）
+                if tok[0] in "Vv" and "," not in tok:
+                    try:
+                        v_path = float(tok[1:])
+                    except ValueError:
+                        pass
                     continue
                 # 【★後退区間・2026-09-07 §83 test6】先頭トークン "R9.0" ＝ まず 9.0 m 後退してから点列を前進で追う。
                 #   点列の 1 点目は発進位置（近さ判定用）、2 点目が後退の到達点、3 点目以降が前進経路。
@@ -968,17 +976,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 a, b = tok.split(",")[:2]
                 pts.append((float(a), float(b)))
             if len(pts) >= 2:
-                groups.append((pts, rev_m))
+                groups.append((pts, rev_m, v_path))
         return groups
 
     def _pit_nearest_group(self):
         """判定時の自車位置に始点が最も近い経路を (距離, 点列) で返す。無ければ None。"""
         ego = getattr(self, "_pit_last_xy", None)
         best = None
-        for pts, rev_m in self._pit_groups():
+        for pts, rev_m, v_path in self._pit_groups():
             d0 = 0.0 if ego is None else math.hypot(pts[0][0] - ego[0], pts[0][1] - ego[1])
             if best is None or d0 < best[0]:
-                best = (d0, pts, rev_m)
+                best = (d0, pts, rev_m, v_path)
         return best
 
     def _pit_reference(self):
@@ -994,6 +1002,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return None
         pts = best[1]
         rev_m = float(best[2]) if len(best) > 2 else 0.0
+        self._pit_speed_path = float(best[3]) if len(best) > 3 and float(best[3]) > 0.0 else 0.0
         if rev_m > 0.0 and len(pts) >= 3:
             # 後退区間: 2 点目（後退の到達点）へ後ろ向きに進み、以後は 2 点目からの前進経路を追う
             self._pit_rev = {"m": rev_m, "target": pts[1], "start": None, "done": False}
@@ -1275,15 +1284,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         dmax = float(self._cfg.delta_max)
         steer = max(-dmax, min(dmax, steer))
         v_t = float(self._pit_speed)
+        if getattr(self, "_pit_speed_path", 0.0) > 0.0:
+            v_t = float(self._pit_speed_path)        # 誘導路ごとの速度（§83）
         d_front = float("nan")
         if getattr(self._mppi_pit, "_sdf", None) is not None:
             fx, fy = x + 1.6 * math.cos(yaw), y + 1.6 * math.sin(yaw)
             d_front = float(self._mppi_pit._sdf_at(np.array([fx]), np.array([fy]))[0])
             if d_front < 1.1 or (d_ego == d_ego and d_ego < 1.1):
                 v_t = min(v_t, 0.6)
-            elif self._pit_speed_open > 0.0 and d_front > 4.0 and d_ego == d_ego and d_ego > 4.0:
+            elif self._pit_speed_open > 0.0 and d_front > 1.8 and d_ego == d_ego and d_ego > 1.8:
                 v_t = float(self._pit_speed_open)     # ★開けた場所（§83）
-        accel = max(float(self._cfg.a_min), min(float(self._cfg.a_max), 1.0 * (v_t - v)))
+        accel = max(float(self._cfg.a_min), min(float(self._cfg.a_max), 2.0 * (v_t - v)))   # ゲイン 1.0→2.0（§83: 合流 23 s の短縮）
         now_s = self.get_clock().now().nanoseconds * 1e-9
         if now_s - getattr(self, "_pp_dbg_t", 0.0) >= 0.5:
             self._pp_dbg_t = now_s
