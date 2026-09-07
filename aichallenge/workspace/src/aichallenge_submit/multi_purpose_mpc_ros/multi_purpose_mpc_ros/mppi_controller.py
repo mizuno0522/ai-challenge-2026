@@ -491,6 +491,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
         self._pit_use_sdf = bool(int(self.declare_parameter("pit_use_sdf", 0).value))
+        # 【★壁点群から SDF・2026-09-07 §82】占有格子はピット全域が「壁」で距離中央 0.00 m＝壁が
+        # 見えない（p4S1 陽性対照）。メッシュ由来の実効壁点群（env/pit/pit_walls_xy.npy・§75.2）
+        # を 0.1 m 格子に落として SDF を作る。空文字＝占有格子（従来）。pit_sdf_margin 0＝cfg の値。
+        self._pit_walls_file = str(self.declare_parameter("pit_walls_file", "").value)
+        self._pit_sdf_margin = float(self.declare_parameter("pit_sdf_margin", 0.0).value)
         self._pit_last_xy = None
         # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。
         # 実機は壁に当たったままアクセルを踏み続けると再起不能（案内 PDF）。接触センサは無いので
@@ -985,18 +990,32 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                     _psig = float(self.declare_parameter("pit_close_sigma", 0.0).value)
                 _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=_psig,
                                        close_rollout_dt=(0.10 if _psig > 0 else 0.0),
-                                       close_speed_mps=3.0, close_gap_m=3.0)
+                                       close_speed_mps=3.0, close_gap_m=3.0,
+                                       sdf_margin=(self._pit_sdf_margin if self._pit_sdf_margin > 0.0
+                                                   else self._cfg.sdf_margin))
                 self._mppi_pit = MPPI(_pit_cfg, pit_ref)
                 # ★ピット器にも壁コスト（SDF）を渡す・2026-09-07 §81（利用者「壁が見えていれば
                 # MPPI が探索して進めそう」）: 従来は SDF を渡さず壁が見えないので埋め込み経路を
                 # なぞるだけ＝追従誤差でスロット壁を掠っていた（test3 の真因）。壁を見せれば
                 # MPPI が自力で壁を避けて探索する。pit_use_sdf=1 で有効（既定 0＝従来）。
-                if self._pit_use_sdf and self._cfg.w_sdf > 0.0 and self._map is not None:
+                if self._pit_use_sdf and self._cfg.w_sdf > 0.0 and self._pit_walls_file:
+                    try:
+                        occ, res, ox, oy, n_pts = self._pit_wall_grid(pit_ref)
+                        info = self._mppi_pit.set_sdf(occ, res, ox, oy)
+                        d_ref = self._mppi_pit._sdf_at(np.asarray(pit_ref.x, dtype=np.float64),
+                                                       np.asarray(pit_ref.y, dtype=np.float64))
+                        self.get_logger().warn(
+                            f"🅿️ピット器に壁コスト有効(壁点群 {n_pts} 点・{res:.2f}m 格子 {info['shape']}) "
+                            f"w={self._cfg.w_sdf} margin={_pit_cfg.sdf_margin:.2f} "
+                            f"距離中央{info['d_median']:.2f}m 経路上の壁距離 min{float(d_ref.min()):.2f}/中央{float(np.median(d_ref)):.2f}m")
+                    except Exception as e:  # noqa: BLE001
+                        self.get_logger().error(f"⚠️ピット壁点群 SDF 構築失敗: {e}")
+                elif self._pit_use_sdf and self._cfg.w_sdf > 0.0 and self._map is not None:
                     try:
                         info = self._mppi_pit.set_sdf(self._map.data, self._map.resolution,
                                                       self._map.origin[0], self._map.origin[1])
                         self.get_logger().warn(
-                            f"🅿️ピット器に壁コスト有効 w={self._cfg.w_sdf} "
+                            f"🅿️ピット器に壁コスト有効(占有格子) w={self._cfg.w_sdf} "
                             f"距離中央{info['d_median']:.2f}m")
                     except Exception as e:  # noqa: BLE001
                         self.get_logger().error(f"⚠️ピット SDF 構築失敗: {e}")
@@ -1050,6 +1069,30 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         if max_sec > 0.0 and (now_s - self._hold_since) > max_sec:
             return False
         return True
+
+    def _pit_wall_grid(self, pit_ref):
+        """壁点群 (N,2) → set_sdf 用の占有格子 (1=free/0=wall)・行は画像座標（上が北）。
+        範囲は壁点群とピット経路の外接矩形 + 6 m。格子外は _sdf_at が 0＝壁扱いにする。"""
+        import os
+        p = self._pit_walls_file
+        if not os.path.isabs(p):
+            from ament_index_python.packages import get_package_share_directory
+            p = os.path.join(get_package_share_directory("multi_purpose_mpc_ros"), p)
+        E = np.asarray(np.load(p), dtype=np.float64).reshape(-1, 2)
+        res, pad = 0.1, 6.0
+        rx, ry = np.asarray(pit_ref.x, dtype=np.float64), np.asarray(pit_ref.y, dtype=np.float64)
+        xmin = min(E[:, 0].min(), rx.min()) - pad
+        ymin = min(E[:, 1].min(), ry.min()) - pad
+        xmax = max(E[:, 0].max(), rx.max()) + pad
+        ymax = max(E[:, 1].max(), ry.max()) + pad
+        w = int((xmax - xmin) / res) + 1
+        h = int((ymax - ymin) / res) + 1
+        occ = np.ones((h, w), dtype=np.uint8)
+        c = ((E[:, 0] - xmin) / res + 0.5).astype(np.int64)
+        r = (h - 1) - ((E[:, 1] - ymin) / res + 0.5).astype(np.int64)
+        ok = (c >= 0) & (c < w) & (r >= 0) & (r < h)
+        occ[r[ok], c[ok]] = 0
+        return occ, res, float(xmin), float(ymin), int(ok.sum())
 
     def _escape_delta_max(self) -> float:
         return float(self._cfg.delta_max)
