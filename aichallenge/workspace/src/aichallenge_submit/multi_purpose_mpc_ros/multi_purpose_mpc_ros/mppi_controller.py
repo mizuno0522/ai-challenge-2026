@@ -1227,15 +1227,24 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             offset, cap, lane_arg = 0.0, self._pit_speed, None
         else:
             lane_arg = None if self._use_bt_tactics else self._tactics.lane
-            # ★忍び足（既定 OFF）: 停止が続いたら cap を crawl_speed へ。解除は動き出したら。
-            if self._crawl_after > 0.0:
-                if float(state[3]) < 0.15:
-                    if self._stopped_since is None:
-                        self._stopped_since = now_s
-                    elif (now_s - self._stopped_since) > self._crawl_after and cap < self._crawl_speed:
-                        cap = self._crawl_speed
-                else:
-                    self._stopped_since = None
+            # ★忍び足（既定 OFF）・2026-09-07 §80 改: 利用者「止まらず速度を落として探索しながら
+            # 通ればいい・完全停止は不要」。crawl_after 秒の待ちを撤廃し、**cap が crawl_speed
+            # 未満なら常に crawl_speed へ底上げ**（＝止まる前から微速下限を保証）。進退の判断は
+            # MPPI の障害物コストに委ねる（本当に塞がっていればロールアウトが高コストで進まない）。
+            # crawl_after は「即時(<=0)なら常時／>0 なら停止 crawl_after 秒後」の切替に転用。
+            if self._crawl_speed > 0.0 and (self._crawl_after > 0.0 or self._crawl_speed > 0.0):
+                apply = True
+                if self._crawl_after > 0.0:
+                    # 従来互換: 停止が crawl_after 秒続いてから
+                    if float(state[3]) < 0.15:
+                        if self._stopped_since is None:
+                            self._stopped_since = now_s
+                        apply = (now_s - self._stopped_since) > self._crawl_after
+                    else:
+                        self._stopped_since = None
+                        apply = False
+                if apply and cap < self._crawl_speed:
+                    cap = self._crawl_speed
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
             lateral_offset=offset, speed_cap=cap, steer0=steer0,
