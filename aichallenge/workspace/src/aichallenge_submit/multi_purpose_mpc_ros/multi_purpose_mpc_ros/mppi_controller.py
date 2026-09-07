@@ -1620,6 +1620,16 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # プラントへ入れる＝ゲイン往復が無いので、この欠陥は出ない。
         # ⚠️ これまでの実車 MPPI の判定（稼働19.8%・交通で退行）は全部この汚染下にある。
         self._last_cmd = (float(steer), float(accel))
+        # 【★本線モードの計器・2026-09-07 §82】0.5 s ごとに位置/向き/速度/指令。ゲートの test4 解析用。
+        try:
+            _now = self.get_clock().now().nanoseconds * 1e-9
+            if _now - getattr(self, "_race_dbg_t", 0.0) >= 0.5:
+                self._race_dbg_t = _now
+                self.get_logger().info(
+                    f"🏁ego xy=({float(state[0]):.2f},{float(state[1]):.2f}) yaw={float(state[2]):+.2f} "
+                    f"v={float(state[3]):.2f} 指令 舵={float(steer):+.3f} 加速={float(accel):+.2f}")
+        except Exception:  # noqa: BLE001
+            pass
         msg.lateral.steering_tire_angle = float(steer * self._gain)
         msg.longitudinal.acceleration = float(accel)
         msg.longitudinal.speed = float(max(0.0, state[3] + accel * 0.1))
