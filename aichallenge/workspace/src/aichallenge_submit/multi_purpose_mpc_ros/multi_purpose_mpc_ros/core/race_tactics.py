@@ -1773,9 +1773,11 @@ class RaceTactics:
         # 相手が止まっているときだけ v ≤ sqrt(2·a·(gap − target − 0.5)) で頭を押さえる。
         _brake_ok = True
         if cfg.stop_brake_row_only and cfg.stopped_row_m > 0.0:
-            # 両側とも別の停止車で塞がれている＝停止車列。片側でも空いていれば「抜ける」ので止め切らない。
+            # 【★どちらかの側に別の停止車が並んでいれば「列」＝すり抜けない・§84.7】
+            #   両側を要求すると列の端が lead になったとき発火しない（raceGR_1 test1: 制動則 0.0 秒）。
+            #   単独の停止車（duel3 の ghost）は隣が居ないので発火しない＝レースは従来どおり。
             _brake_ok = (self._stopped_row_blocks(gap, lat, rival_speed, 1.0)
-                         and self._stopped_row_blocks(gap, lat, rival_speed, -1.0))
+                         or self._stopped_row_blocks(gap, lat, rival_speed, -1.0))
         if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps and _brake_ok:
             # P 則（kp 小）は漸近的で 0.3 m/s の這いになり、止まる位置が決まらない（gate1 v5a）。
             # 止まった相手には制動則そのものを cap にする（v=0 になる位置＝target+0.5）。

@@ -1096,8 +1096,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # したら判定をやり直す。ピットモード中なら通常の器へ戻してから。
         if self._pit_rearm_m > 0.0 and self._pit_last_xy is not None:
             jump = math.hypot(state[0] - self._pit_last_xy[0], state[1] - self._pit_last_xy[1])
-            _lv = getattr(self, "_pit_last_v", None)
-            _vdrop = _lv is not None and (_lv - float(state[3])) > 3.0 and float(state[3]) < 0.5
+            # ★切替リセットと同じ 0.3 s 窓で見る（§84.7）: 1 tick 比較のままだと自己位置推定が速度を
+            #   数 tick かけて落とす場合に再武装が漏れ、次のシーンで誘導路が立たない（raceGR_1 test6）。
+            _vh = getattr(self, "_scene_v_hist", None)
+            _vmax = max((v for _, v in _vh), default=None) if _vh else None
+            _vdrop = _vmax is not None and (_vmax - float(state[3])) > 3.0 and float(state[3]) < 0.5
             if (jump > self._pit_rearm_m or _vdrop) and self._pit_checked:
                 if self._pit_active:
                     self._mppi = self._mppi_race
