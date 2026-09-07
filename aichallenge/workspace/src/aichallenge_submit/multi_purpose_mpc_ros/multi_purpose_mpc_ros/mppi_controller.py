@@ -1129,6 +1129,19 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         while j < len(ref.x) - 1 and (ref.s[j] - ref.s[k]) < Ld:
             j += 1
         tx, ty = float(ref.x[j]), float(ref.y[j])
+        # 壁点群 SDF の勾配で注視点を壁の遠い側へ寄せる（局所の最大クリアランス線に沿わせる）。
+        d_ego = float("nan")
+        if getattr(self._mppi_pit, "_sdf", None) is not None:
+            sa = self._mppi_pit._sdf_at
+            d_ego = float(sa(np.array([x]), np.array([y]))[0])
+            if d_ego < 1.2:
+                gx = float(sa(np.array([x + 0.2]), np.array([y]))[0] - sa(np.array([x - 0.2]), np.array([y]))[0]) / 0.4
+                gy = float(sa(np.array([x]), np.array([y + 0.2]))[0] - sa(np.array([x]), np.array([y - 0.2]))[0]) / 0.4
+                gn = math.hypot(gx, gy)
+                if gn > 1e-6:
+                    bias = min(0.4, 0.6 * (1.2 - d_ego))
+                    tx += bias * gx / gn
+                    ty += bias * gy / gn
         ld = max(0.5, math.hypot(tx - x, ty - y))
         alpha = math.atan2(ty - y, tx - x) - yaw
         alpha = math.atan2(math.sin(alpha), math.cos(alpha))
@@ -1141,16 +1154,16 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         if getattr(self._mppi_pit, "_sdf", None) is not None:
             fx, fy = x + 1.6 * math.cos(yaw), y + 1.6 * math.sin(yaw)
             d_front = float(self._mppi_pit._sdf_at(np.array([fx]), np.array([fy]))[0])
-            if d_front < 0.9:
-                v_t *= 0.5
+            if d_front < 1.1 or (d_ego == d_ego and d_ego < 1.1):
+                v_t = min(v_t, 0.6)
         accel = max(float(self._cfg.a_min), min(float(self._cfg.a_max), 1.0 * (v_t - v)))
         now_s = self.get_clock().now().nanoseconds * 1e-9
-        if now_s - self._pit_dbg_t >= 0.5:
-            self._pit_dbg_t = now_s
+        if now_s - getattr(self, "_pp_dbg_t", 0.0) >= 0.5:
+            self._pp_dbg_t = now_s
             dk = math.hypot(x - ref.x[k], y - ref.y[k])
             self.get_logger().info(
                 f"🅿️pp xy=({x:.2f},{y:.2f}) yaw={yaw:+.2f} v={v:.2f} wp{k}->{j}/{len(ref.x)} "
-                f"線から{dk:.2f}m α={math.degrees(alpha):+.0f}° 前壁{d_front:.2f}m 指令 舵={steer:+.3f} 加速={accel:+.2f}")
+                f"線から{dk:.2f}m α={math.degrees(alpha):+.0f}° 壁{d_ego:.2f}/前{d_front:.2f}m 指令 舵={steer:+.3f} 加速={accel:+.2f}")
         msg = AckermannControlCommand()
         msg.stamp = self.get_clock().now().to_msg()
         msg.lateral.stamp = msg.stamp
