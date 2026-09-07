@@ -465,6 +465,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # ★停止保持（安全ゲート 1）の距離[m]。0.0 で無効（既定・従来と同一）
         self._escape_hold_stopped_m = float(
             self.declare_parameter("escape_hold_stopped_m", 0.0).value)
+        # ★停止保持の時間上限[s]（§80・既定0=無制限＝従来と同一）。超えたら脱出へ。
+        self._escape_hold_max_sec = float(
+            self.declare_parameter("escape_hold_max_sec", 0.0).value)
+        self._hold_since = None
         self._escape_hold = False
         # 【★ピット出口モード・2026-08-30 安全ゲート 3】既定 OFF（trigger 0.0）。
         # 発進位置が参照線から pit_exit_trigger_m 以上離れているときだけ、埋め込みの経路
@@ -986,14 +990,19 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
 
     def _stopped_behind_stopped_vehicle(self) -> bool:
         """★停止保持（安全ゲート 1）: 自車が止まっていて、車体前方 escape_hold_stopped_m 以内・
-        横 1.6 m 以内に速度 0.3 m/s 未満の他車が居るか。0.0 で常に False（従来と同一）。"""
+        横 1.6 m 以内に速度 0.3 m/s 未満の他車が居るか。0.0 で常に False（従来と同一）。
+        【★時間上限・2026-09-07 §80】保持が escape_hold_max_sec を超えたら False を返して
+        脱出（バック）へ移す。test1（止まって待つ＝正解）は短時間で判定が済むが、test5/6
+        （詰まって止まる＝解決しない）は上限後にバックへ。利用者原則「止まる＝バグ」。既定 0=無制限。"""
         hold_m = float(getattr(self, "_escape_hold_stopped_m", 0.0))
         if hold_m <= 0.0 or self._odom is None:
             return False
         st = self._ego_state()
         if abs(float(st[3])) > 0.3:
+            self._hold_since = None
             return False
         c, s = math.cos(st[2]), math.sin(st[2])
+        found = False
         for ox, oy, ovx, ovy in (self._rivals or []):
             if math.hypot(ovx, ovy) > 0.3:
                 continue
@@ -1003,8 +1012,19 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 横 2.5 m: 横一列の停止車は中心間 1.7-2.1 m で並ぶ（gate1）。止まっている自車の
             # 前方にそれだけ近い停止車が居れば「意図した停止」とみなす。
             if 0.0 < lon < hold_m and abs(lat) < 2.5:
-                return True
-        return False
+                found = True
+                break
+        if not found:
+            self._hold_since = None
+            return False
+        # 時間上限: 保持が続きすぎたら解除して脱出へ（止まり続けても解決しない）。
+        max_sec = float(getattr(self, "_escape_hold_max_sec", 0.0))
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if self._hold_since is None:
+            self._hold_since = now_s
+        if max_sec > 0.0 and (now_s - self._hold_since) > max_sec:
+            return False
+        return True
 
     def _escape_delta_max(self) -> float:
         return float(self._cfg.delta_max)

@@ -324,6 +324,7 @@
       <param name="obs_ignore_behind_m" value="$(env MPPI_OBS_IGNORE_BEHIND 3.0)" type="float"/>
       <param name="sdf_room_m" value="$(env MPPI_SDF_ROOM 1.0)" type="float"/>
       <param name="escape_hold_stopped_m" value="$(env MPPI_ESCAPE_HOLD_STOPPED 0.0)" type="float"/>
+      <param name="escape_hold_max_sec" value="$(env MPPI_ESCAPE_HOLD_MAX 0.0)" type="float"/>
       <param name="escape_rev_dist_m" value="$(env ESCAPE_REV_DIST 3.0)" type="float"/>
       <!-- ★後退の後方確認（台帳 §41・2026-09-03 のルール変更で後退接触が CRASH になった）。
            0.0 ＝ OFF で従来と一字一句同じ。1.0 以上で「後方にその半径で車が居るときだけ」
