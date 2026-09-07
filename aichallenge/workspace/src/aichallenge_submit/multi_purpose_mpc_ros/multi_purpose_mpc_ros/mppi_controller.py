@@ -26,7 +26,9 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, Path
+from geometry_msgs.msg import PoseStamped as _PitPoseStamped
+from rclpy.qos import QoSProfile as _PitQoS, DurabilityPolicy as _PitDur
 from std_msgs.msg import Bool, Float32, Float32MultiArray
 from autoware_auto_control_msgs.msg import AckermannControlCommand
 from autoware_auto_vehicle_msgs.msg import GearCommand
@@ -602,6 +604,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         #     control mode -> MPPI / -> NMPC が各441回（約63秒で882回 ≒ 7Hz の振動）
         # 制御器の切替は MPPI 自身の判断だけで決めるべきなので、口を分ける。
         self._engage_pub = self.create_publisher(Bool, "/control/mppi_engaged", 1)
+        # 【★ピット経路の可視化・2026-09-07 §82】利用者「RViz にピット経路が出ない」。ピット ON 時に
+        # 1 回 publish（transient_local なので後から開いた RViz にも届く）。
+        self._pit_path_pub = self.create_publisher(
+            Path, "/control/mpc/pit_path",
+            _PitQoS(depth=1, durability=_PitDur.TRANSIENT_LOCAL))
+        self._pit_dbg_t = 0.0
 
         self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
         self.get_logger().info(
@@ -1024,10 +1032,37 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 self._pit_active = True
                 self.get_logger().warn(
                     f"🅿️ピット出口モード ON: 参照線まで {d:.1f} m・経路 {len(pit_ref.x)} 点・速度 {self._pit_speed:.1f} m/s")
+                try:
+                    pm = Path(); pm.header.frame_id = "map"
+                    pm.header.stamp = self.get_clock().now().to_msg()
+                    for px, py in zip(pit_ref.x, pit_ref.y):
+                        ps = _PitPoseStamped(); ps.header = pm.header
+                        ps.pose.position.x = float(px); ps.pose.position.y = float(py)
+                        ps.pose.orientation.w = 1.0
+                        pm.poses.append(ps)
+                    self._pit_path_pub.publish(pm)
+                except Exception as e:  # noqa: BLE001
+                    self.get_logger().error(f"⚠️ピット経路 publish 失敗: {e}")
             return
         if self._pit_active:
             ref = self._mppi_pit.ref
             d_end = math.hypot(state[0] - ref.x[-1], state[1] - ref.y[-1])
+            # 【★ピット中の計器・2026-09-07 §82】0.5 s ごとに位置・向き・速度・最寄り wp・壁距離・舵。
+            now_s = self.get_clock().now().nanoseconds * 1e-9
+            if now_s - self._pit_dbg_t >= 0.5:
+                self._pit_dbg_t = now_s
+                try:
+                    k = int(ref.grid.query(np.array([state[0]]), np.array([state[1]]))[0])
+                    dk = math.hypot(state[0] - ref.x[k], state[1] - ref.y[k])
+                    dw = float(self._mppi_pit._sdf_at(np.array([state[0]]), np.array([state[1]]))[0]) \
+                        if getattr(self._mppi_pit, "_sdf", None) is not None else float("nan")
+                    st = self._out_steer_prev
+                    self.get_logger().info(
+                        f"🅿️pit xy=({state[0]:.2f},{state[1]:.2f}) yaw={state[2]:+.2f} v={state[3]:.2f} "
+                        f"wp{k}/{len(ref.x)} 線から{dk:.2f}m 壁{dw:.2f}m 終点{d_end:.1f}m "
+                        f"舵={(st if st is not None else float('nan')):+.3f}")
+                except Exception as e:  # noqa: BLE001
+                    self.get_logger().info(f"🅿️pit dbg err {e}")
             if d_end <= self._pit_done_m:
                 self._mppi = self._mppi_race
                 self._pit_active = False
