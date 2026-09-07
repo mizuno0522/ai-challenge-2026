@@ -961,10 +961,15 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                     self.get_logger().error("🅿️ピット出口: 発進が参照線から離れているが経路が無い（pit_exit_wps）")
                     return
                 self._mppi_race = self._mppi
-                # ★ピット器は広探索を切る（2026-09-07 §75）: スロットは ±1.1 m しか無く、
-                # close_sigma のジッタで壁を掠る（gates8 test3 実測）。精密追従に徹する。
+                # ★ピット器の舵探索（2026-09-07 §77・利用者「test3 は左に切らない」）:
+                # §75 で広探索を 0 に切ったら「左へ切る舵系列が 1 本も生成されず、
+                # 壁を避ける解が候補に入らない」＝ test3 で左に切れない真因になった。
+                # pit_close_sigma で復活可能に（既定 0.0＝§75 と同じ挙動）。ゲートで 0.15 等。
                 import dataclasses as _dc
-                _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=0.0, close_rollout_dt=0.0)
+                _psig = float(self.declare_parameter("pit_close_sigma", 0.0).value)
+                _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=_psig,
+                                       close_rollout_dt=(0.10 if _psig > 0 else 0.0),
+                                       close_speed_mps=3.0, close_gap_m=3.0)
                 self._mppi_pit = MPPI(_pit_cfg, pit_ref)      # SDF は渡さない＝壁コスト無し・幅 ±2.0
                 self._mppi = self._mppi_pit
                 self._pit_active = True
