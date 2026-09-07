@@ -976,7 +976,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 # 壁を避ける解が候補に入らない」＝ test3 で左に切れない真因になった。
                 # pit_close_sigma で復活可能に（既定 0.0＝§75 と同じ挙動）。ゲートで 0.15 等。
                 import dataclasses as _dc
-                _psig = float(self.declare_parameter("pit_close_sigma", 0.0).value)
+                # 【★再武装で 2 回目に落ちる・2026-09-07 §82 修正】declare_parameter は 2 度目に
+                # ParameterAlreadyDeclaredException を投げ、ノードごと死ぬ（p4S1: test5 で MPPI 停止→
+                # test5/6 は指令が出ても 1mm も動かない）。宣言済みなら get で読む。
+                if self.has_parameter("pit_close_sigma"):
+                    _psig = float(self.get_parameter("pit_close_sigma").value)
+                else:
+                    _psig = float(self.declare_parameter("pit_close_sigma", 0.0).value)
                 _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=_psig,
                                        close_rollout_dt=(0.10 if _psig > 0 else 0.0),
                                        close_speed_mps=3.0, close_gap_m=3.0)
