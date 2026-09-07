@@ -4186,3 +4186,4 @@ MPPI_STOPPED_SDF_ROOM=0.0 MPPI_STOPPED_OVERLAP=4.5 MPPI_STOP_BRAKE_DEC=2.0 MPPI_
   0 へ漸近するため **0.1-0.3 m/s の這いが続き「停止」が成立しない** → 停止保持の上限 4 s が切れて後退（v=−0.18）→ timeout。
 - 処置（T13）: 制動則に停止の不感帯（目標＋1.5 m 以内は上限 0）＋ `MPPI_ESCAPE_HOLD_MAX=12.0`（test5/6 はもう脱出に頼らない）。
   一括 2 本で確認後に再リリース。
+10d00d4b3373390a10fa1517db5d6302  submit/aichallenge_submit_P4gates_v2.tar.gz
