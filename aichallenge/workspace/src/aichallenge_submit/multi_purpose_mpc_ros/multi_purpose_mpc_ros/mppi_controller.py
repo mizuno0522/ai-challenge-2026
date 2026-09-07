@@ -485,6 +485,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # では test1 のスポーンで消費されて test3 のピット発進が裸になる（§74 の真因）。
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
+        self._pit_use_sdf = bool(int(self.declare_parameter("pit_use_sdf", 0).value))
         self._pit_last_xy = None
         # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。
         # 実機は壁に当たったままアクセルを踏み続けると再起不能（案内 PDF）。接触センサは無いので
@@ -974,7 +975,20 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 _pit_cfg = _dc.replace(self._cfg, close_sigma_steer=_psig,
                                        close_rollout_dt=(0.10 if _psig > 0 else 0.0),
                                        close_speed_mps=3.0, close_gap_m=3.0)
-                self._mppi_pit = MPPI(_pit_cfg, pit_ref)      # SDF は渡さない＝壁コスト無し・幅 ±2.0
+                self._mppi_pit = MPPI(_pit_cfg, pit_ref)
+                # ★ピット器にも壁コスト（SDF）を渡す・2026-09-07 §81（利用者「壁が見えていれば
+                # MPPI が探索して進めそう」）: 従来は SDF を渡さず壁が見えないので埋め込み経路を
+                # なぞるだけ＝追従誤差でスロット壁を掠っていた（test3 の真因）。壁を見せれば
+                # MPPI が自力で壁を避けて探索する。pit_use_sdf=1 で有効（既定 0＝従来）。
+                if self._pit_use_sdf and self._cfg.w_sdf > 0.0 and self._map is not None:
+                    try:
+                        info = self._mppi_pit.set_sdf(self._map.data, self._map.resolution,
+                                                      self._map.origin[0], self._map.origin[1])
+                        self.get_logger().warn(
+                            f"🅿️ピット器に壁コスト有効 w={self._cfg.w_sdf} "
+                            f"距離中央{info['d_median']:.2f}m")
+                    except Exception as e:  # noqa: BLE001
+                        self.get_logger().error(f"⚠️ピット SDF 構築失敗: {e}")
                 self._mppi = self._mppi_pit
                 self._pit_active = True
                 self.get_logger().warn(
