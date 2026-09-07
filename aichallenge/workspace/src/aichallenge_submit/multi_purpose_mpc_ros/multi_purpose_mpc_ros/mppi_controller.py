@@ -1043,20 +1043,35 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         xy = (float(state[0]), float(state[1]))
         v_now = float(state[3])
+        now_s = self.get_clock().now().nanoseconds * 1e-9
         last = self._scene_last_xy
-        last_v = getattr(self, "_scene_last_v", None)
         self._scene_last_xy = xy
-        self._scene_last_v = v_now
-        if last is None or last_v is None:
+        # 速度の履歴（0.3 s 窓）: テレポートは速度を 0 に戻すが、自己位置推定が数 tick かけて滑らせるので窓で見る。
+        hist = getattr(self, "_scene_v_hist", None)
+        if hist is None:
+            hist = self._scene_v_hist = []
+        hist.append((now_s, v_now))
+        while hist and now_s - hist[0][0] > 0.3:
+            hist.pop(0)
+        v_max_win = max(v for _, v in hist)
+        # 相手の跳び（V2X はシーン切替で全車が 20-60 m 移動する・レースでは起きない）
+        riv = getattr(self, "_scene_last_rivals", None)
+        cur = [(float(r[0]), float(r[1])) for r in (getattr(self, "_rivals", None) or [])]
+        self._scene_last_rivals = cur
+        rival_jump = 0.0
+        if riv and cur and len(riv) == len(cur):
+            rival_jump = max(math.hypot(a[0] - b[0], a[1] - b[1]) for a, b in zip(riv, cur))
+        if last is None:
             return
         jump = math.hypot(xy[0] - last[0], xy[1] - last[1])
-        # ★速度の不連続でも切替とみなす（§84）: テレポートは速度を 0 に戻す。1 tick で 3 m/s 以上落ちて 0 付近は
-        #   物理では起きない（減速 3 m/s² × 0.033 s = 0.1 m/s）。test5 の終点が test6 の発進点に重なると位置では検知できない。
-        v_drop = (last_v - v_now) > 3.0 and v_now < 0.5
-        if jump <= self._scene_jump_m and not v_drop:
+        # ★速度の不連続（0.3 s 以内に 3 m/s 以上落ちて 0 付近。最大減速 3 m/s² でも 0.9 m/s しか落ちない）
+        v_drop = (v_max_win - v_now) > 3.0 and v_now < 0.5
+        r_jump = rival_jump > 5.0
+        if jump <= self._scene_jump_m and not v_drop and not r_jump:
             return
-        if v_drop and jump <= self._scene_jump_m:
-            jump = -1.0   # ログで区別（負＝速度の不連続で検知）
+        if jump <= self._scene_jump_m:
+            jump = -1.0 if v_drop else -2.0   # ログで区別（-1 速度・-2 相手の跳び）
+        self._scene_v_hist = []
         self._scene_epoch += 1
         try:
             self._tactics = RaceTactics(self._tcfg)
@@ -1068,7 +1083,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             self.get_logger().error(f"⚠️ 脱出状態の初期化に失敗: {e}")
         self._hold_since = None
         self.get_logger().warn(
-            f"🔄 シーン切替 #{self._scene_epoch}: " + (f"位置が {jump:.1f} m 跳んだ" if jump >= 0 else "速度が 1 tick で 0 に落ちた")
+            f"🔄 シーン切替 #{self._scene_epoch}: " + (f"位置が {jump:.1f} m 跳んだ" if jump >= 0 else
+                                                  ("速度が 0.3 s で 0 に落ちた" if jump > -1.5 else f"相手が {rival_jump:.1f} m 跳んだ"))
             + " → 戦術・脱出・停止保持の状態を初期化")
 
     def _update_pit_mode(self, state) -> None:

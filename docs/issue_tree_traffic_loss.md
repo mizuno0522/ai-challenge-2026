@@ -4202,3 +4202,8 @@ v1 との差: 制動則の停止不感帯（コード）・MPPI_ESCAPE_HOLD_MAX 
   MPPI が動かない＝相手コスト（横 1.8 以内）と壁 SDF（margin 1.3・右縁）の板挟み。ゲート profile（margin 0.8）は同じ場所を 24 s で通過。
   → RSM に **低速先頭車の tick だけ MPPI の SDF margin を緩める** `MPPI_STOPPED_SDF_MARGIN=0.8`（core の cfg を tick 単位で差し替え）を追加。
   あわせて誘導路 PP の舵上限 `MPPI_PIT_DELTA_MAX_DEG=36.7`（test3）・切替の速度不連続検知（test6）。キャンペーンを全修正入りで再実行（01:31）。
+- raceG_1（全修正入り）: test1/2/4/5 P・test3 F・test6 F。**test6 は切替 #5 が依然未検知**: テレポートの移動 0.2 m・速度は 7.78→0.07 だが
+  自己位置推定が数 tick かけて滑らせるため 1 tick の差では 3 m/s を超えない → 検知を **0.3 s 窓の最大速度との差**＋**V2X 相手全車の跳び（>5 m）**に拡張
+  （MPPI 即・BT はソース済みで次のビルド）。test3（レース既定＋PP）は舵上限 36.7° でもスロット入口で PP が ±0.3 rad の振動→接触。
+  ゲート profile では同じ経路を誤差 0.1-0.3 m で通るので、レース profile の何かが PP 位相に効いている（未解明・stuck_recovery の注入は無し）。
+  test3 はレースで起きない場面なので優先度を下げる。

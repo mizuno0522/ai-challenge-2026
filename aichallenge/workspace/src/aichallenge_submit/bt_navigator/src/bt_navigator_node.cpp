@@ -1,3 +1,4 @@
+#include <deque>
 #include "bt_navigator/bt_navigator_node.hpp"
 #include <algorithm>
 #include <chrono>
@@ -1219,8 +1220,14 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     // ★速度の不連続（1 tick で 3 m/s 以上落ちて 0 付近）も切替とみなす（§84）: 前シーンの終点が次の発進点に
     //   重なると位置の跳びでは検知できない（raceG_1 test6）。テレポートは速度を 0 に戻す。
     const double sp_now = std::hypot(vx, vy);
-    const bool v_drop = has_last_speed_ && (last_speed_ - sp_now) > 3.0 && sp_now < 0.5;
-    last_speed_ = sp_now; has_last_speed_ = true;
+    // 0.3 s 窓の最大速度と比べる（自己位置推定がテレポート後の速度を数 tick かけて滑らせる）
+    const double t_now = this->now().seconds();
+    speed_hist_.emplace_back(t_now, sp_now);
+    while (!speed_hist_.empty() && t_now - speed_hist_.front().first > 0.3) speed_hist_.pop_front();
+    double v_max_win = 0.0;
+    for (const auto & p : speed_hist_) v_max_win = std::max(v_max_win, p.second);
+    const bool v_drop = (v_max_win - sp_now) > 3.0 && sp_now < 0.5;
+    if (v_drop) speed_hist_.clear();
     if (scene_jump_m_ > 0.0 && has_last_xy_) {
       const double dj = std::hypot(x - last_x_, y - last_y_);
       if (dj > scene_jump_m_ || v_drop) {
