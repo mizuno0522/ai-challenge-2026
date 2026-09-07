@@ -275,6 +275,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             stopped_room_span_m=float(self.declare_parameter("stopped_room_span_m", 0.0).value),
             gate_flip_by_slack=bool(int(self.declare_parameter("gate_flip_by_slack", 0).value)),
             slow_rival_mps=float(self.declare_parameter("slow_rival_mps", 0.0).value),
+            stop_brake_row_only=bool(int(self.declare_parameter("stop_brake_row_only", 0).value)),
             stopped_pass_clearance=float(self.declare_parameter("stopped_pass_clearance", 0.0).value),
             stopped_max_offset=float(self.declare_parameter("stopped_max_offset", 0.0).value),
             stopped_sdf_room_m=float(self.declare_parameter("stopped_sdf_room_m", -1.0).value),

@@ -258,6 +258,10 @@ class TacticsConfig:
     # 「低速の先頭車」閾値。0 ＝ stopped_rival_mps（0.5）と同じ。レースの這う周回遅れ（2-3 m/s）にも効かせるなら 3.0。
     # 制動則（stop_brake_dec）と停止車列は従来どおり stopped_rival_mps のまま。
     slow_rival_mps: float = 0.0
+    # 【★制動則は「停止車列」だけ・§84.6】False＝従来（停止車が前に居れば常に制動則＋hard stop）。
+    # True なら lead の**両側に別の停止車が居る**（＝抜ける隙間が無い）ときだけ。ゲート test1（横一列 3 台）は発火し、
+    # レースの単独の停止車／這う車では発火しない。duel3: 制動則ありの腕は停止車 1 台の後ろで毎周止まり 200 s 失う。
+    stop_brake_row_only: bool = False
     # 低速の先頭車が居る tick だけ上書きする値（0 または負＝上書きしない）。ゲートでは全体に掛けていた
     # 間隔 2.6／上限 3.5／SDF 部屋切り 0／並走保持 4.5 を、レースでは T8/T9 の対を壊さずに停止車の場面だけへ。
     stopped_pass_clearance: float = 0.0
@@ -1767,7 +1771,12 @@ class RaceTactics:
         # 【★止まっている相手には制動距離で近づく・2026-08-30 安全ゲート 1】0.0 で無効（従来と同一）。
         # 上の P 則は「止まれる速度」を知らない: 停止車 7.7 m で cap 3.7 → 4.4 m/s で 1.3 m まで詰めて接触。
         # 相手が止まっているときだけ v ≤ sqrt(2·a·(gap − target − 0.5)) で頭を押さえる。
-        if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps:
+        _brake_ok = True
+        if cfg.stop_brake_row_only and cfg.stopped_row_m > 0.0:
+            # 両側とも別の停止車で塞がれている＝停止車列。片側でも空いていれば「抜ける」ので止め切らない。
+            _brake_ok = (self._stopped_row_blocks(gap, lat, rival_speed, 1.0)
+                         and self._stopped_row_blocks(gap, lat, rival_speed, -1.0))
+        if cfg.stop_brake_dec > 0.0 and rival_speed < cfg.stopped_rival_mps and _brake_ok:
             # P 則（kp 小）は漸近的で 0.3 m/s の這いになり、止まる位置が決まらない（gate1 v5a）。
             # 止まった相手には制動則そのものを cap にする（v=0 になる位置＝target+0.5）。
             # 目標車間は stopped_min_gap_m があればそれ（min_gap 3.0 の max に潰されない）。v=0 は target+0.5、実測の遅れ +0.65。
