@@ -274,6 +274,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
             stopped_room_span_m=float(self.declare_parameter("stopped_room_span_m", 0.0).value),
             gate_flip_by_slack=bool(int(self.declare_parameter("gate_flip_by_slack", 0).value)),
+            slow_rival_mps=float(self.declare_parameter("slow_rival_mps", 0.0).value),
+            stopped_pass_clearance=float(self.declare_parameter("stopped_pass_clearance", 0.0).value),
+            stopped_max_offset=float(self.declare_parameter("stopped_max_offset", 0.0).value),
+            stopped_sdf_room_m=float(self.declare_parameter("stopped_sdf_room_m", -1.0).value),
+            stopped_overlap_active_m=float(self.declare_parameter("stopped_overlap_active_m", 0.0).value),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
             closing_brake_dec=float(self.declare_parameter("closing_brake_dec", 0.0).value),
             closing_brake_gap_m=float(self.declare_parameter("closing_brake_gap_m", 6.0).value),
@@ -1678,6 +1683,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                        f" 緩む{self._tactics.pass_len_relax_sec:.1f}秒"
                        f"/締まる{self._tactics.pass_len_tighten_sec:.1f}秒")
                       if self._tactics.cfg.pass_len_shadow else "")
+                   + (f" | 🅿️停止車モジュール 上書き{getattr(self._tactics, 'stopped_overlay_sec', 0.0):.1f}秒"
+                      f" 部屋いっぱい{getattr(self._tactics, 'stopped_room_fill_n', 0)}回"
+                      f" lead切替{getattr(self._tactics, 'lead_switch_n', 0)}回"
+                      f" cap{getattr(self._tactics, 'stopped_pass_cap_sec', 0.0):.1f}秒"
+                      f" 真横保持{getattr(self._tactics, 'abeam_hold_stopped_sec', 0.0):.1f}秒"
+                      f" 制動則{getattr(self._tactics, 'stop_brake_sec', 0.0):.1f}秒")
                    + ((f" | 統合ゲート 拒否{self._tactics.gate_block_sec:.1f}秒"
                        f"(発進窓{self._tactics.gate_block_start_sec:.1f}秒)"
                        f"/開放{self._tactics.gate_open_sec:.1f}秒 {self._tactics._gate_log}")

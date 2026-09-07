@@ -4134,3 +4134,55 @@ MPPI_PIT_START_NEAR=3.0 MPPI_SDF_MARGIN=0.8
 **リリース（09-08 00:38）**: `submit/aichallenge_submit_P4gates.tar.gz` md5 7c98cc3575d8825d4bf1b2c81f319d58・tag `P4gates`・commit 8e8e8e2・
 mine/main へ push。判定線「6/6 を 1 本＋2 本目で後退なし」は p4T11_1/p4T12_1 で充足。test1 は既知の時間境界（到着 17-20 s）が残る。
 次の一手: 停止車列（両側に相手）の前では横目標を 0 に固定し振れを止める（test1 −2 s）／test4 car4 の相手 lat のずれ（0.6-0.8 m）の解明。
+
+## §84 安全ゲート対応のレース版への組み込み（09-08 未明・利用者「ゲートの想定はレースでも起きる。レース版でも対応できるように」）
+
+### 84.1 仕分け（コードの発火条件から・机上）
+
+| 処置 | 発火条件 | レースでの扱い |
+|---|---|---|
+| シーン切替の状態初期化（BT/MPPI） | 1 tick で位置が 3 m 跳ぶ（テレポート） | レースでは起きない → OFF のまま（自己位置の跳びで誤発火させない） |
+| 誘導路 PP（test3/5/6・後退区間） | 発進位置が線から遠い／誘導路始点から 3 m 以内（**起動時 1 回**） | レースのグリッドはどの始点からも 38 m 以上 → 武装しない。ON にしても無風。ただし**位置固定**なのでレースの密集脱出には使えない |
+| 停止車モード（幾何 8 件） | 先頭車が低速（閾値）**のとき** | **組み込み候補**。ゲートでは全体に掛けた間隔 2.6/上限 3.5/SDF 部屋切り 0/並走保持 4.5 を、`slow_rival_mps` 未満の先頭車が居る tick だけの上書き（`stopped_pass_clearance` 等）に切り出した（§84 実装） |
+| 制動則（stop_brake_dec・hard_stop_cap・stopped_gap・stopped_row） | 先頭車 < 0.5 m/s | 組み込み候補（停止車への追突防止）。ESCAPE_HOLD は決勝 4 台で逆効果の前科（§finals）→ 入れない |
+| V_MAX 6／BT_STUCK_DUR 2／SDF_MARGIN 0.8／CLOSE 探索 | 常時 | ゲート専用。レースには入れない（T8/T9 の対・脱出の前科） |
+
+**閾値**: ゲートの停止車は 0 m/s だがレースの「這う周回遅れ」は 2-3 m/s（ghost_race130_d3 は 2.4-2.8）。幾何側の閾値
+`MPPI_SLOW_RIVAL=3.0` で這う車にも効かせ、制動則は 0.5 のまま（動いている相手に停止制動を掛けない）。
+追い越し中の硬い cap は `max(1.5, 相手+0.5, sqrt(2a(gap−1)))` で相手より遅くならない。
+
+### 84.2 検証計画（一晩・sim 1 台・順に）
+
+D. **レース既定＋RSM＋誘導路**で 6 シーン一括 ×2 → レース版のままどのシーンが通るか（V_MAX 10・BT_STUCK_DUR 1.5 のまま）
+B. **清走 qualify 1**: 基線 と RSM → 6 周秒差と RSM カウンタ（上書き秒・部屋いっぱい・lead 切替・cap 秒・制動則秒）が 0
+C. **duel3**（P1/P2 に RSM/基線・P3 に ghost）: 這う車 10 km/h ×4（ab ba ab ba）と停止車 1 km/h ×4 → 周回・罰・接触・秒差の対比較
+
+RSM = `MPPI_STOPPED_ROOM_SPAN=4.0 MPPI_GATE_FLIP_SLACK=1 MPPI_SLOW_RIVAL=3.0 MPPI_STOPPED_PASS_CLEAR=2.6 MPPI_STOPPED_MAX_OFFSET=3.5
+MPPI_STOPPED_SDF_ROOM=0.0 MPPI_STOPPED_OVERLAP=4.5 MPPI_STOP_BRAKE_DEC=2.0 MPPI_STOPPED_GAP=3.0 MPPI_HARD_STOP_CAP=1.5 MPPI_STOPPED_ROW=3.2`
+
+### 84.3 レース版で構造的に対応できないもの（代替案）
+
+- **test6 型（密集から後退→反対側へ回り込む）**: 誘導路は位置固定で汎用化できない。レース用の代替は BT 脱出の前進相を
+  「参照線へ戻る」から「停止車モードの側判定（相手の所の余裕が大きい側）へ出る」に替え、後退距離を後方の空き（ESCAPE_REAR_GUARD）
+  いっぱいまで伸ばすこと。実装は半日級・脱出系は直感が 2 回外れているので duel の対比較が必須。今夜は設計のみ。
+- **test3 型（ピットから本線へ）**: レースでは起きない（グリッド発進）。実機当日の運営コードチェックで走らされる可能性のみ。
+
+### 83.8 ⚠️ 検証の穴（09-08 00:59 発見）: 新しい壁ファイルが install に無く、T11/T12 の合格は「壁 SDF 無し」で出ていた
+
+`env/pit/gate_walls_xy.npy` はビルド後に作った新規アセットで、install 側の per-file symlink が無い（[[eval_image_must_be_baked_from_shared_checkout]]
+の「新規モジュールは symlink を足す」の再違反）。p4T12_1/2・t6B_1 の log に「⚠️ピット壁点群 SDF 構築失敗: No such file」が 3 件/本。
+＝誘導路 PP（test3/5/6）は壁情報なし・開けた速度 2.0 が常時有効の状態で合格していた。クラウドは colcon が正しく install するので
+**壁 SDF あり（縁石で 1.2/0.6 m/s に減速・注視点バイアス）の挙動になり、ローカル検証と違う**。
+処置: symlink を張り、T12 構成で一括 2 本を取り直す（p4T12v_1/2）。結果が変われば再リリース。
+
+### 83.9 クラウド採点 P4gates（09-08 01:05 受領・退避 `~/aichallenge-archive/practice_20260908_P4gates/`）
+
+| test1 | test2 | test3 | test4 | test5 | test6 | 計 |
+|---|---|---|---|---|---|---|
+| ❌ stop_zone: inZone=True, **stopped=False** | ✅ | ✅ | ✅ | ✅ | ✅ | **5/6**（P3gates 3/6 → +2） |
+
+- 切替検知 5/5（#5 は 6.4 m の跳び＝閾値 3 m が効いた）・壁点群 SDF 330,819 点で構築成功 3/3。
+- test1 の機構はローカル p4T11_2/p4T12v_2 と同一: 15 s でゾーン内の停止車列 3.5-4 m 手前へ到着 → 制動則の上限が gap に比例して
+  0 へ漸近するため **0.1-0.3 m/s の這いが続き「停止」が成立しない** → 停止保持の上限 4 s が切れて後退（v=−0.18）→ timeout。
+- 処置（T13）: 制動則に停止の不感帯（目標＋1.5 m 以内は上限 0）＋ `MPPI_ESCAPE_HOLD_MAX=12.0`（test5/6 はもう脱出に頼らない）。
+  一括 2 本で確認後に再リリース。

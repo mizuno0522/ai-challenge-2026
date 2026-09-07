@@ -350,6 +350,12 @@
       <!-- ★停止車の部屋は相手の所まで（§83・0=従来） -->
       <param name="stopped_room_span_m" value="$(env MPPI_STOPPED_ROOM_SPAN 0.0)" type="float"/>
       <param name="gate_flip_by_slack" value="$(env MPPI_GATE_FLIP_SLACK 0)" type="int"/>
+      <!-- ★§84 レース組み込み: 低速先頭車の閾値と、その tick だけの上書き値（0/負＝上書きしない） -->
+      <param name="slow_rival_mps" value="$(env MPPI_SLOW_RIVAL 0.0)" type="float"/>
+      <param name="stopped_pass_clearance" value="$(env MPPI_STOPPED_PASS_CLEAR 0.0)" type="float"/>
+      <param name="stopped_max_offset" value="$(env MPPI_STOPPED_MAX_OFFSET 0.0)" type="float"/>
+      <param name="stopped_sdf_room_m" value="$(env MPPI_STOPPED_SDF_ROOM -1.0)" type="float"/>
+      <param name="stopped_overlap_active_m" value="$(env MPPI_STOPPED_OVERLAP 0.0)" type="float"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
       <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
