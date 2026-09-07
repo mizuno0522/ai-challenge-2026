@@ -4128,3 +4128,9 @@ MPPI_PIT_START_NEAR=3.0 MPPI_SDF_MARGIN=0.8
 | p4T10_1 | T7＋V_MAX 6（閾値 8） | 1-5 P・6 F（切替 #5 未検知）。test5 箱 119 s |
 | **p4T11_1** | **T11**（＋閾値 3 m） | **6/6 全 P**。test4 car4 中心間 1.77・test5 箱 118 s（car2 1.76/car3 2.00/car4 2.48）・test6 箱 56 s（car4 2.13/car2 2.46） |
 7c98cc3575d8825d4bf1b2c81f319d58  submit/aichallenge_submit_P4gates.tar.gz
+| **p4T12_1（リリース構成）** | T11＋合流 V2.0 | **6/6**。test5 箱 107 s（合流 16 s）・test4 car4 1.68・test6 箱 56 s |
+| p4T11_2 | T11 | 1 **F**（stop_zone: 箱内で 18-19 s に停止したが「停止」確定が枠 ≈20 s に間に合わず）・2-6 P。停止車列の手前 4 s で横目標が ±0.8 に振れ 1.2-1.8 m/s で往復 |
+
+**リリース（09-08 00:38）**: `submit/aichallenge_submit_P4gates.tar.gz` md5 7c98cc3575d8825d4bf1b2c81f319d58・tag `P4gates`・commit 8e8e8e2・
+mine/main へ push。判定線「6/6 を 1 本＋2 本目で後退なし」は p4T11_1/p4T12_1 で充足。test1 は既知の時間境界（到着 17-20 s）が残る。
+次の一手: 停止車列（両側に相手）の前では横目標を 0 に固定し振れを止める（test1 −2 s）／test4 car4 の相手 lat のずれ（0.6-0.8 m）の解明。
