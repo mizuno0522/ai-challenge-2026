@@ -501,6 +501,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 【★ピット器の舵探索幅・2026-09-07 §82】0＝本線 cfg と同じ。本線側を test4 用に広げても
         # （sigma 0.15）、ピット器は狭い探索で経路を精密に追う（t3d: 低速×広探索で向きが 30° 暴れて入口で接触）。
         self._pit_sigma_steer = float(self.declare_parameter("pit_sigma_steer", 0.0).value)
+        # 【★ピット中の追従器・2026-09-07 §82】0＝MPPI（従来）／1＝Pure Pursuit。MPPI ピット器は
+        # 6 条件（壁コスト有無・回廊 0.4/1.2・探索幅 狭/広）すべてで舵 1-3°・線から 1 m・0.2 m/s の
+        # 低速病理（地平が短く舵の利得がコストに出ない→切らずに減速）。線に乗ることが構造的に
+        # 保証される幾何学的追従へ。壁点群 SDF は前方の壁が近いときの減速だけに使う。
+        self._pit_follow = int(self.declare_parameter("pit_follow", 0).value)
+        self._pit_pp_lookahead = float(self.declare_parameter("pit_pp_lookahead_m", 1.5).value)
         self._pit_sdf_margin = float(self.declare_parameter("pit_sdf_margin", 0.0).value)
         self._pit_last_xy = None
         # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。
@@ -1061,11 +1067,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                     dk = math.hypot(state[0] - ref.x[k], state[1] - ref.y[k])
                     dw = float(self._mppi_pit._sdf_at(np.array([state[0]]), np.array([state[1]]))[0]) \
                         if getattr(self._mppi_pit, "_sdf", None) is not None else float("nan")
-                    st = self._out_steer_prev
+                    st, ac = getattr(self, "_last_cmd", (float("nan"), float("nan")))
                     self.get_logger().info(
                         f"🅿️pit xy=({state[0]:.2f},{state[1]:.2f}) yaw={state[2]:+.2f} v={state[3]:.2f} "
                         f"wp{k}/{len(ref.x)} 線から{dk:.2f}m 壁{dw:.2f}m 終点{d_end:.1f}m "
-                        f"舵={(st if st is not None else float('nan')):+.3f}")
+                        f"指令 舵={st:+.3f} 加速={ac:+.2f}")
                 except Exception as e:  # noqa: BLE001
                     self.get_logger().info(f"🅿️pit dbg err {e}")
             if d_end <= self._pit_done_m:
@@ -1110,6 +1116,50 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         if max_sec > 0.0 and (now_s - self._hold_since) > max_sec:
             return False
         return True
+
+    def _pit_pure_pursuit_tick(self) -> None:
+        """ピット中の Pure Pursuit（§82）。前方注視点 Ld 先の参照点へ δ=atan(2L sinα/Ld)。
+        速度は pit_speed 一定（前方 1.6 m の壁距離 < 0.9 m なら半減）。"""
+        state = self._ego_state()
+        ref = self._mppi_pit.ref
+        x, y, yaw, v = float(state[0]), float(state[1]), float(state[2]), float(state[3])
+        k = int(ref.grid.query(np.array([x]), np.array([y]))[0])
+        Ld = float(self._pit_pp_lookahead)
+        j = k
+        while j < len(ref.x) - 1 and (ref.s[j] - ref.s[k]) < Ld:
+            j += 1
+        tx, ty = float(ref.x[j]), float(ref.y[j])
+        ld = max(0.5, math.hypot(tx - x, ty - y))
+        alpha = math.atan2(ty - y, tx - x) - yaw
+        alpha = math.atan2(math.sin(alpha), math.cos(alpha))
+        L = float(self._cfg.length)
+        steer = math.atan2(2.0 * L * math.sin(alpha), ld)
+        dmax = float(self._cfg.delta_max)
+        steer = max(-dmax, min(dmax, steer))
+        v_t = float(self._pit_speed)
+        d_front = float("nan")
+        if getattr(self._mppi_pit, "_sdf", None) is not None:
+            fx, fy = x + 1.6 * math.cos(yaw), y + 1.6 * math.sin(yaw)
+            d_front = float(self._mppi_pit._sdf_at(np.array([fx]), np.array([fy]))[0])
+            if d_front < 0.9:
+                v_t *= 0.5
+        accel = max(float(self._cfg.a_min), min(float(self._cfg.a_max), 1.0 * (v_t - v)))
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if now_s - self._pit_dbg_t >= 0.5:
+            self._pit_dbg_t = now_s
+            dk = math.hypot(x - ref.x[k], y - ref.y[k])
+            self.get_logger().info(
+                f"🅿️pp xy=({x:.2f},{y:.2f}) yaw={yaw:+.2f} v={v:.2f} wp{k}->{j}/{len(ref.x)} "
+                f"線から{dk:.2f}m α={math.degrees(alpha):+.0f}° 前壁{d_front:.2f}m 指令 舵={steer:+.3f} 加速={accel:+.2f}")
+        msg = AckermannControlCommand()
+        msg.stamp = self.get_clock().now().to_msg()
+        msg.lateral.stamp = msg.stamp
+        msg.longitudinal.stamp = msg.stamp
+        self._last_cmd = (float(steer), float(accel))
+        msg.lateral.steering_tire_angle = float(steer * self._gain)
+        msg.longitudinal.acceleration = float(accel)
+        msg.longitudinal.speed = float(max(0.0, v + accel * 0.1))
+        self._cmd_pub.publish(msg)
 
     def _pit_wall_grid(self, pit_ref):
         """壁点群 (N,2) → set_sdf 用の占有格子 (1=free/0=wall)・行は画像座標（上が北）。
@@ -1232,6 +1282,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         # ★ピット出口モード（既定 OFF）: 発進時に 1 回判定し、出入りで解く器を入れ替える
         self._update_pit_mode(self._ego_state())
+        if self._pit_active and getattr(self, "_pit_follow", 0) == 1:
+            self._pit_pure_pursuit_tick()
+            return
         # 【bt_navigator へ空き情報を配る・2026-08-22 追加】
         # ⚠️ **これが抜けていた**。`/localization/free_space` は bt_navigator が
         #    脱出の相（前進できるか）と後退の打ち切りに使う信号で、MPC 構成では
@@ -1553,6 +1606,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 車に出ていなかった。単体試験(mppi_isolated)は core の steer をそのまま
         # プラントへ入れる＝ゲイン往復が無いので、この欠陥は出ない。
         # ⚠️ これまでの実車 MPPI の判定（稼働19.8%・交通で退行）は全部この汚染下にある。
+        self._last_cmd = (float(steer), float(accel))
         msg.lateral.steering_tire_angle = float(steer * self._gain)
         msg.longitudinal.acceleration = float(accel)
         msg.longitudinal.speed = float(max(0.0, state[3] + accel * 0.1))

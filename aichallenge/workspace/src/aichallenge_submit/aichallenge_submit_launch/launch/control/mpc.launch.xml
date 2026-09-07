@@ -364,6 +364,8 @@
       <param name="pit_sdf_margin" value="$(env MPPI_PIT_SDF_MARGIN 0.0)" type="float"/>
       <param name="pit_ignore_escape" value="$(env MPPI_PIT_IGNORE_ESCAPE 0)" type="int"/>
       <param name="pit_sigma_steer" value="$(env MPPI_PIT_SIGMA_STEER 0.0)" type="float"/>
+      <param name="pit_follow" value="$(env MPPI_PIT_FOLLOW 0)" type="int"/>
+      <param name="pit_pp_lookahead_m" value="$(env MPPI_PIT_PP_LOOKAHEAD 1.5)" type="float"/>
       <param name="static_obstacles" value="$(env MPPI_STATIC_OBS '')" type="str"/>
       <param name="pit_close_sigma" value="$(env MPPI_PIT_CLOSE_SIGMA 0.0)" type="float"/>
       <param name="crawl_after_sec" value="$(env MPPI_CRAWL_AFTER 0.0)" type="float"/>
