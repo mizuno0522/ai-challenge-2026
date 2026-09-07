@@ -183,6 +183,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 減速の急さと直線の壁距離は同等なので、差は「ふらつき」に絞られる。
             # ⚠️ 既定は不変。env で動かして測るための配線。
             sigma_steer=self.declare_parameter("sigma_steer", 0.055).value,
+            # 【★舵上限を可動範囲まで開ける・2026-09-07 §82】core 既定 32° は AWSIM 旧 maxSteerAngle
+            # 由来で、車両定義（vehicle_info max_steer_angle 0.64rad=36.7°）より狭い。利用者指示
+            # 「test4 はハンドルの切り角の制限を可動範囲まで広げて探索する」。既定 32.0＝挙動不変、
+            # ゲートでは MPPI_DELTA_MAX_DEG=36.7。脱出の後退舵クリップ（_escape_delta_max）も連動。
+            delta_max=float(np.deg2rad(float(self.declare_parameter("delta_max_deg", 32.0).value))),
             # 【★近接時の広探索・2026-09-07 §75】core/mppi.py に実装済みだが配線ゼロだった。
             # 低速×前方近接のときだけ舵のサンプリング幅を広げる（サロゲート実測: 低速の脱出経路が
             # 既定 sigma で 0/256・0.40 で 56/256）。既定 0.0 ＝ 従来と同一。
