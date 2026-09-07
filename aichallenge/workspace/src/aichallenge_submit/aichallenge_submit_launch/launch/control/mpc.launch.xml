@@ -362,7 +362,7 @@
       <param name="static_obstacles" value="$(env MPPI_STATIC_OBS '')" type="str"/>
       <param name="pit_close_sigma" value="$(env MPPI_PIT_CLOSE_SIGMA 0.0)" type="float"/>
       <param name="crawl_after_sec" value="$(env MPPI_CRAWL_AFTER 0.0)" type="float"/>
-      <param name="crawl_speed_mps" value="$(env MPPI_CRAWL_SPEED 0.8)" type="float"/>
+      <param name="crawl_speed_mps" value="$(env MPPI_CRAWL_SPEED 0.0)" type="float"/>
       <!-- ★G: 壁押し付けカット（§76・実機用 F1 だけ ON。既定 0.0=OFF） -->
       <param name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 0.0)" type="float"/>
       <param name="wall_cut_sec" value="$(env MPPI_WALL_CUT_SEC 0.5)" type="float"/>

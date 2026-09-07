@@ -503,7 +503,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 進むかどうかの判断は MPPI の障害物コスト＋近接広探索に委ねる（本当に塞がっていれば
         # ロールアウトが全部高コストになり動かない）。test6 型「密集の隙間を縫う」用。
         self._crawl_after = float(self.declare_parameter("crawl_after_sec", 0.0).value)
-        self._crawl_speed = float(self.declare_parameter("crawl_speed_mps", 0.8).value)
+        self._crawl_speed = float(self.declare_parameter("crawl_speed_mps", 0.0).value)
         self._stopped_since = None
         # 【★静的障害物リスト・2026-09-07 §75】"x,y;x,y;…"。既定空＝挙動不変（ゲート専用）。
         self._static_obs = []
@@ -1246,7 +1246,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 未満なら常に crawl_speed へ底上げ**（＝止まる前から微速下限を保証）。進退の判断は
             # MPPI の障害物コストに委ねる（本当に塞がっていればロールアウトが高コストで進まない）。
             # crawl_after は「即時(<=0)なら常時／>0 なら停止 crawl_after 秒後」の切替に転用。
-            if self._crawl_speed > 0.0 and (self._crawl_after > 0.0 or self._crawl_speed > 0.0):
+            # 【★既定は crawl_speed 0.0＝OFF・2026-09-07 21:40 修正】4cbac36 は speed 既定 0.8 のまま
+            # after<=0 を「常時」にしたため、レース既定で 0.8 m/s の下限が常にかかっていた（既定 OFF
+            # の主張が偽）。ON にするには MPPI_CRAWL_SPEED>0 を明示する。
+            if self._crawl_speed > 0.0:
                 apply = True
                 if self._crawl_after > 0.0:
                     # 従来互換: 停止が crawl_after 秒続いてから
