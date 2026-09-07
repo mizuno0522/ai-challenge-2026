@@ -495,6 +495,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # 見えない（p4S1 陽性対照）。メッシュ由来の実効壁点群（env/pit/pit_walls_xy.npy・§75.2）
         # を 0.1 m 格子に落として SDF を作る。空文字＝占有格子（従来）。pit_sdf_margin 0＝cfg の値。
         self._pit_walls_file = str(self.declare_parameter("pit_walls_file", "").value)
+        self._pit_ignore_escape = bool(int(self.declare_parameter("pit_ignore_escape", 0).value))
         self._pit_sdf_margin = float(self.declare_parameter("pit_sdf_margin", 0.0).value)
         self._pit_last_xy = None
         # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。

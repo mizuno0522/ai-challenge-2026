@@ -325,6 +325,16 @@ class EscapeExecutorMixin:
         # 既定は宿主側のつまみが 0.0 で _escape_hold は常に False＝従来と同一。
         if getattr(self, "_escape_hold", False):
             return
+        # 【★ピット中は脱出を受けない・2026-09-07 §82】p4S3 test3: ピット ON 直後に BT の
+        # スタック検知（発進の静止 2 s）が脱出を起動し、後退 4.05 m で壁際に入り込んで以後
+        # 動けず（利用者観察「バックして壁に衝突してスタック」）。ピット出口は壁 SDF 付きの
+        # ピット器が低速で通す設計なので、ピット中の脱出指令は捨てる。既定 0＝従来
+        # （mpc_controller には _pit_active が無く getattr で False＝不変）。
+        if getattr(self, "_pit_active", False) and getattr(self, "_pit_ignore_escape", False):
+            if not getattr(self, "_pit_escape_ignored_logged", False):
+                self._pit_escape_ignored_logged = True
+                self.get_logger().warn("🅿️ピット中の脱出指令を無視（pit_ignore_escape）")
+            return
         self._reverse_request_time = self.get_clock().now()
         self._escape_direction = 1.0 if float(msg.data[0]) >= 0.0 else -1.0
         # 空振りで後退へ返した直後は、BT が前進を要求しても**窓のあいだは後退を保つ**。
