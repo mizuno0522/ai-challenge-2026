@@ -278,6 +278,9 @@
                <param name="stuck_moving_threshold" value="$(env BT_STUCK_MOVING 2.0)" type="float"/>
                <!-- スタック検知までの継続秒。相手（CUDA）は 4.0 秒。既定 1.5＝従来 -->
                <param name="stuck_duration" value="$(env BT_STUCK_DUR 1.5)" type="float"/>
+               <!-- ★シーン切替で BT 状態を初期化・2026-09-07 §83: 1 tick でこの距離を超えて跳んだら（安全ゲート all のテレポート）
+                    スタック検知・脱出・追い越し・緊急停止・スタート窓を初期化。0=OFF（従来） -->
+               <param name="scene_jump_m" value="$(env BT_SCENE_JUMP_M 0.0)" type="float"/>
         <!-- 【③ 発進の寄せの据え置き・2026-08-24】寄せ先の側の箱[m]に相手が居るあいだ
              applied_offset を据え置く。0.0 で無効。yaml と同値にしておくこと
              （yaml の後に置くのでこちらが勝つ。A/B のために env を通してある）。 -->

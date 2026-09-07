@@ -51,6 +51,8 @@ public:
   bool creep_active_ = false;
   // 最後に tick された時刻[s]。間があいたら別の緊急停止エピソードとして状態を捨てる。
   double last_tick_s_ = 0.0;
+  uint64_t scene_epoch_seen_ = 0;   // §83 シーン切替で初期化
+  void reset_scene_state();
 };
 
 
@@ -166,6 +168,8 @@ private:
   bool giveup_from_timeout_ = false;
   double giveup_x_ = 0.0;
   double giveup_y_ = 0.0;
+  uint64_t scene_epoch_seen_ = 0;   // §83 シーン切替で初期化
+  void reset_scene_state();
 };
 
 
@@ -253,6 +257,8 @@ private:
   // 一度決めた側を保持し、反対側が明確に広い状態が続いたときだけ乗り換える。
   double latched_side_ = 0.0;        // 0=未決定
   double side_switch_elapsed_ = 0.0; // 反対側が明確に広い状態が続いた時間[s]
+  uint64_t scene_epoch_seen_ = 0;   // §83 シーン切替で初期化
+  void reset_scene_state();
 };
 
 /**

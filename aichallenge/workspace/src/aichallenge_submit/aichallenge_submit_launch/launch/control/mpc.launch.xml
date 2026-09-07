@@ -274,6 +274,8 @@
       <param name="reverse_dist_escalate" value="$(env REVERSE_ESCALATE 0.6)" type="float"/>
       <param name="beside_lon_m" value="$(env MPPI_BESIDE_LON 1.0)" type="float"/>
       <param name="pass_clearance" value="$(env MPPI_PASS_CLEAR 1.7)" type="float"/>
+      <!-- ★横シフトの上限（§83・既定 2.5＝従来）。ゲートでは 3.5（線上の停止車を右から抜くとき 2.6+|lat| が要る） -->
+      <param name="max_offset" value="$(env MPPI_MAX_OFFSET 2.5)" type="float"/>
       <!-- 【前が這っているなら自車の低速で着手を止めない・2026-08-24】lead 速度がこの値[m/s]
            以下なら `min_speed_floor`(1.2) を外す。0.0 で無効。
            run58 t=100: `FOLLOW lead=4.0m/0.8m/s cap=1.3 見送り[停止中]` が 15.5秒。
@@ -345,6 +347,9 @@
       <param name="block_evac_lat" value="$(env BLOCK_EVAC_LAT 3.0)" type="float"/>
       <param name="block_attacker_mps" value="$(env BLOCK_ATTACKER 0.0)" type="float"/>
       <param name="escape_rev_cap_m" value="$(env ESCAPE_REV_CAP 5.0)" type="float"/>
+      <!-- ★停止車の部屋は相手の所まで（§83・0=従来） -->
+      <param name="stopped_room_span_m" value="$(env MPPI_STOPPED_ROOM_SPAN 0.0)" type="float"/>
+      <param name="gate_flip_by_slack" value="$(env MPPI_GATE_FLIP_SLACK 0)" type="int"/>
       <param name="stopped_row_m" value="$(env MPPI_STOPPED_ROW 0.0)" type="float"/>
       <param name="hard_stop_cap_mps" value="$(env MPPI_HARD_STOP_CAP 0.0)" type="float"/>
       <param name="stop_brake_dec" value="$(env MPPI_STOP_BRAKE_DEC 0.0)" type="float"/>
@@ -355,9 +360,14 @@
       <param name="pit_exit_trigger_m" value="$(env MPPI_PIT_TRIGGER 7.0)" type="float"/>
       <param name="pit_exit_wps" value="$(env MPPI_PIT_WPS '89659.30,43120.20;89657.60,43119.20;89655.60,43117.50;89653.20,43116.60;89650.60,43116.90;89648.00,43118.40')" type="str"/>
       <param name="pit_speed_mps" value="$(env MPPI_PIT_SPEED 2.0)" type="float"/>
+      <param name="pit_speed_open_mps" value="$(env MPPI_PIT_SPEED_OPEN 0.0)" type="float"/>
       <param name="pit_exit_done_m" value="$(env MPPI_PIT_DONE 4.0)" type="float"/>
       <param name="pit_half_width_m" value="$(env MPPI_PIT_HW 1.8)" type="float"/>
       <param name="pit_rearm_jump_m" value="$(env MPPI_PIT_REARM 0.0)" type="float"/>
+      <!-- ★発進位置で武装・2026-09-07 §83 test4: 誘導路の始点からこの距離以内なら線上発進でも誘導路へ（0=OFF） -->
+      <param name="pit_start_near_m" value="$(env MPPI_PIT_START_NEAR 0.0)" type="float"/>
+      <!-- ★シーン切替で状態初期化・2026-09-07 §83: 1 tick でこの距離を超えて跳んだら戦術/脱出/停止保持を初期化（0=OFF） -->
+      <param name="scene_jump_m" value="$(env MPPI_SCENE_JUMP_M 0.0)" type="float"/>
       <param name="pit_use_sdf" value="$(env MPPI_PIT_USE_SDF 0)" type="int"/>
       <!-- ★壁点群 SDF・2026-09-07 §82: 空＝占有格子（従来）。ゲートは env/pit/pit_walls_xy.npy -->
       <param name="pit_walls_file" value="$(env MPPI_PIT_WALLS '')" type="str"/>

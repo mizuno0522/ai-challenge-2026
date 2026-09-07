@@ -69,6 +69,8 @@ BtNavigatorNode::BtNavigatorNode(const rclcpp::NodeOptions & options)
   load_corridor(this->declare_parameter<std::string>("corridor_csv", ""));
   // 前方車までの距離に比例した速度上限。0 で無効（既定）。
   collision_guard_gain_ = this->declare_parameter<double>("collision_guard_gain", 0.0);
+  // シーン切替（テレポート）検知の距離。0 で無効（§83）。
+  scene_jump_m_ = this->declare_parameter<double>("scene_jump_m", 0.0);
   // MPC のコリドー違反スラックの重み。0 で無効（既定＝publish しない）。
   slack_base_weight_ = this->declare_parameter<double>("slack_base_weight", 0.0);
   slack_unpred_gain_ = this->declare_parameter<double>("slack_unpred_gain", 2.0);
@@ -1209,6 +1211,27 @@ void BtNavigatorNode::on_odometry(const nav_msgs::msg::Odometry::SharedPtr msg)
     constexpr double kStartWindowM = 60.0;
     const double x = msg->pose.pose.position.x;
     const double y = msg->pose.pose.position.y;
+    // 【★シーン切替で状態を初期化・2026-09-07 §83】安全ゲート all はシーン間で車をテレポートするが、
+    // BT の状態（IsStuck の has_moved_/継続秒・EscapeManeuver の cycle/型・ExecuteOvertake の打ち切り/
+    // 見送り/倍率・EmergencyStop の凍結秒・スタート窓）が持ち越され、次シーンの発進 2 秒で
+    // 「同じ場所で再発 cycle=3」の深い後退が出て test4 を落とした（p4S4/p4S5）。
+    // レースにテレポートは無いので既定 0.0（無効）。ゲート profile で 8.0（MPPI の pit_rearm と同値）。
+    if (scene_jump_m_ > 0.0 && has_last_xy_) {
+      const double dj = std::hypot(x - last_x_, y - last_y_);
+      if (dj > scene_jump_m_) {
+        ++scene_epoch_;
+        start_distance_m_ = 0.0;
+        start_window_done_ = false;
+        travelled_m_ = 0.0;
+        race_moving_started_ = false;
+        blackboard_->set("overtake_retry_scale", 1.0);
+        blackboard_->set("overtake_retry_reset", false);
+        RCLCPP_WARN(this->get_logger(),
+                    "🔄 シーン切替 #%lu: 位置が %.1f m 跳んだ → BT 状態（スタック/脱出/追い越し/緊急停止/スタート窓）を初期化",
+                    static_cast<unsigned long>(scene_epoch_), dj);
+      }
+    }
+    blackboard_->set("scene_epoch", scene_epoch_);
     if (has_last_xy_) {
       const double d = std::hypot(x - last_x_, y - last_y_);
       // 位置飛びは無視。start_distance_m_ と違い、こちらは窓が閉じても積み続ける

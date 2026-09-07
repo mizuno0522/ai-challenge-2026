@@ -305,6 +305,11 @@ private:
   double travelled_m_ = 0.0;
   double last_x_ = 0.0, last_y_ = 0.0;
   bool has_last_xy_ = false;
+  // 【★シーン切替の検知・2026-09-07 §83】1 tick で scene_jump_m_ を超えて位置が跳んだら
+  // （安全ゲート all のシナリオ間テレポート）epoch を進め、Blackboard "scene_epoch" で各ノードへ配る。
+  // 各ノードは epoch が変わった最初の tick で自分の状態を初期値へ戻す。0.0 で無効（既定・従来）。
+  double scene_jump_m_ = 0.0;
+  uint64_t scene_epoch_ = 0;
 
   // 【ライバルの走行プロファイル・2026-08-01】弧長を等間隔のビンに割り、各車の
   // 速度と走行ライン（参照線からの横距離）を溜める。

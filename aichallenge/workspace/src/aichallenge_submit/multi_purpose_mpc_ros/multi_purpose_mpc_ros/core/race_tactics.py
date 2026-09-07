@@ -245,6 +245,15 @@ class TacticsConfig:
     # 【★停止車列・2026-08-30 安全ゲート 1】止まった lead の側に横 これ以内で別の停止車が居れば
     # その側は通れない（車幅 1.12＋余裕）。0.0 で無効（従来と同一）。
     stopped_row_m: float = 0.0
+    # 【★停止車の部屋は「相手の所まで」で測る・2026-09-07 §83 test5】0.0 で無効（従来＝先 15 m の最狭点）。
+    # >0 なら lead が停止車（< stopped_rival_mps）のとき、room / room_gate の窓を
+    # max(4.0, gap + stopped_room_span_m) に縮める。先 15 m の最狭点で測ると、相手の所に 3-5 m 空いていても
+    # その先の絞りで 1.0 m と出て、線上の停止車を中心間 1.4 m（車幅 1.30）で掠めた（t5R_1 car2・test4 car4）。
+    stopped_room_span_m: float = 0.0
+    # 【★側の入れ替えは余裕で決める・§83】False＝従来（反対側が閾値 pass_gate_need を超えたら入れ替える）。
+    # True なら「反対側の余裕（幅−必要量）が今の側より大きい」ときだけ入れ替える。従来は
+    # 線上の停止車（lat −0.71）で右 2.37≥2.1 → 右へ入れ替え → 必要 3.31 に対し 2.37＝中心間 1.66 の掠めになる。
+    gate_flip_by_slack: bool = False
     # 【★止まっている相手には制動距離で近づく・2026-08-30】減速度[m/s²]。0.0 で無効（従来と同一）
     stop_brake_dec: float = 0.0
     # 【★T12・2026-08-30】動いている相手にも制動距離で cap を頭打ちにする減速度[m/s²]。0.0 で無効
@@ -705,6 +714,7 @@ class RaceTactics:
         self.state = self.FREE
         self.offset = 0.0          # 実際に出している横シフト（ランプ後）
         self._target_offset = 0.0
+        self._span_stop = None   # §83 停止車の部屋の窓（tick ごとに設定）
         self._since = 0.0          # 現在の状態に居る時間 [s]
         self._slow_since = 0.0
         self.lead_gap = float("inf")
@@ -987,10 +997,11 @@ class RaceTactics:
             if abs(lat) > cfg.lane_halfwidth + abs(ego_lat):
                 continue
             if best is None or abs(ds) < abs(best[0]):
-                best = (ds, lat, wp)
+                best = (ds, lat, wp, math.hypot(float(_rvx), float(_rvy)))
         if best is None:
             return None
         lat, wp_r = best[1], best[2]
+        self._overlap_rival_speed = float(best[3])   # §83: 並走中の相手の速度（停止車の保持判定に使う）
         side = 1.0 if lat <= 0.0 else -1.0
         # 【①側・2026-09-02】legacy は「線に対する相手の逆」＝自車を見ない。自車が相手の
         # 反対側に居ると**相手をまたぐ目標**を書く（発進 6 秒の押し出し・§28.4 の off=+0.95）。
@@ -1065,7 +1076,17 @@ class RaceTactics:
         span を渡すと先読み距離を差し替えられる（影計測用。既定は cfg の固定値＝挙動不変）。
         """
         cfg = self.cfg
-        idx = self._window(ref, wp, cfg.side_room_m if span is None else span)
+        span_eff = cfg.side_room_m if span is None else span
+        st = getattr(self, "_span_stop", None)
+        if st is not None:
+            # ★停止車: 窓を「相手の手前 3 m 〜 相手の先 stopped_room_span_m」に据える（§83）。
+            #   自車の足元から先 15 m の最狭点で測ると、相手の所に 3 m 空いていても手前/先の絞りで 1.0 m と出る。
+            #   自車の足元〜相手の手前は MPPI が走路境界で局所的に丸めるので、ここで見なくてよい。
+            shift_m, span_m = st
+            spacing = max(1e-3, float(ref.s[1] - ref.s[0]))
+            wp = (int(wp) + int(shift_m / spacing)) % len(ref.x)
+            span_eff = min(span_eff, span_m) if span is not None else span_m
+        idx = self._window(ref, wp, span_eff)
         if side > 0:
             room = max(0.0, float(np.min(ref.ub[idx])) - cfg.side_room_clearance)
         else:
@@ -1221,6 +1242,7 @@ class RaceTactics:
     def _update_core(self, ref, state, cte, head, rivals, dt, v_corner_limit):
         """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。"""
         cfg = self.cfg
+        self._span_stop = None        # §83: 停止車の部屋の窓は lead が決まった所で毎 tick 設定し直す
         total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
         ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
         v = state[3]
@@ -1485,6 +1507,17 @@ class RaceTactics:
                     # ⚠️ `max(..., lspd)` が要: これが無いと相手より遅い指令になり
                     #    「下がってから横へ出る」往復になる（2026-08-13 の否決の原因）。
                     cap = min(cap, pass_gap_cap(g, lspd, cfg))
+            # ★停止車を抜く間は横に出切るまで制動則の上限を残す（§83・stopped_room_span_m>0 のときだけ）。
+            #   t5E_2: OVERTAKE の cap=∞ で 6.1 m/s のまま横目標に届かず gap 1 m で追突。
+            #   下限 1.5 m/s（止まらない）・上限 sqrt(2·a·(gap−1)) で相手の 1 m 手前が v=1.5 になる。
+            if (cfg.stopped_room_span_m > 0.0 and lead is not None
+                    and not (abort or done or hold_drop)):
+                g_sp, llat_sp, lspd_sp = lead
+                if (lspd_sp < cfg.stopped_rival_mps
+                        and abs(ego_lat - llat_sp) < cfg.pass_clearance - 0.3):
+                    a_dec = cfg.stop_brake_dec if cfg.stop_brake_dec > 0.0 else 2.0
+                    cap = min(cap, max(1.5, math.sqrt(2.0 * a_dec * max(0.0, g_sp - 1.0))))
+                    self.stopped_pass_cap_sec = getattr(self, "stopped_pass_cap_sec", 0.0) + dt
             extra = None
             if cfg.rival_bound_m > 0.0 and lead is not None and not (abort or done or hold_drop):
                 self.lane = self._rival_lane(ref, ego_lat, lead, dt)
@@ -1547,6 +1580,16 @@ class RaceTactics:
                             ok = self._slack_at(ref, r_wp, r_lat, keep) >= 0.0
                         if ok:
                             want, room = keep * min(need, r2), r2
+                    # ★停止車の真横では今のオフセットを保つ（§83）: want は 15 m 先の最狭点で 1.25 に縮み、
+                    #   着手時の −2.50 から相手の真横で −1.25 へ戻って中心間 1.57 になった（t5D_1 car3）。
+                    #   縮める先は「今の位置」か「足元 3 m の走路余裕」の小さい方まで。
+                    if (cfg.stopped_room_span_m > 0.0
+                            and getattr(self, "_overlap_rival_speed", 9.0) < cfg.stopped_rival_mps
+                            and want * self.offset > 0.0 and abs(self.offset) > abs(want)):
+                        sgn = math.copysign(1.0, want)
+                        loc = self._side_room(ref, ego_wp, sgn, span=3.0)
+                        want = sgn * min(abs(self.offset), max(abs(want), loc))
+                        self.abeam_hold_stopped_sec = getattr(self, "abeam_hold_stopped_sec", 0.0) + dt
                     side_now = math.copysign(1.0, want) if abs(want) > 0.05 else 0.0
                     if side_now != 0.0 and self._active_side != 0.0 \
                             and side_now != self._active_side:
@@ -1673,6 +1716,12 @@ class RaceTactics:
         #    （[[ramped_min_gap_is_unreachable]]）。読み違いの元になるので消す。
         #    側の振れを抑えるなら、相手の占有を見る room 版（`lane_room_aware`）が本筋。
         side = 1.0 if lat <= 0.0 else -1.0
+        # ★停止車なら部屋の窓を「相手の所＋余白」に縮める（§83・既定 OFF）。この tick の _side_room 全部に効く。
+        if cfg.stopped_room_span_m > 0.0 and rival_speed < cfg.stopped_rival_mps:
+            back = min(3.0, max(0.0, gap))
+            self._span_stop = (max(0.0, gap - 3.0), back + cfg.stopped_room_span_m)
+        else:
+            self._span_stop = None
         room = self._side_room(ref, ego_wp, side)
         other = self._side_room(ref, ego_wp, -side)
         swap = other > room + 0.5   # 相手側でも明確に広ければそちらへ
@@ -1690,7 +1739,10 @@ class RaceTactics:
         #    1.39m/s に張り付き、40秒地点の走行距離が **87.5m**（良い回は 215.5m）。
         # ⚠️ `gap < stalk_dist` を条件に付けるのは、**相手が遠いときに幾何で広い側を
         #    取るのは正しい**から。近接時だけ禁じる。
-        if cfg.side_swap_respects_rival and swap and gap < cfg.stalk_dist:
+        # ★停止車には距離に依らず「相手の居る側」へ入れ替えない（§83・stopped_room_span_m>0 のときだけ）。
+        #   t5B_1: 遠方（gap > stalk_dist）で右（相手側）へ入れ替わり、必要 3.5 に対し幅 2.85 で永久に見送り→停止。
+        _stopped_lead = cfg.stopped_room_span_m > 0.0 and rival_speed < cfg.stopped_rival_mps
+        if cfg.side_swap_respects_rival and swap and (gap < cfg.stalk_dist or _stopped_lead):
             rival_side = 1.0 if lat > 0.0 else -1.0
             if -side == rival_side:
                 swap = False
@@ -1765,7 +1817,10 @@ class RaceTactics:
         if side == 0.0:
             reasons.append("両側に相手")
         if getattr(self, "_swap_blocked", False):
-            reasons.append("swap=禁止")
+            # ★停止車モード（§83）では「相手側へ入れ替えない」は側を保つだけで、着手の見送り理由にはしない。
+            #   t5C_2: car2（線上・右 0.7 m）の手前で swap=禁止 だけを理由に 30 秒着手できず停止した。
+            if not (cfg.stopped_room_span_m > 0.0 and rival_speed < cfg.stopped_rival_mps):
+                reasons.append("swap=禁止")
             self._swap_blocked = False
         if gap > cfg.trigger_dist:
             reasons.append("車間遠い")
@@ -1859,7 +1914,13 @@ class RaceTactics:
                 other_row_blocked = self._stopped_row_blocks(gap, lat, rival_speed, -side)
                 if other_row_blocked:
                     other_gate = 0.0     # ★停止車列は反対側も塞いでいる
-                if other_gate >= cfg.pass_gate_need and not latched:
+                flip_ok = other_gate >= cfg.pass_gate_need and not latched
+                if flip_ok and cfg.gate_flip_by_slack:
+                    need_other = required_offset(lat, -side, cfg)
+                    flip_ok = (other_gate - need_other) > (room_gate - need)
+                    if not flip_ok:
+                        self.gate_flip_slack_block_n = getattr(self, "gate_flip_slack_block_n", 0) + 1
+                if flip_ok:
                     # 反対側なら通り切れる → そちらへ入れ替えて着手する
                     side = -side
                     room = self._side_room(ref, ego_wp, side)
@@ -1906,7 +1967,14 @@ class RaceTactics:
             # 「通れないから拒否したのか」が切れないので、相手の所の残り幅を出す。
             sl = self._side_slack(ref, side, cfg.lane_pick_m) \
                 if cfg.lane_pick_m > 0.0 else None
-            if sl is None:
+            if (cfg.stopped_room_span_m > 0.0 and rival_speed < cfg.stopped_rival_mps
+                    and room >= max(cfg.offset_min, need - 0.5)):
+                # ★停止車: 部屋が必要量に 0.5 m 以内で足りないだけなら、部屋いっぱいを目標に着手する（§83）。
+                #   t5C_1: room 1.65 / need 1.70 で見送り → 着手されず並走回避で中心間 1.74 の掠めになった。
+                #   room は走路境界（中心許容）から取っているので、部屋いっぱいでも壁側は 0.85 m の余裕が残る。
+                need = room
+                self.stopped_room_fill_n = getattr(self, "stopped_room_fill_n", 0) + 1
+            elif sl is None:
                 reasons.append(f"幅不足{room:.2f}/{need:.2f}")
             elif cfg.rival_bound_m > 0.0 and sl >= 0.0:
                 # 【通れるなら着手し、横目標は壁の余裕に収める・2026-08-25】
@@ -1926,7 +1994,11 @@ class RaceTactics:
                     self.narrow_blocked_sec += dt
         if gain < cfg.ot_gain_min:
             reasons.append(f"速度差不足{gain:.1f}")
-        if kappa_ahead > self._kappa_limit(gain):
+        if kappa_ahead > self._kappa_limit(gain) and not (
+                cfg.stopped_room_span_m > 0.0 and rival_speed < cfg.stopped_rival_mps):
+            # ★停止車には曲率ゲートを掛けない（§83）: 相手 0 m/s では gain≈v で限界が厳しい側に張り付き、
+            #   t5C_1 は S/F 直前の停止車（car4）の手前 3 m で「曲率」を理由に 30 秒止まり続けた。
+            #   低速の追い越しは曲率で失敗しない（曲率ゲートは高速差の着手を守る門）。
             reasons.append(f"曲率{kappa_ahead:.3f}>{self._kappa_limit(gain):.3f}")
         if v < cfg.min_speed_floor:
             # 前が這っているなら自車の低速は「前のせい」なので床を外す（上のコメント）

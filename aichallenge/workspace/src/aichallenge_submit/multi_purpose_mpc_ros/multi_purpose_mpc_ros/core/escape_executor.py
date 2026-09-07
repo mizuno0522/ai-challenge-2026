@@ -244,6 +244,13 @@ class EscapeExecutorMixin:
         self._free_space_pub = self.create_publisher(
             Float32MultiArray, "/localization/free_space", 1)
         self._free_space_loop = 0
+        self._reset_escape_state()
+
+    def _reset_escape_state(self) -> None:
+        """脱出の**状態だけ**を初期値へ戻す（publisher は作り直さない）。
+        【★シーン切替で呼ぶ・2026-09-07 §83】安全ゲート all 実行はシーン間でテレポートするが
+        脱出の連続回数（streak）・冷却・後退中フラグが前シーンから持ち越され、次シーンの
+        発進 2 秒で「同じ場所で再発 cycle=3」の深い後退が出た（p4S4/p4S5 test4）。"""
         self._reverse_request_time: Optional[rclpy.time.Time] = None
         self._reverse_active = False
         self._reverse_started_at: Optional[rclpy.time.Time] = None
@@ -286,6 +293,11 @@ class EscapeExecutorMixin:
         # 連続で脱出に入った回数（後退距離のエスカレーションに使う）
         self._escape_streak = 0
         self._escape_last_end = None
+        if getattr(self, "_gear_command", GearCommand.DRIVE) != GearCommand.DRIVE:
+            try:
+                self._publish_gear(GearCommand.DRIVE)   # 後退中にテレポートしたら前進ギアへ戻す
+            except Exception:  # noqa: BLE001
+                pass
 
     def _fwd_stall_should_abort(self, active_dir: float,
                                 elapsed: float, fwd_progress: float) -> bool:

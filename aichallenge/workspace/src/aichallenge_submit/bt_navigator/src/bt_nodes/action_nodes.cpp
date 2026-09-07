@@ -663,8 +663,26 @@ Trajectory build_offset_trajectory(
 EmergencyStopAction::EmergencyStopAction(const std::string & name, const BT::NodeConfig & config)
   : BT::SyncActionNode(name, config) {}
 
+void EmergencyStopAction::reset_scene_state()
+{
+  frozen_since_s_ = 0.0;
+  creep_active_ = false;
+  last_tick_s_ = 0.0;
+}
+
 BT::NodeStatus EmergencyStopAction::tick()
 {
+  {  // 【★シーン切替で初期化・2026-09-07 §83】
+    uint64_t ep = 0;
+    if (config().blackboard->get("scene_epoch", ep) && ep != scene_epoch_seen_) {
+      scene_epoch_seen_ = ep;
+      if (ep > 0) {
+        reset_scene_state();
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"), "🔄 EmergencyStop: シーン切替 #%lu で状態を初期化",
+                    static_cast<unsigned long>(ep));
+      }
+    }
+  }
   std::shared_ptr<Trajectory> base_traj_ptr;
   std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
   if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
@@ -906,8 +924,44 @@ static bool overtake_committed(const BT::Blackboard::Ptr & bb, double committed_
   return committed_mag >= commit_min;
 }
 
+void EscapeManeuverAction::reset_scene_state()
+{
+  anchor_x_ = 0.0;
+  anchor_y_ = 0.0;
+  has_closest_idx_hint_ = false;
+  closest_idx_hint_ = 0;
+  last_episode_ = 0;
+  has_episode_ = false;
+  in_reverse_phase_ = true;
+  phase_elapsed_ = 0.0;
+  reverse_cycles_ = 0;
+  last_active_s_ = 0.0;
+  escape_pattern_ = 0;
+  forward_start_x_ = 0.0;
+  forward_start_y_ = 0.0;
+  reverse_start_yaw_ = 0.0;
+  has_reverse_start_yaw_ = false;
+  forward_was_blocked_ = false;
+  reverse_was_blocked_ = false;
+  reverse_start_x_ = 0.0;
+  reverse_start_y_ = 0.0;
+  latched_side_ = 0.0;
+  side_switch_elapsed_ = 0.0;
+}
+
 BT::NodeStatus EscapeManeuverAction::tick()
 {
+  {  // 【★シーン切替で初期化・2026-09-07 §83】
+    uint64_t ep = 0;
+    if (config().blackboard->get("scene_epoch", ep) && ep != scene_epoch_seen_) {
+      scene_epoch_seen_ = ep;
+      if (ep > 0) {
+        reset_scene_state();
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"), "🔄 EscapeManeuver: シーン切替 #%lu で状態を初期化",
+                    static_cast<unsigned long>(ep));
+      }
+    }
+  }
   std::shared_ptr<Trajectory> base_traj_ptr;
   std::shared_ptr<nav_msgs::msg::Odometry> ego_odom_ptr;
   if (!config().blackboard->get("base_trajectory", base_traj_ptr) || !base_traj_ptr ||
@@ -2175,8 +2229,38 @@ BT::NodeStatus FollowVehicleAction::tick()
 ExecuteOvertakeAction::ExecuteOvertakeAction(const std::string & name, const BT::NodeConfig & config)
   : BT::SyncActionNode(name, config) {}
 
+void ExecuteOvertakeAction::reset_scene_state()
+{
+  side_sign_ = 0.0;
+  anchor_x_ = 0.0;
+  anchor_y_ = 0.0;
+  has_closest_idx_hint_ = false;
+  closest_idx_hint_ = 0;
+  committed_maneuver_length_ = 0.0;
+  committed_offset_magnitude_ = 0.0;
+  shaped_at_ego_ = 0.0;
+  maneuver_started_s_ = 0.0;
+  giveup_until_s_ = 0.0;
+  retry_length_scale_ = 1.0;
+  stall_since_s_ = 0.0;
+  giveup_from_timeout_ = false;
+  giveup_x_ = 0.0;
+  giveup_y_ = 0.0;
+}
+
 BT::NodeStatus ExecuteOvertakeAction::tick()
 {
+  {  // 【★シーン切替で初期化・2026-09-07 §83】
+    uint64_t ep = 0;
+    if (config().blackboard->get("scene_epoch", ep) && ep != scene_epoch_seen_) {
+      scene_epoch_seen_ = ep;
+      if (ep > 0) {
+        reset_scene_state();
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"), "🔄 ExecuteOvertake: シーン切替 #%lu で状態を初期化",
+                    static_cast<unsigned long>(ep));
+      }
+    }
+  }
   // 【層を減らす A/B・2026-08-08】追い越し層を落とす。ここで FAILURE を返すと
   // OvertakeLayer の Sequence が失敗し、DrivingLayer の Fallback が
   // FollowLayer（前方車へ速度を合わせる）へ落ちる。他車検知も車間追従も

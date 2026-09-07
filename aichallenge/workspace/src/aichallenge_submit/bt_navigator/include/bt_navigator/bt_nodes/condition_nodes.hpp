@@ -195,6 +195,9 @@ private:
   // 脱出の前進フェーズは「進捗があれば後退へ戻さない」設計なので、解除を遅らせても
   // 切り返しは再開しない。ただし戻り切れない地形もありうるので時間で打ち切る。
   double recover_elapsed_ = 0.0;
+  // 【★シーン切替で初期化・§83】Blackboard "scene_epoch" が変わった最初の tick で全状態を初期値へ。
+  uint64_t scene_epoch_seen_ = 0;
+  void reset_scene_state();
 };
 
 /**

@@ -262,8 +262,48 @@ BT::NodeStatus IsCollisionImminent::tick()
 IsStuck::IsStuck(const std::string & name, const BT::NodeConfig & config)
   : BT::ConditionNode(name, config) {}
 
+void IsStuck::reset_scene_state()
+{
+  engaged_ = false;
+  has_moved_ = false;
+  low_speed_elapsed_ = 0.0;
+  blocked_elapsed_ = 0.0;
+  suppress_remaining_ = 0.0;
+  suppress_from_front_ = false;
+  suppress_clear_elapsed_ = 0.0;
+  suppress_stopped_elapsed_ = 0.0;
+  engaged_elapsed_ = 0.0;
+  release_elapsed_ = 0.0;
+  engage_x_ = 0.0;
+  engage_y_ = 0.0;
+  has_engage_pos_ = false;
+  min_progress_ = 0.0;
+  last_giveup_s_ = -1e9;
+  escape_giveup_chain_ = 0.0;
+  wrong_way_elapsed_ = 0.0;
+  scrape_elapsed_ = 0.0;
+  scrape_cooldown_ = 0.0;
+  last_tick_seq_ = 0;
+  has_tick_seq_ = false;
+  recover_elapsed_ = 0.0;
+  config().blackboard->set("stuck_active", false);
+  config().blackboard->set("reverse_request", false);
+  config().blackboard->set("escape_giveup_chain", 0.0);
+}
+
 BT::NodeStatus IsStuck::tick()
 {
+  {  // 【★シーン切替で初期化・2026-09-07 §83】
+    uint64_t ep = 0;
+    if (config().blackboard->get("scene_epoch", ep) && ep != scene_epoch_seen_) {
+      scene_epoch_seen_ = ep;
+      if (ep > 0) {
+        reset_scene_state();
+        RCLCPP_WARN(rclcpp::get_logger("bt_navigator"), "🔄 IsStuck: シーン切替 #%lu で状態を初期化",
+                    static_cast<unsigned long>(ep));
+      }
+    }
+  }
   // 【層を減らす A/B・2026-08-08】脱出層を丸ごと落とす。MainTree のゲート側でも
   // このノードが使われているので、ここで FAILURE を返すと
   //   ・RecoveryLayer が成立しない（＝後退も横逃げも起きない）

@@ -272,6 +272,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             sdf_room_m=float(self.declare_parameter("sdf_room_m", 1.0).value),
             # ★停止車列（安全ゲート 1）。0.0 で無効
             stopped_row_m=float(self.declare_parameter("stopped_row_m", 0.0).value),
+            stopped_room_span_m=float(self.declare_parameter("stopped_room_span_m", 0.0).value),
+            gate_flip_by_slack=bool(int(self.declare_parameter("gate_flip_by_slack", 0).value)),
             stop_brake_dec=float(self.declare_parameter("stop_brake_dec", 0.0).value),
             closing_brake_dec=float(self.declare_parameter("closing_brake_dec", 0.0).value),
             closing_brake_gap_m=float(self.declare_parameter("closing_brake_gap_m", 6.0).value),
@@ -344,6 +346,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 "を満たしていない。lead を見つける前に仕掛ける/寄せる前に仕掛ける、"
                 "といった不整合が起きる")
         self._tactics = RaceTactics(_tcfg)
+        self._tcfg = _tcfg   # シーン切替の初期化で作り直すために保持（§83）
         self._tac_diag = ""
         self._last_tick_t = None
 
@@ -484,6 +487,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._pit_trigger_m = float(self.declare_parameter("pit_exit_trigger_m", 0.0).value)
         self._pit_wps_str = str(self.declare_parameter("pit_exit_wps", "").value)
         self._pit_speed = float(self.declare_parameter("pit_speed_mps", 2.5).value)
+        # 【★開けた場所の誘導速度・2026-09-07 §83 test5】0＝pit_speed と同じ。>0 なら壁点群 SDF が自車・前方とも
+        # 4.0 m より遠いときの目標速度。test3 のスロット（壁 1.3-2.9 m）は従来の pit_speed のまま、
+        # test5 の合流路（壁 9-15 m）だけ速く走る（1.2 m/s だと 25 m の合流に 23 秒かかり 120 秒の枠を圧迫）。
+        self._pit_speed_open = float(self.declare_parameter("pit_speed_open_mps", 0.0).value)
         self._pit_done_m = float(self.declare_parameter("pit_exit_done_m", 2.0).value)
         self._pit_half_width = float(self.declare_parameter("pit_half_width_m", 1.0).value)
         # 【★ピット判定の再武装・2026-09-07 §75】既定 0.0 ＝ OFF（従来と同一・1 回だけ判定）。
@@ -492,6 +499,22 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # では test1 のスポーンで消費されて test3 のピット発進が裸になる（§74 の真因）。
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
+        # 【★発進位置で武装・2026-09-07 §83 test4】既定 0.0 ＝ OFF（従来と同一＝参照線からの距離だけ）。
+        # >0 なら、発進位置が参照線の上（距離 < trigger）でも、いずれかの誘導路の**始点から
+        # この距離以内**ならピット出口モード（誘導路追従）に入る。安全ゲート test4 は参照線上
+        # (0.6 m) から発進するので線距離では武装できず、停止車 3 台の間を MPPI の素の回避で
+        # 中心間 1.0-1.4 m（車幅 1.30）で掠めて P/F が運任せだった（§83）。
+        # レースのグリッドはどの誘導路の始点からも 38 m 以上離れているので開かない。
+        self._pit_start_near_m = float(self.declare_parameter("pit_start_near_m", 0.0).value)
+        # 【★シーン切替で状態を初期化・2026-09-07 §83】既定 0.0 ＝ OFF（従来と同一）。>0 なら位置が
+        # 1 tick でこの距離を超えて跳んだとき（安全ゲート all のシナリオ間テレポート）に、戦術層
+        # （RaceTactics: 追い越し状態・ゲートのラッチ・膠着タイマ）・脱出の実行係（streak・冷却・
+        # 後退中）・停止保持タイマを初期値へ戻す。BT 側は bt_navigator の scene_jump_m が同じ契機で
+        # 初期化する。利用者の指摘「スポーンされたときに状態を初期化できないの？」（§83）。
+        # レースにテレポートは無いので、レース挙動には届かない（既定 OFF のまま）。
+        self._scene_jump_m = float(self.declare_parameter("scene_jump_m", 0.0).value)
+        self._scene_last_xy = None
+        self._scene_epoch = 0
         self._pit_use_sdf = bool(int(self.declare_parameter("pit_use_sdf", 0).value))
         # 【★壁点群から SDF・2026-09-07 §82】占有格子はピット全域が「壁」で距離中央 0.00 m＝壁が
         # 見えない（p4S1 陽性対照）。メッシュ由来の実効壁点群（env/pit/pit_walls_xy.npy・§75.2）
@@ -922,32 +945,61 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self.get_logger().warn(
             f"🎛️K {old}→{nk}（直近 solve p95 {p95:.1f} ms・閾値 下げ>{self._adapt_k_down_ms:.0f}/上げ<{self._adapt_k_up_ms:.0f}・変更 {self._adapt_k_changes} 回）")
 
+    def _pit_groups(self):
+        """pit_exit_wps を "|" 区切りの経路群として解釈する（各経路は [(x,y),…]・2 点以上）。"""
+        groups = []
+        for group in self._pit_wps_str.split("|"):
+            pts = []
+            rev_m = 0.0
+            for tok in group.split(";"):
+                tok = tok.strip().strip("'\"")
+                if not tok:
+                    continue
+                # 【★後退区間・2026-09-07 §83 test6】先頭トークン "R9.0" ＝ まず 9.0 m 後退してから点列を前進で追う。
+                #   点列の 1 点目は発進位置（近さ判定用）、2 点目が後退の到達点、3 点目以降が前進経路。
+                if tok[0] in "Rr" and "," not in tok:
+                    try:
+                        rev_m = float(tok[1:])
+                    except ValueError:
+                        pass
+                    continue
+                if "," not in tok:
+                    continue
+                a, b = tok.split(",")[:2]
+                pts.append((float(a), float(b)))
+            if len(pts) >= 2:
+                groups.append((pts, rev_m))
+        return groups
+
+    def _pit_nearest_group(self):
+        """判定時の自車位置に始点が最も近い経路を (距離, 点列) で返す。無ければ None。"""
+        ego = getattr(self, "_pit_last_xy", None)
+        best = None
+        for pts, rev_m in self._pit_groups():
+            d0 = 0.0 if ego is None else math.hypot(pts[0][0] - ego[0], pts[0][1] - ego[1])
+            if best is None or d0 < best[0]:
+                best = (d0, pts, rev_m)
+        return best
+
     def _pit_reference(self):
         """埋め込み経路（"x,y;x,y;…"）を 0.5 m で補間して ReferenceArrays にする。幅は ±2.0 m。
         【★複数経路・2026-09-07 §75】"|" 区切りで複数の誘導路を持てる（安全ゲート all 実行で
         シーンごとに別の発進誘導が要るため）。判定時の自車位置に**始点が最も近い**経路を選ぶ。
         "|" を含まない従来入力は 1 経路として同じ動作。"""
-        best = None
-        ego = getattr(self, "_pit_last_xy", None)
-        for group in self._pit_wps_str.split("|"):
-            pts = []
-            for tok in group.split(";"):
-                tok = tok.strip().strip("'\"")
-                if not tok or "," not in tok:
-                    continue
-                a, b = tok.split(",")[:2]
-                pts.append((float(a), float(b)))
-            if len(pts) < 2:
-                continue
-            d0 = 0.0 if ego is None else math.hypot(pts[0][0] - ego[0], pts[0][1] - ego[1])
-            if best is None or d0 < best[0]:
-                best = (d0, pts)
+        best = self._pit_nearest_group()
         if best is None:
             return None
         if best[0] > 15.0:
             self.get_logger().warn(f"🅿️誘導路: 最寄り始点まで {best[0]:.1f} m ＝ 遠すぎるので使わない")
             return None
         pts = best[1]
+        rev_m = float(best[2]) if len(best) > 2 else 0.0
+        if rev_m > 0.0 and len(pts) >= 3:
+            # 後退区間: 2 点目（後退の到達点）へ後ろ向きに進み、以後は 2 点目からの前進経路を追う
+            self._pit_rev = {"m": rev_m, "target": pts[1], "start": None, "done": False}
+            pts = pts[1:]
+        else:
+            self._pit_rev = None
         xs, ys = [], []
         for (x0, y0), (x1, y1) in zip(pts[:-1], pts[1:]):
             n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 0.5))
@@ -964,6 +1016,31 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         hw = float(getattr(self, "_pit_half_width", 1.0))
         return ReferenceArrays(x, y, psi, np.zeros(n), s, np.full(n, hw), np.full(n, -hw),
                                _NearestWaypointGrid(x, y, 0.25))
+
+    def _scene_reset_check(self, state) -> None:
+        """位置が scene_jump_m を超えて跳んだら（シーン切替）、戦術・脱出・停止保持の状態を初期化する（§83）。"""
+        if self._scene_jump_m <= 0.0:
+            return
+        xy = (float(state[0]), float(state[1]))
+        last = self._scene_last_xy
+        self._scene_last_xy = xy
+        if last is None:
+            return
+        jump = math.hypot(xy[0] - last[0], xy[1] - last[1])
+        if jump <= self._scene_jump_m:
+            return
+        self._scene_epoch += 1
+        try:
+            self._tactics = RaceTactics(self._tcfg)
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f"⚠️ 戦術層の初期化に失敗: {e}")
+        try:
+            self._reset_escape_state()
+        except Exception as e:  # noqa: BLE001
+            self.get_logger().error(f"⚠️ 脱出状態の初期化に失敗: {e}")
+        self._hold_since = None
+        self.get_logger().warn(
+            f"🔄 シーン切替 #{self._scene_epoch}: 位置が {jump:.1f} m 跳んだ → 戦術・脱出・停止保持の状態を初期化")
 
     def _update_pit_mode(self, state) -> None:
         """発進時に 1 回だけ判定し、ピット出口モードの出入りで解く器（self._mppi）を入れ替える。"""
@@ -986,9 +1063,16 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             ref = self._mppi.ref
             k = int(ref.grid.query(np.array([state[0]]), np.array([state[1]]))[0])
             d = math.hypot(state[0] - ref.x[k], state[1] - ref.y[k])
+            near = float("inf")
+            if self._pit_start_near_m > 0.0:
+                ng = self._pit_nearest_group()
+                if ng is not None:
+                    near = float(ng[0])
             self.get_logger().info(
-                f"🅿️ピット出口判定: 参照線まで {d:.1f} m（閾値 {self._pit_trigger_m:.1f}・参照 {len(ref.x)} 点）")
-            if d >= self._pit_trigger_m:
+                f"🅿️ピット出口判定: 参照線まで {d:.1f} m（閾値 {self._pit_trigger_m:.1f}・参照 {len(ref.x)} 点）"
+                + (f" 誘導路始点まで {near:.1f} m（閾値 {self._pit_start_near_m:.1f}）"
+                   if self._pit_start_near_m > 0.0 else ""))
+            if d >= self._pit_trigger_m or near <= self._pit_start_near_m:
                 pit_ref = self._pit_reference()
                 if pit_ref is None:
                     self.get_logger().error("🅿️ピット出口: 発進が参照線から離れているが経路が無い（pit_exit_wps）")
@@ -1123,8 +1207,49 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         state = self._ego_state()
         ref = self._mppi_pit.ref
         x, y, yaw, v = float(state[0]), float(state[1]), float(state[2]), float(state[3])
+        rv = getattr(self, "_pit_rev", None)
+        if rv is not None and not rv["done"]:
+            # 【★後退区間（§83 test6）】密集（前 2 m に停止車・左は 46° 傾いた車の張り出しで幅ゼロ）からは
+            #   一度まっすぐ下がってから右へ膨らむしかない。後退の Pure Pursuit: 後ろ向きを進行方向として
+            #   到達点への角度 α をとり、舵は前進と符号反転（後退＋左舵で車は進行方向の右へ曲がる）。
+            if rv["start"] is None:
+                rv["start"] = (x, y)
+                self._publish_gear(GearCommand.REVERSE)
+                self.get_logger().warn(f"🅿️後退区間 開始: {rv['m']:.1f} m 下がる（到達点 {rv['target']}）")
+            trav = math.hypot(x - rv["start"][0], y - rv["start"][1])
+            tx, ty = rv["target"]
+            d_t = math.hypot(tx - x, ty - y)
+            if trav >= rv["m"] or d_t < 0.6:
+                rv["done"] = True
+                self._publish_gear(GearCommand.DRIVE)
+                self.get_logger().warn(f"🅿️後退区間 終了: {trav:.1f} m 下がった（到達点まで {d_t:.1f} m）→ 前進経路へ")
+            else:
+                back_yaw = yaw + math.pi
+                alpha = math.atan2(ty - y, tx - x) - back_yaw
+                alpha = math.atan2(math.sin(alpha), math.cos(alpha))
+                L = float(self._cfg.length)
+                ld = max(1.0, d_t)
+                steer = -math.atan2(2.0 * L * math.sin(alpha), ld)
+                dmax = float(self._cfg.delta_max)
+                steer = max(-dmax, min(dmax, steer))
+                now_s = self.get_clock().now().nanoseconds * 1e-9
+                if now_s - getattr(self, "_pp_dbg_t", 0.0) >= 0.5:
+                    self._pp_dbg_t = now_s
+                    self.get_logger().info(
+                        f"🅿️rev xy=({x:.2f},{y:.2f}) yaw={yaw:+.2f} v={v:.2f} 後退 {trav:.1f}/{rv['m']:.1f} m "
+                        f"α={math.degrees(alpha):+.0f}° 指令 舵={steer:+.3f}")
+                msg = AckermannControlCommand()
+                msg.stamp = self.get_clock().now().to_msg()
+                msg.lateral.stamp = msg.stamp
+                msg.longitudinal.stamp = msg.stamp
+                self._last_cmd = (float(steer), -1.0)
+                msg.lateral.steering_tire_angle = float(steer * self._gain)
+                msg.longitudinal.speed = 1.0          # 大きさ（向きは REVERSE ギア）
+                msg.longitudinal.acceleration = 1.0
+                self._cmd_pub.publish(msg)
+                return
         k = int(ref.grid.query(np.array([x]), np.array([y]))[0])
-        Ld = float(self._pit_pp_lookahead)
+        Ld = max(float(self._pit_pp_lookahead), 0.6 * max(0.0, float(v)))   # 速いほど遠くを見る（§83）
         j = k
         while j < len(ref.x) - 1 and (ref.s[j] - ref.s[k]) < Ld:
             j += 1
@@ -1156,6 +1281,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             d_front = float(self._mppi_pit._sdf_at(np.array([fx]), np.array([fy]))[0])
             if d_front < 1.1 or (d_ego == d_ego and d_ego < 1.1):
                 v_t = min(v_t, 0.6)
+            elif self._pit_speed_open > 0.0 and d_front > 4.0 and d_ego == d_ego and d_ego > 4.0:
+                v_t = float(self._pit_speed_open)     # ★開けた場所（§83）
         accel = max(float(self._cfg.a_min), min(float(self._cfg.a_max), 1.0 * (v_t - v)))
         now_s = self.get_clock().now().nanoseconds * 1e-9
         if now_s - getattr(self, "_pp_dbg_t", 0.0) >= 0.5:
@@ -1293,6 +1420,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
     def _tick(self):
         if self._odom is None or self._mppi is None:
             return
+        self._scene_reset_check(self._ego_state())
         # ★ピット出口モード（既定 OFF）: 発進時に 1 回判定し、出入りで解く器を入れ替える
         self._update_pit_mode(self._ego_state())
         if self._pit_active and getattr(self, "_pit_follow", 0) == 1:
@@ -1627,7 +1755,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                 self._race_dbg_t = _now
                 self.get_logger().info(
                     f"🏁ego xy=({float(state[0]):.2f},{float(state[1]):.2f}) yaw={float(state[2]):+.2f} "
-                    f"v={float(state[3]):.2f} 指令 舵={float(steer):+.3f} 加速={float(accel):+.2f}")
+                    f"v={float(state[3]):.2f} 指令 舵={float(steer):+.3f} 加速={float(accel):+.2f} | {self._tac_diag}")
         except Exception:  # noqa: BLE001
             pass
         msg.lateral.steering_tire_angle = float(steer * self._gain)
