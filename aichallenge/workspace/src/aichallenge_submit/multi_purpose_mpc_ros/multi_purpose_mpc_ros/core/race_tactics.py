@@ -1081,7 +1081,11 @@ class RaceTactics:
         return False
 
     def _slow_thr(self) -> float:
-        """幾何側の「低速の先頭車」閾値（§84）。"""
+        """幾何側の「低速の先頭車」閾値（§84）。
+        ★自車が一度も 2 m/s を超えていない間（グリッドの号砲待ち＝全車停止）は -1 を返して停止車モードを眠らせる。
+          duel3 lite_stop 1 本目: 発進前に P2 を「停止車」と見て着手し、発進で罰 7 件。ゲートは発進直後に 2 m/s を超えるので影響なし。"""
+        if not getattr(self, "_ever_moving", False):
+            return -1.0
         cfg = self.cfg
         return cfg.slow_rival_mps if cfg.slow_rival_mps > 0.0 else cfg.stopped_rival_mps
 
@@ -1262,6 +1266,8 @@ class RaceTactics:
         """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。"""
         cfg = self.cfg
         self._span_stop = None        # §83: 停止車の部屋の窓は lead が決まった所で毎 tick 設定し直す
+        if float(state[3]) > 2.0:
+            self._ever_moving = True  # §84: 停止車モードはグリッド発進後にだけ
         total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
         ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
         v = state[3]
