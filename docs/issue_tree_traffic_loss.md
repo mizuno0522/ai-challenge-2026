@@ -4187,3 +4187,7 @@ MPPI_STOPPED_SDF_ROOM=0.0 MPPI_STOPPED_OVERLAP=4.5 MPPI_STOP_BRAKE_DEC=2.0 MPPI_
 - 処置（T13）: 制動則に停止の不感帯（目標＋1.5 m 以内は上限 0）＋ `MPPI_ESCAPE_HOLD_MAX=12.0`（test5/6 はもう脱出に頼らない）。
   一括 2 本で確認後に再リリース。
 10d00d4b3373390a10fa1517db5d6302  submit/aichallenge_submit_P4gates_v2.tar.gz
+
+**リリース v2（09-08 01:21）**: `submit/aichallenge_submit_P4gates_v2.tar.gz` md5 10d00d4b3373390a10fa1517db5d6302・tag `P4gates_v2`・
+commit 086f4f7・mine/main へ push。一括 p4T13_1/p4T13_2 で **6/6・6/6**（実壁 SDF あり・test1 は 15 s で v=0 静止・test5 箱 108 s・test6 47 s）。
+v1 との差: 制動則の停止不感帯（コード）・MPPI_ESCAPE_HOLD_MAX 4→12。
