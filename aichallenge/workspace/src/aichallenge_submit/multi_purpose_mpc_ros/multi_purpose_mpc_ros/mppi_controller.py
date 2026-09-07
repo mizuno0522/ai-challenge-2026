@@ -482,6 +482,17 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # レースにテレポートは無いので、レース挙動には届かない値でもゲート専用（既定 OFF）とする。
         self._pit_rearm_m = float(self.declare_parameter("pit_rearm_jump_m", 0.0).value)
         self._pit_last_xy = None
+        # 【★G: 壁押し付けカット・2026-09-07 §76】実機用差分（F1 のみ ON・既定 0.0=OFF）。
+        # 実機は壁に当たったままアクセルを踏み続けると再起不能（案内 PDF）。接触センサは無いので
+        # 代理検知＝「正のアクセル指令が wall_cut_accel を超えたまま速度ほぼ 0 が push_sec 継続」。
+        # 検知したら cut_sec だけアクセルを 0 以下へ切り、**即復帰**（切りっぱなしは
+        # 「理由なき停止」の反則・§58）。再発火には再び push_sec の押し付けが要る＝自然な冷却。
+        self._wall_cut_push_sec = float(self.declare_parameter("wall_cut_push_sec", 0.0).value)
+        self._wall_cut_sec = float(self.declare_parameter("wall_cut_sec", 0.5).value)
+        self._wall_cut_accel = float(self.declare_parameter("wall_cut_accel", 0.3).value)
+        self._push_since = None
+        self._wall_cut_until = None
+        self._wall_cut_count = 0
         # 【★忍び足・2026-09-07 §75】既定 0.0＝OFF（ゲート専用）。停止が crawl_after_sec 続き
         # 戦術層の cap が crawl_speed 未満のとき、cap を crawl_speed へ持ち上げる。
         # 進むかどうかの判断は MPPI の障害物コスト＋近接広探索に委ねる（本当に塞がっていれば
@@ -1362,6 +1373,27 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                                       self._out_steer_prev + lim))
             self._out_steer_prev = steer
             self._out_steer_t = now_s
+
+        # ★G: 壁押し付けカット（既定 OFF・実機用 F1 だけ ON にする）
+        if self._wall_cut_push_sec > 0.0:
+            pushing = (accel > self._wall_cut_accel) and (abs(float(state[3])) < 0.15)
+            if pushing:
+                if self._push_since is None:
+                    self._push_since = now_s
+            else:
+                self._push_since = None
+            if self._wall_cut_until is not None and now_s < self._wall_cut_until:
+                accel = min(float(accel), 0.0)
+            elif (self._push_since is not None
+                  and (now_s - self._push_since) > self._wall_cut_push_sec):
+                self._wall_cut_until = now_s + self._wall_cut_sec
+                self._push_since = None
+                self._wall_cut_count += 1
+                accel = min(float(accel), 0.0)
+                self.get_logger().warn(
+                    f"🧱G: 押し付け検知（accel>{self._wall_cut_accel:.1f} が "
+                    f"{self._wall_cut_push_sec:.1f}s・v≈0）→ {self._wall_cut_sec:.1f}s だけ"
+                    f"アクセルを切る（{self._wall_cut_count} 回目）")
 
         msg = AckermannControlCommand()
         msg.stamp = self.get_clock().now().to_msg()
