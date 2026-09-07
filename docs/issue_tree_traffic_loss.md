@@ -4127,3 +4127,4 @@ MPPI_PIT_START_NEAR=3.0 MPPI_SDF_MARGIN=0.8
 |---|---|---|
 | p4T10_1 | T7＋V_MAX 6（閾値 8） | 1-5 P・6 F（切替 #5 未検知）。test5 箱 119 s |
 | **p4T11_1** | **T11**（＋閾値 3 m） | **6/6 全 P**。test4 car4 中心間 1.77・test5 箱 118 s（car2 1.76/car3 2.00/car4 2.48）・test6 箱 56 s（car4 2.13/car2 2.46） |
+7c98cc3575d8825d4bf1b2c81f319d58  submit/aichallenge_submit_P4gates.tar.gz
