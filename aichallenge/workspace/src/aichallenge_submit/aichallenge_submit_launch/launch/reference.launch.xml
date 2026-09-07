@@ -293,6 +293,10 @@
         <!-- 【★脱出前進舵の開放しきい・2026-09-07 §75】yaml は 20°（それ未満は 0.15rad=8.6° に
              飽和）。ゲートでは「小さなずれでも左に切って抜ける」が要るので下げられるように。 -->
         <param name="escape_forward_steer_open_deg" value="$(env BT_ESC_FWD_OPEN_DEG 20.0)" type="float"/>
+        <!-- ★後退の舵上限・2026-09-07 §77（ゲート専用・既定は yaml と同じ 0.15=挙動不変）。
+             密集シーン（test6）は「バックして右に切れば抜ける」が、後退舵が 8.6° に飽和して
+             切りきれずスタックする。ゲートでは 0.4rad(23°) 等へ開く。レースは 0.15 据え置き。 -->
+        <param name="reverse_steer_max" value="$(env BT_REV_STEER_MAX 0.15)" type="float"/>
         <!-- Own ID, used to drop ego from the V2X array. -->
         <param name="ego_vehicle_id" value="$(var vehicle_id)"/>
         <!-- Measured drivable corridor of the reference line. Without it the avoidance
