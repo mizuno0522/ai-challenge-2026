@@ -1569,7 +1569,9 @@ class RaceTactics:
             if (cfg.stopped_room_span_m > 0.0 and lead is not None
                     and not (abort or done or hold_drop)):
                 g_sp, llat_sp, lspd_sp = lead
-                if (lspd_sp < self._slow_thr()
+                # §84 duel3（這う車 2.8 m/s）: 動いている相手にこの cap を掛けると 170-280 s/戦 効いて周回を 1-2 周失う
+                #   （罰は 14→1 件に減るが完走順で負け）。硬い cap は**停止車**だけ。這う車には幾何側だけ残す。
+                if (lspd_sp < cfg.stopped_rival_mps
                         and abs(ego_lat - llat_sp) < cfg.pass_clearance - 0.3):
                     a_dec = cfg.stop_brake_dec if cfg.stop_brake_dec > 0.0 else 2.0
                     cap = min(cap, max(1.5, lspd_sp + 0.5, math.sqrt(2.0 * a_dec * max(0.0, g_sp - 1.0))))
