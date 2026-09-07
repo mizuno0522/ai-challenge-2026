@@ -1728,6 +1728,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                        f" 緩む{self._tactics.pass_len_relax_sec:.1f}秒"
                        f"/締まる{self._tactics.pass_len_tighten_sec:.1f}秒")
                       if self._tactics.cfg.pass_len_shadow else "")
+                   + (f" | 🔎近接 発火{getattr(self._mppi, 'close_n', 0)}tick"
+                      f" 刻み差替{getattr(self._mppi, 'close_dt_n', 0)}"
+                      f" 縮退域{getattr(self._mppi, 'close_deep_n', 0)}")
                    + (f" | 🅿️停止車モジュール 上書き{getattr(self._tactics, 'stopped_overlay_sec', 0.0):.1f}秒"
                       f" 部屋いっぱい{getattr(self._tactics, 'stopped_room_fill_n', 0)}回"
                       f" lead切替{getattr(self._tactics, 'lead_switch_n', 0)}回"

@@ -744,6 +744,13 @@ class MPPI:
                         sig = cfg.close_sigma_steer or None
                         dt_c = cfg.close_rollout_dt or None
                         self._close_active = True
+                        # ★陽性対照（§87）: 近接モードが実際に発火した tick と、そのうち
+                        #   ロールアウト刻みを差し替えた tick を数える。速度別の内訳も持つ。
+                        self.close_n = getattr(self, "close_n", 0) + 1
+                        if dt_c:
+                            self.close_dt_n = getattr(self, "close_dt_n", 0) + 1
+                        if float(state[3]) <= 0.78:
+                            self.close_deep_n = getattr(self, "close_deep_n", 0) + 1
                         break
                 else:
                     self._close_active = False
