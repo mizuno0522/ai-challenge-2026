@@ -16,6 +16,7 @@
     capture_stop_timeout_sec: 60.0
     rosbag_topics:
       - /control/command/control_cmd
+      - /awsim/status
       # 【2026-08-16 追加】**後退はギアで表現される**（AWSIM は REVERSE + 正の speed で下がる）。
       # control_cmd の速度は常に非負なので、これが無いと**前進と後退の区別がつかない**。
       # 2026-08-11 に同じ理由で utils/record_rosbag.bash へ追加されていたが、
