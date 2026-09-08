@@ -619,7 +619,7 @@ class TacticsConfig:
     kappa_hard_max: float = 0.28
     # 【★B: 周長を閉じる線分で出す・2026-09-09】False で従来（+0.939 m 過大）。
     # MPPIConfig.seam_fix と**必ず同じ値**にすること（片方だけだと縦の基準が食い違う）。
-    seam_fix: bool = False   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
+    seam_fix: bool = True        # 【★09-09 既定 ON】MPPIConfig.seam_fix と必ず同じ値   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
     ot_gain_min: float = 1.2       # [m/s] 稼げる速度差がこれ未満なら仕掛けない
     ot_gain_full: float = 4.0      # [m/s] この速度差で上限を hard まで全開放
     stale_time: float = 5.0        # [s] FOLLOW がこれだけ続いたら詰まりとみなし全開放

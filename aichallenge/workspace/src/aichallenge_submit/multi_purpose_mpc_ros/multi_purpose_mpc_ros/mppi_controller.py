@@ -232,9 +232,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # 【★A: 他車予測を参照線座標で行う・2026-09-09】0 で従来と 1bit 同じ。
             # ovx/ovy は map 座標の位置差分なので「縦/横」ではない。従来は world-y を
             # tau で潰しており、コースが world-x を横切る区間で相手の前進が消えていた。
-            obs_pred_body=bool(int(self.declare_parameter("obs_pred_body", 0).value)),
+            obs_pred_body=bool(int(self.declare_parameter("obs_pred_body", 1).value)),
             # 【★B: 周長を閉じる線分で出す・2026-09-09】0 で従来（+0.939 m 過大）。
-            seam_fix=bool(int(self.declare_parameter("seam_fix", 0).value)),
+            seam_fix=bool(int(self.declare_parameter("seam_fix", 1).value)),
         )
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る

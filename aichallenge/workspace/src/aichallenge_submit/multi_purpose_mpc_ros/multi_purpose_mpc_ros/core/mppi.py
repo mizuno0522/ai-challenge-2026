@@ -267,9 +267,9 @@ class MPPIConfig:
     # 横切る区間では相手の前進がほぼ潰れ、**等速の前走車が止まった壁に見える**。
     # 実測（duel4 の 8 bag・94,176 tick）: 相手の前進 Δs の予測誤差 中央 −9.00 m
     # （|cosψ|<0.2 帯で −15.11 m）／「止まって見える」tick 33.8%。
-    obs_pred_body: bool = False
+    obs_pred_body: bool = True   # 【★09-09 既定 ON】duel4 32 レースで事前登録の合格線 5 項目すべて通過
     # 【★B: 周長を閉じる線分で出す・2026-09-09】False で従来（+0.939 m 過大）。
-    seam_fix: bool = False
+    seam_fix: bool = True        # 【★09-09 既定 ON】同上
 
     seed: int = 0
 
