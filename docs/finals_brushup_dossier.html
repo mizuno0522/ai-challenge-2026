@@ -812,6 +812,44 @@
       <!-- LOG:NEW ここに新しい記録を追加する -->
 
       <article class="log">
+        <div class="logdate"><b>09-09</b>06:30</div>
+        <div class="logmain">
+          <div class="loghead"><h4>A・Bを既定ONに — 合格線5項目全通過／根本は「公式の表記を我々が読み違えていた」</h4><span class="st st-ok">✅ 採用</span></div>
+          <p class="logmeta">土俵：<code>duel4</code> 32レース128台（base/A/B/AB）／<code>gate all</code>×3／単体試験231本</p>
+          <p><b>事前登録した合格線5項目すべて通過。</b>480秒超0台・平均順位は悪化腕なし（A 2.31／B 2.41／AB 2.62／base 2.66）・
+          罰回数増加なし・29.5Hz割れ0本・<b>Bの臆病化の検査もlap1が−1.10秒で改善方向</b>。
+          <b style="color:var(--red)">⚠️ 効果は示せていない</b>——符号検定は総秒 p=0.38/0.38/0.86、罰 p=0.28/0.29/0.40。
+          平均順位の差0.35は32レースで見える0.54に届かない。<b>採ったのは「害が無い」＋「機構が正しい」であって「速くなった」ではない。</b></p>
+          <p><b>順位を読んではいけない傍証：</b>ABはlap1の壁が最少（2件 対 base 19）なのに平均順位はA(2.31)より悪い(2.62)。
+          <b>機構と順位の順序が一致しない＝順位が雑音に支配されている。</b>良い数字のほうも読まない。</p>
+          <p><b>★根本原因は参照線だった</b>（利用者の指摘「参照線側を修正しないと根本解決しないのでは」）。
+          公式CSVは<b>「閉じた折れ線の末尾に先頭行を複製する」正しい表記</b>で、座標もpsiも同一。
+          <b>壊れていたのは我々の読み方</b>で、繰り返された点を独立したwaypointとして扱い、長さ0（公式）または
+          0.085m（我々のt48）の退化区間で接線を取っていた。⇒ <b>1点だけ向きが94-127°狂う</b>。</p>
+          <div class="scroll">
+          <table class="tbl">
+            <thead><tr><th>ファイル</th><th class="n">閉じる線分</th><th class="n">末尾接線の誤り</th></tr></thead>
+            <tbody>
+              <tr><td>raceline_awsim_30km.csv（upstream PR#2・2025-05-23）</td><td class="n">0.0000 m</td><td class="n">127.0°</td></tr>
+              <tr><td>env/final_ver3/traj_mincurv.csv（2026公式）</td><td class="n">0.0000 m</td><td class="n">102.0°</td></tr>
+              <tr class="hi"><td>我々が再最適化した t48</td><td class="n">0.0854 m</td><td class="n">94.2°</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p><b>実害：</b>その1点の走路幅が<b><code>ub=6.100 / lb=-6.100</code>＝幅12.2 mの嘘</b>
+          （88°ずれた法線が走路に沿って飛びレイが壁に当たらない。実際は4.1+2.3=6.4 m）。
+          <b><code>ds</code>下限0.3と<code>kappa</code>クランプ±0.575は、この1点のための対症療法だった。</b>
+          さらに我々は<b>再最適化のときに誤った向きをCSVの<code>psi_rad</code>列に焼き込んでいた</b>——公式が正しく持っていた値を、自分で壊して保存していた。</p>
+          <p><b>訂正：</b>前報「bt_navigator（C++）も同じ点を踏んでいる」は<b>誤り</b>。C++側は配列末尾でインデックスを1つ戻しており<b>元々正しい</b>。踏んでいたのはPython側だけ。</p>
+          <p class="verdict"><b>決めたこと：</b>A・Bを<b>既定ON</b>（core・ノード・launch・composeの4箇所すべて1に揃えた）。
+          参照線の複製点修正（<code>MPPI_CLOSED_LINE_FIX</code>）は<b>既定OFFのまま</b>——ゲート1本は6/6だが
+          レース検証が未了。<b>09-09 06:27から<code>duel4</code> 32レース（帰無ペア同梱）で検証中</b>、10:30に判定。<br>
+          <b>教訓2件：</b>①<b>試験の土俵が対称すぎると非対称の欠陥を隠す</b>（<code>test/</code>のReferenceArrays 13箇所すべてがworld +x直線＝この欠陥は原理的に発火しない。5週間隠れた）。
+          ②<b>走行中のmcap一括デコードは走行を汚す</b>（ピアの192台中10台が29.5Hz割れ）。08-31の「走行中に禁止なのはビルドだけ」はnumpyのCPU負荷でしか測っていなかった。</p>
+        </div>
+      </article>
+
+      <article class="log">
         <div class="logdate"><b>09-09</b>01:40</div>
         <div class="logmain">
           <div class="loghead"><h4>A〜G を修正 — 安全ゲート2本とも6/6・A/Bは既定OFFで夜間A/Bへ投入</h4><span class="st st-ok">✅ ゲート回帰</span></div>
