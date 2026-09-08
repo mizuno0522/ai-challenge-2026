@@ -812,6 +812,42 @@
       <!-- LOG:NEW ここに新しい記録を追加する -->
 
       <article class="log">
+        <div class="logdate"><b>09-09</b>00:10</div>
+        <div class="logmain">
+          <div class="loghead"><h4>★他車予測が world 座標を縦横と取り違えていた — 南北向きの区間では前走車が「止まった壁」に見える</h4><span class="st st-ng">重大・生まれたときから</span></div>
+          <p class="logmeta">ピア（<code>aichallenge-racingkart-8d</code>）がコードレビューで発見 → 既存bagで実証（走行ゼロ・n=94,176 tick）</p>
+          <p><code>core/mppi.py:684-686</code> が <code>px = ox + ovx*t</code> / <code>py = oy + ovy*lat_scale</code> と書いている。
+          註釈の意図は「相手の<b>横</b>速度だけ時定数(0.5s)で頭打ちにする」だが、<code>ovx/ovy</code> は
+          <b>地図座標の位置差分</b>で縦横ではない。実装は <b>world-y 成分を丸ごと潰す</b>ものになっていた。</p>
+          <p><b>実走で効いている。</b>相手の予測前進量を参照線の弧長で測り、コースの向きで層別した結果：</p>
+          <div class="scroll">
+          <table class="tbl">
+            <thead><tr><th>コースの向き</th><th class="n">n</th><th class="n">予測誤差 現行</th><th class="n">修正後</th></tr></thead>
+            <tbody>
+              <tr class="hi"><td><b>南北（|cosψ|&lt;0.2）</b></td><td class="n">7,768</td><td class="n"><b>−15.11 m</b></td><td class="n">−4.27 m</td></tr>
+              <tr><td>0.4-0.6</td><td class="n">27,574</td><td class="n">−11.05</td><td class="n">−1.92</td></tr>
+              <tr><td>東西（0.8-1.0）</td><td class="n">35,382</td><td class="n">−4.17</td><td class="n">−2.04</td></tr>
+              <tr class="hi"><td><b>全体</b></td><td class="n"><b>94,176</b></td><td class="n"><b>−9.00</b></td><td class="n"><b>−2.13</b></td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p>実際の前進は中央 18.09 m。★<b>「相手が止まって見える」tick が 33.8% → 12.3%</b>。
+          相関も r=+0.115 → +0.015 で消える。合成の場面では、<b>同じ物理状況をコースごと回転させただけで舵が53倍</b>違う
+          （5m先・南北で罰0.998・Δcost 42,734）。</p>
+          <p><b>混入は 2026-08-01 の mppi.py 新規作成コミット。3行は以後一度も触られていない＝回帰ではなく生まれたときからの誤り。</b>
+          全タグに入っており、<b>予選を戦った版にも、安全ゲート6/6の版にも入っていた</b>。
+          5週間見つからなかったのは、<b>単体試験も mppi_isolated も world +x 向きの直線</b>で書かれていて、
+          <b>その向きでは誤差がちょうど0になる</b>から。症状が「コースの向き」という誰も層別しない変数に相関していた。</p>
+          <p class="verdict"><b>決めたこと：</b>修正と検証は<b>ピアが持つ</b>（ソースはピア、<code>docs/</code> はこちら）。
+          優先度は <b>C（挙動不変・ノード即死）→ D/E/G → B → A</b>。
+          A・B とも<b>既定OFFのenvで入れ、清走（速さ）と duel4（害の有無）に合格線を置く</b>。
+          ⚠️ <b>Bの修正は「臆病になる」方向</b>（車間0.94mの水増しが取れる＝より近いと認識する）なので発進が遅くなりうる。
+          ★<b>A の修正後に帰無ペアの雑音床を測り直す</b>——コースの向きで交通の捕まり方が変わることが分散の一部なら、
+          着順の sd 1.55 が縮み、<b>以後の全A/Bの必要本数が減る</b>。</p>
+        </div>
+      </article>
+
+      <article class="log">
         <div class="logdate"><b>09-08</b>20:20</div>
         <div class="logmain">
           <div class="loghead"><h4>清走A/Bハーネスを作った — evalイメージはコードを焼き込んでいる</h4><span class="st st-ok">道具ができた</span></div>
