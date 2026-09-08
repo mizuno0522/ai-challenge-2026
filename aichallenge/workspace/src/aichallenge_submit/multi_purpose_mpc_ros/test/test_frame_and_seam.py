@@ -153,3 +153,39 @@ def test_no_declare_parameter_outside_init():
                     if "has_parameter" not in src:
                         bad.append(f"{fn.name}:{node.lineno}")
     assert not bad, f"__init__ の外で無防備な declare_parameter: {bad}"
+
+
+def test_broken_reference_heading_does_not_reverse_the_rival():
+    """A の修正が**新しい不具合**にならないこと。
+
+    参照線の向きは継ぎ目で壊れている（実測: 最終行の接線が 94° 誤り）。そこで縦横に
+    分解すると相手の前進を逆向きに外挿しかねない。相手の進行方向と 90° 以上食い違う
+    参照方位は信用せず、相手の進行方向を軸にして素直に外挿する。
+    """
+    n = 60
+    x = np.arange(n, dtype=float)
+    y = np.zeros(n)
+    psi = np.zeros(n)
+    psi[30] = math.pi          # ★1 点だけ 180° 壊す（継ぎ目の再現）
+    ref = ReferenceArrays(x, y, psi, np.zeros(n), x.copy(),
+                          np.full(n, 3.0), np.full(n, -3.0),
+                          _NearestWaypointGrid(x, y, 0.25))
+    m = MPPI(_node_cfg(obs_pred_body=True), ref)
+    state = np.array([0.0, 0.0, 0.0, 6.0])
+    u = m._sample()
+    X, Y, PSI, V = m._rollout(state, u)
+    # 壊れた wp のところに、+x へ 8 m/s で走る相手を置く
+    m._cost(X, Y, PSI, V, u, [(30.0, 0.0, 8.0, 0.0)])
+    pen_broken = m.last_diag.get("obs_cap_pen_max", 0.0)
+    # 同じ相手を、壊れていない参照線で
+    ref_ok = ReferenceArrays(x, y, np.zeros(n), np.zeros(n), x.copy(),
+                             np.full(n, 3.0), np.full(n, -3.0),
+                             _NearestWaypointGrid(x, y, 0.25))
+    m2 = MPPI(_node_cfg(obs_pred_body=True), ref_ok)
+    u2 = m2._sample()
+    X2, Y2, PSI2, V2 = m2._rollout(state, u2)
+    m2._cost(X2, Y2, PSI2, V2, u2, [(30.0, 0.0, 8.0, 0.0)])
+    pen_ok = m2.last_diag.get("obs_cap_pen_max", 0.0)
+    assert abs(pen_broken - pen_ok) < 0.05, (
+        f"壊れた参照方位で結果が変わる: 壊れ {pen_broken:.3f} 対 正常 {pen_ok:.3f}。"
+        "ガードが効いていない＝修正が継ぎ目で新しい不具合になる")

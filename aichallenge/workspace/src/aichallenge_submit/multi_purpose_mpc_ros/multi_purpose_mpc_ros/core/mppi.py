@@ -722,7 +722,20 @@ class MPPI:
                     # 縦は地平いっぱい、横だけ tau で頭打ち＝註釈が元々述べていた意図。
                     # 戦術層は同じ量を既にこう分解している（race_tactics `lat_rate`）。
                     wo = int(ref.grid.query(np.array([ox]), np.array([oy]))[0])
-                    co, so = float(np.cos(ref.psi[wo])), float(np.sin(ref.psi[wo]))
+                    opsi_ref = float(ref.psi[wo])
+                    # ⚠️ 参照線の向きは**継ぎ目で壊れている**（実測: 最終行の接線が 94° 誤り。
+                    #    横 1-4 m のオフセットで |Δψ|>30° になる点が 1-5 個あり、最悪 179°）。
+                    #    そこで分解すると相手の前進を**逆向きに**外挿しかねない＝修正が
+                    #    新しい不具合になる。相手の進行方向と 90° 以上食い違うときは
+                    #    参照線を信用せず、**相手の進行方向**を軸にする（横成分 0 ＝
+                    #    素直な等速直線外挿で、従来の world 外挿より必ず良い）。
+                    #    `_capsule_obs_cost` が相手の向きを決めるのと同じ流儀。
+                    sp_o = float(np.hypot(ovx, ovy))
+                    if sp_o > 1.0:
+                        opsi_v = float(np.arctan2(ovy, ovx))
+                        if abs(_wrap_to_pi(opsi_ref - opsi_v)) > 0.5 * np.pi:
+                            opsi_ref = opsi_v
+                    co, so = float(np.cos(opsi_ref)), float(np.sin(opsi_ref))
                     v_lon = co * ovx + so * ovy
                     v_lat = -so * ovx + co * ovy
                     d_lon, d_lat = v_lon * t, v_lat * lat_scale
