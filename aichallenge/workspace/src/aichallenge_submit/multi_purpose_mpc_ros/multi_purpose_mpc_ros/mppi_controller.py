@@ -229,6 +229,12 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # harness（プラントを実測0.5に制限）で 平均8.33→8.72m/s・80秒で667→697m、
             # cte p95 は 0.61m のまま。⚠️ 出力のクリップには a_max を使い続ける。
             rollout_a_max=self.declare_parameter("rollout_a_max", 0.50).value,
+            # 【★A: 他車予測を参照線座標で行う・2026-09-09】0 で従来と 1bit 同じ。
+            # ovx/ovy は map 座標の位置差分なので「縦/横」ではない。従来は world-y を
+            # tau で潰しており、コースが world-x を横切る区間で相手の前進が消えていた。
+            obs_pred_body=bool(int(self.declare_parameter("obs_pred_body", 0).value)),
+            # 【★B: 周長を閉じる線分で出す・2026-09-09】0 で従来（+0.939 m 過大）。
+            seam_fix=bool(int(self.declare_parameter("seam_fix", 0).value)),
         )
         self._cfg = cfg
         self._mppi = None            # 軌道を受け取ってから作る
@@ -344,6 +350,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             stalk_offset=self.declare_parameter("stalk_offset", 0.8).value,
             kappa_max=self.declare_parameter("kappa_max", 0.20).value,
             kappa_hard_max=self.declare_parameter("kappa_hard_max", 0.28).value,
+            # ⚠️ MPPIConfig.seam_fix と**同じ値**を使う（上で declare 済みなので get で読む）。
+            seam_fix=bool(int(self.get_parameter("seam_fix").value)),
         )
         if not (_tcfg.lookahead > _tcfg.stalk_dist > _tcfg.trigger_dist):
             self.get_logger().warn(
@@ -655,6 +663,14 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             _PitQoS(depth=1, durability=_PitDur.TRANSIENT_LOCAL))
         self._pit_dbg_t = 0.0
 
+        # ★出力側の舵レート上限[rad/s]。0.0 で無効（挙動不変）。
+        # ⚠️ 宣言は必ずここ（__init__）で。購読コールバックの中で declare すると
+        #    2 度目に ParameterAlreadyDeclaredException でノードが死ぬ。
+        self._out_steer_rate = float(
+            self.declare_parameter("out_steer_rate", 0.0).value)
+        self._out_steer_prev = None
+        self._out_steer_t = None
+
         self.create_timer(1.0 / max(self._rate, 1.0), self._tick)
         self.get_logger().info(
             f"MPPI controller ready (K={cfg.num_samples}, N={cfg.horizon}, "
@@ -762,9 +778,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         t0 = time.perf_counter()
         ref = ReferenceArrays(x, y, psi, kappa, s, ub, lb,
                               _NearestWaypointGrid(x, y, 0.25))
-        # ★出力側の舵レート上限[rad/s]。0.0 で無効（挙動不変）。
-        self._out_steer_rate = float(
-            self.declare_parameter("out_steer_rate", 0.0).value)
+        # ⚠️ `out_steer_rate` の declare は **__init__ へ移した**（2026-09-09）。
+        # ここは購読コールバックなので、参照経路の署名が変わって 2 度目に入ると
+        # ParameterAlreadyDeclaredException でノードごと落ちる。`pit_close_sigma` で
+        # 同じ罠を踏んで has_parameter ガードを入れてあるのに、ここだけ残っていた。
         self._out_steer_prev = None
         self._out_steer_t = None
         self._mppi = MPPI(self._cfg, ref)
@@ -1075,7 +1092,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._scene_v_hist = []
         self._scene_epoch += 1
         try:
-            self._tactics = RaceTactics(self._tcfg)
+            # ⚠️ 作り直すと set_wall_fn で渡した壁距離関数が落ち、T9 の SDF 幅ゲートが
+            #    **例外も警告も出さずに**以後ずっと無効化される（2026-09-09）。
+            #    状態だけ戻して cfg と wall_fn は保つ。
+            self._tactics.reset_state()
         except Exception as e:  # noqa: BLE001
             self.get_logger().error(f"⚠️ 戦術層の初期化に失敗: {e}")
         try:
@@ -1580,8 +1600,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             _slow = getattr(self._tactics, "_span_stop", None) is not None
             _want = self._stopped_sdf_margin if _slow else float(self._cfg.sdf_margin)
             if abs(float(self._mppi.cfg.sdf_margin) - _want) > 1e-9:
-                import dataclasses as _dc2
-                self._mppi.cfg = _dc2.replace(self._mppi.cfg, sdf_margin=_want)
+                # ⚠️ dataclasses.replace で**別オブジェクトに差し替えてはいけない**（2026-09-09）。
+                # MPPI は cfg を参照で持っており、走行中の重み差し替え（w_cte 等）と
+                # K 自動調整は self._cfg を直接書き換える前提。差し替えると共有が切れ、
+                # 以後それらが解く器へ一切届かなくなる（_adapt_k_tick の註釈と矛盾する）。
+                self._mppi.set_sdf_margin(_want)
                 self._sdf_overlay_n = getattr(self, "_sdf_overlay_n", 0) + 1
         # 【★ピットモードは戦術層を通さない・2026-09-07 §75】ピット（場外）は占有格子で
         # 「壁の中」なので、race_tactics の幅ゲートが cap=0 の栓をかけて 1mm も動けなくなる

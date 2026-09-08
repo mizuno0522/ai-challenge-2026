@@ -512,6 +512,18 @@
       <!-- 【★出力側の舵レート上限・2026-08-29】計画側（steer_rate_max 等）とは別。
            ジッタの本体は毎tick 解き直した解の跳びなので、ワイヤへ出す直前で抑える。
            実測: 連続指令の |Δ舵| が 1位チームの 4倍。0.0 で無効。 -->
+      <!-- 【★A: 他車予測を参照線座標で行う・2026-09-09】0 = 従来（挙動不変）。
+           ovx/ovy は map 座標の差分なので縦/横ではない。従来は world-y を tau で潰しており、
+           コースが world-x を横切る区間では等速の前走車が「止まった壁」に見えていた。
+           実測（duel4 8 bag・94,176 tick）: 相手の前進 Δs の予測誤差 中央 -9.00 m
+           （|cosψ|<0.2 帯で -15.11 m）／「止まって見える」tick 33.8% → 修正で 12.3%。 -->
+      <param name="obs_pred_body" value="$(env MPPI_OBS_PRED_BODY 0)" type="int"/>
+      <!-- 【★B: 周長を閉じる線分で出す・2026-09-09】0 = 従来。
+           従来は s[-1] + ds[0] で **+0.939 m 過大**（閉じる線分は 0.085 m）。
+           S/F 線をまたぐ相手の車間が一律 0.94 m 水増しされ、最接近の実測では
+           真の車間 1.04 m を 1.98 m と読んでいた（接触距離 1.85 m の内外が反転）。
+           ⚠️ 修正すると車間を**より近く**認識する＝発進で ACC が早く効き、総秒が悪化しうる。 -->
+      <param name="seam_fix" value="$(env MPPI_SEAM_FIX 0)" type="int"/>
       <param name="out_steer_rate" value="$(env MPPI_OUT_STEER_RATE 0.0)" type="float"/>
       <param name="steer_rate_max" value="$(env MPPI_STEER_RATE_MAX 0.0)" type="float"/>
     </node>

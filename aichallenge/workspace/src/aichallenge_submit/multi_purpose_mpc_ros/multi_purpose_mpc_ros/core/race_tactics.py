@@ -27,6 +27,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from multi_purpose_mpc_ros.core.mppi import reference_perimeter
+
 
 @dataclass
 class TacticsConfig:
@@ -614,7 +616,10 @@ class TacticsConfig:
     #    さらに母数の **70% が stale**（FOLLOW 5秒で hard 全開放）＝ kappa_max はほぼ効かない。
     #    ＝ **K28 が最後の一手。曲率ゲートに余裕はゼロなので、これ以上開ける A/B は走らせない。**
     kappa_max: float = 0.20        # [1/m] 通常時の上限（R16.7m）
-    kappa_hard_max: float = 0.28   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
+    kappa_hard_max: float = 0.28
+    # 【★B: 周長を閉じる線分で出す・2026-09-09】False で従来（+0.939 m 過大）。
+    # MPPIConfig.seam_fix と**必ず同じ値**にすること（片方だけだと縦の基準が食い違う）。
+    seam_fix: bool = False   # [1/m] 全開放時の上限（R7.7m）。これ超では仕掛けない
     ot_gain_min: float = 1.2       # [m/s] 稼げる速度差がこれ未満なら仕掛けない
     ot_gain_full: float = 4.0      # [m/s] この速度差で上限を hard まで全開放
     stale_time: float = 5.0        # [s] FOLLOW がこれだけ続いたら詰まりとみなし全開放
@@ -835,6 +840,19 @@ class RaceTactics:
         self._active_side = 0.0
         self._clock = 0.0              # update の積算時刻（エピソードの切れ目の判定用）
         self._overlap_last = -9e9
+
+    def reset_state(self) -> None:
+        """状態だけを初期値へ戻す（cfg と wall_fn は保つ）。★2026-09-09
+
+        シーン切替（安全ゲート all のテレポート）で宿主が呼ぶ。以前は宿主が
+        `RaceTactics(cfg)` と**作り直して**いたため、`set_wall_fn` で渡した壁距離関数が
+        落ち、T9 の SDF 幅ゲートが `getattr(self, "wall_fn", None)` で
+        **例外も警告も出さずに**以後ずっと無効化されていた。
+        """
+        fn = getattr(self, "wall_fn", None)
+        self.__init__(self.cfg)          # 作り直しと完全に同じ初期状態にする
+        if fn is not None:
+            self.set_wall_fn(fn)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -1208,7 +1226,7 @@ class RaceTactics:
         # ⚠️ V2X の速度推定はジッタが大きい（実走で 7.5 を挟んで揺れる）ので、
         #    **1.0 秒の記憶**を持たせる: 直近 1 秒以内に速い車を見ていれば居るとみなす。
         if cfg.block_attacker_mps > 0.0:
-            total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+            total_s = reference_perimeter(ref, cfg.seam_fix)
             for rx, ry, rvx, rvy in (rivals or []):
                 _, rs, _ = self._project(ref, rx, ry)
                 ds = rs - ego_s
@@ -1270,9 +1288,15 @@ class RaceTactics:
         """1周期ぶん更新して (speed_cap, lateral_offset, 診断文字列) を返す。"""
         cfg = self.cfg
         self._span_stop = None        # §83: 停止車の部屋の窓は lead が決まった所で毎 tick 設定し直す
+        # ⚠️ 毎 tick 明示する（2026-09-09）。以前は FOLLOW の枝でしか False にしておらず、
+        #    OVERTAKE や lead 不在の枝へ抜けると前の tick の True が持ち越された。
+        #    宿主はこれを hard_cap_force に渡すので、cap が有限になる設定
+        #    （overtake_acc_clear_m / pass_ttc_sec / pass_min_gap_m のどれか）を入れた
+        #    瞬間に、関係ない場面で速度入力が硬くクランプされる。
+        self.closing_active = False
         if float(state[3]) > 2.0:
             self._ever_moving = True  # §84: 停止車モードはグリッド発進後にだけ
-        total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+        total_s = reference_perimeter(ref, cfg.seam_fix)
         ego_wp, ego_s, ego_lat = self._project(ref, state[0], state[1])
         v = state[3]
         self._since += dt

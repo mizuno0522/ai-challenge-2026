@@ -35,6 +35,21 @@ from typing import Optional, Tuple
 import numpy as np
 
 
+def reference_perimeter(ref, seam_fix: bool = False) -> float:
+    """閉じた参照線の周長 [m]。
+
+    ⚠️ 従来（seam_fix=False）は `s[-1] + (s[1]-s[0])` ＝ **先頭の線分**を足していたが、
+    閉じているのは **最終点→先頭点** の線分。実測（traj_mincurv_t48）で
+        ds[0]=1.0249 / 閉じる線分=0.0854 → 周長が **+0.939 m 過大**
+    になり、S/F 線をまたぐ相手の車間が一律 0.94 m 水増しされる
+    （最接近の実測: 真の車間 1.04 m を 1.98 m と読む＝接触距離 1.85 m の内外が反転）。
+    """
+    if not seam_fix:
+        return float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+    return float(ref.s[-1] + float(np.hypot(float(ref.x[0]) - float(ref.x[-1]),
+                                            float(ref.y[0]) - float(ref.y[-1]))))
+
+
 def _wrap_to_pi(a):
     return (a + np.pi) % (2.0 * np.pi) - np.pi
 
@@ -246,6 +261,15 @@ class MPPIConfig:
     r_safe_lat_beside: float = 0.0
     beside_lon_m: float = 1.0             # 真横とみなす縦距離のスケール[m]
     obs_pred_lat_tau: float = 0.5         # [s] 他車横速度を予測に残す時定数
+    # 【★A: 他車予測を車体（参照線）座標で行う・2026-09-09】False で従来と 1bit 同じ。
+    # 従来は world-x を地平いっぱい外挿し world-y だけ tau で頭打ちにしていたが、
+    # ovx/ovy は **map 座標**の位置差分なので「縦/横」ではない。コースが world-x を
+    # 横切る区間では相手の前進がほぼ潰れ、**等速の前走車が止まった壁に見える**。
+    # 実測（duel4 の 8 bag・94,176 tick）: 相手の前進 Δs の予測誤差 中央 −9.00 m
+    # （|cosψ|<0.2 帯で −15.11 m）／「止まって見える」tick 33.8%。
+    obs_pred_body: bool = False
+    # 【★B: 周長を閉じる線分で出す・2026-09-09】False で従来（+0.939 m 過大）。
+    seam_fix: bool = False
 
     seed: int = 0
 
@@ -318,7 +342,7 @@ class MPPI:
         # ノミナル制御列（warm start）。[N, 2] = [delta, v_cmd]
         self.u_nom = np.zeros((cfg.horizon, 2))
         self.u_nom[:, 1] = cfg.v_max
-        self._total_s = float(ref.s[-1] + (ref.s[1] - ref.s[0]))
+        self._total_s = reference_perimeter(ref, cfg.seam_fix)
         self._close_active = False   # 直近の solve で近接広探索が効いたか（診断用）
         # ★M1: 距離場（宿主が set_sdf で入れる）。None なら壁コストは効かない。
         self._sdf = None             # [H, W] 各セルの最寄り占有までの距離[m]
@@ -352,6 +376,17 @@ class MPPI:
         self.v_target_ref = np.clip(
             np.sqrt(cfg.ay_max / np.maximum(np.abs(ref.kappa), 1e-4)),
             cfg.v_min_corner, cfg.v_max)
+
+    # ------------------------------------------------------------------
+    def set_sdf_margin(self, margin: float) -> None:
+        """壁 SDF の margin をその場で差し替える（★2026-09-09）。
+
+        ⚠️ 宿主が `dataclasses.replace` で cfg ごと差し替えると **cfg の共有が切れる**。
+        MPPI は `self.cfg = cfg` と参照で持っており、走行中の重み差し替え（w_cte 等）と
+        K 自動調整は宿主側の同じオブジェクトを書き換えることで効かせている。
+        差し替えるとそれらが以後一切届かなくなるので、属性代入で済ませる。
+        """
+        self.cfg.sdf_margin = float(margin)
 
     # ------------------------------------------------------------------
     def set_sdf(self, occ_data, resolution, origin_x, origin_y):
@@ -682,8 +717,20 @@ class MPPI:
                     continue   # 横に出切った相手。半平面が守るので楕円は外す（膠着の本体）
                 # 横速度は時定数で頭打ちにする（旋回中の他車が走路を斜めに横断する幻を防ぐ）
                 lat_scale = cfg.obs_pred_lat_tau * (1.0 - np.exp(-t / cfg.obs_pred_lat_tau))
-                px = ox + ovx * t
-                py = oy + ovy * lat_scale
+                if cfg.obs_pred_body:
+                    # ★A の修正: 相手の**居る所の参照方位**で縦横に分解してから外挿する。
+                    # 縦は地平いっぱい、横だけ tau で頭打ち＝註釈が元々述べていた意図。
+                    # 戦術層は同じ量を既にこう分解している（race_tactics `lat_rate`）。
+                    wo = int(ref.grid.query(np.array([ox]), np.array([oy]))[0])
+                    co, so = float(np.cos(ref.psi[wo])), float(np.sin(ref.psi[wo]))
+                    v_lon = co * ovx + so * ovy
+                    v_lat = -so * ovx + co * ovy
+                    d_lon, d_lat = v_lon * t, v_lat * lat_scale
+                    px = ox + co * d_lon - so * d_lat
+                    py = oy + so * d_lon + co * d_lat
+                else:
+                    px = ox + ovx * t
+                    py = oy + ovy * lat_scale
                 if cfg.obs_capsule:
                     # ★M2: 相手カプセル × 自車 3 ディスク。False なら下の楕円と完全に同一。
                     cost += self._capsule_obs_cost(X, Y, PSI, ox, oy, ovx, ovy, px, py)
