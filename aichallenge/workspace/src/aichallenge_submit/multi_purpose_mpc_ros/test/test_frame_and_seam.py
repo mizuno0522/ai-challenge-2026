@@ -189,3 +189,41 @@ def test_broken_reference_heading_does_not_reverse_the_rival():
     assert abs(pen_broken - pen_ok) < 0.05, (
         f"壊れた参照方位で結果が変わる: 壊れ {pen_broken:.3f} 対 正常 {pen_ok:.3f}。"
         "ガードが効いていない＝修正が継ぎ目で新しい不具合になる")
+
+
+# --- 閉じた折れ線の末尾の複製点（2026-09-09）------------------------------
+def _closing_tangent_error(x, y):
+    """末尾点の接線が、その手前の接線からどれだけ狂うか[deg]。"""
+    psi = np.arctan2(np.diff(y, append=y[0]), np.diff(x, append=x[0]))
+    return abs(math.degrees((psi[-1] - psi[-2] + math.pi) % (2 * math.pi) - math.pi))
+
+
+def _closed_ring(closing):
+    """末尾に「先頭点の複製」を足した閉じた折れ線。closing=0 が公式の形。"""
+    n = 60
+    th = np.linspace(0.0, 2 * math.pi, n, endpoint=False)
+    x, y = 20.0 * np.cos(th), 20.0 * np.sin(th)
+    return np.append(x, x[0] - closing), np.append(y, y[0])
+
+
+@pytest.mark.parametrize("closing", [0.0, 0.0854])
+def test_duplicated_endpoint_breaks_the_tangent(closing):
+    """公式（完全複製 0.0000）と我々の線（0.0854 m）の**両方**で、
+    末尾の複製点を独立した waypoint として読むと接線が壊れることを固定する。
+
+    実測: 公式 raceline_awsim_30km.csv は 127.0°、env/final_ver3/traj_mincurv.csv は
+    102.0°、我々の t48 は 94.2° 狂う。⚠️ データは正しい（closed polyline の表記）。
+    """
+    x, y = _closed_ring(closing)
+    assert _closing_tangent_error(x, y) > 45.0, (
+        f"閉じる線分 {closing} m の複製点なのに接線が壊れていない＝試験が defect を再現できていない")
+
+
+@pytest.mark.parametrize("closing", [0.0, 0.0854])
+def test_dropping_the_duplicate_repairs_the_tangent(closing):
+    """複製点を落とせば接線が直る（★修正の内容）。"""
+    x, y = _closed_ring(closing)
+    sp = float(np.median(np.hypot(np.diff(x), np.diff(y))))
+    cl = float(np.hypot(x[0] - x[-1], y[0] - y[-1]))
+    assert cl < 0.5 * sp, "この fixture では複製と判定されない"
+    assert _closing_tangent_error(x[:-1], y[:-1]) < 20.0, "落としても接線が直っていない"

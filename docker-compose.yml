@@ -63,6 +63,7 @@ x-autoware-base: &autoware-base
     - MPPI_LP_CUTOFF=${MPPI_LP_CUTOFF:-0.0}
     - MPPI_OUT_STEER_RATE=${MPPI_OUT_STEER_RATE:-0.0}
     - MPPI_OBS_PRED_BODY=${MPPI_OBS_PRED_BODY:-0}   # ★A 他車予測を参照線座標で（0=従来）
+    - MPPI_CLOSED_LINE_FIX=${MPPI_CLOSED_LINE_FIX:-0.0}  # ★末尾の複製点を落とす（0=従来）
     - MPPI_SEAM_FIX=${MPPI_SEAM_FIX:-0}             # ★B 周長を閉じる線分で（0=従来）
     - MPPI_STEER_RATE_MAX=${MPPI_STEER_RATE_MAX:-0.0}
     # 寄せる側を「相手の体」で決める距離[m]。0.0=無効（既定・挙動不変）

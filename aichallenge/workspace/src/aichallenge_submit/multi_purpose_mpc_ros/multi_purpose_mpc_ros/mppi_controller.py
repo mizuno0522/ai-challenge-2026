@@ -663,6 +663,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             _PitQoS(depth=1, durability=_PitDur.TRANSIENT_LOCAL))
         self._pit_dbg_t = 0.0
 
+        # ★閉じた折れ線の末尾の複製点を落とす閾値（中央点間隔に対する比）。0.0 で無効＝従来。
+        self._closed_line_fix = float(
+            self.declare_parameter("closed_line_fix", 0.0).value)
         # ★出力側の舵レート上限[rad/s]。0.0 で無効（挙動不変）。
         # ⚠️ 宣言は必ずここ（__init__）で。購読コールバックの中で declare すると
         #    2 度目に ParameterAlreadyDeclaredException でノードが死ぬ。
@@ -744,6 +747,27 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             return
         x = np.array([p.pose.position.x for p in msg.points])
         y = np.array([p.pose.position.y for p in msg.points])
+        # 【★閉じた折れ線の末尾の複製点を落とす・2026-09-09】0 で従来（挙動不変）。
+        # 参照線 CSV は「閉じた折れ線の末尾に先頭点を繰り返す」表記で、公式ファイルは
+        # 末尾行が先頭行の**完全な複製**（座標も psi も同一・距離 0.0000 m）。データは正しい。
+        # ところがここは繰り返された点を**独立した waypoint として扱い**、長さ 0（公式）
+        # または 0.085 m（我々の t48）の退化した区間で接線を取っていた。結果、
+        # **1 点だけ向きが 94-127° 狂う**（公式 raceline_awsim_30km は 127.0°）。
+        # 実害: その点の走路幅が「左右 6.1 m ずつ」＝**幅 12.2 m の嘘**（法線が走路に
+        # 沿って飛びレイが壁に当たらない。実際は 4.1+2.3=6.4 m）。曲率も跳ぶので
+        # 下の `ds` 下限 0.3 と `kappa` クランプ ±0.575 は**この 1 点のための対症療法**。
+        # 落とすと: 他の点の psi/ub/lb は**1 つも変わらず**（実測）、クランプ発火 2→0、
+        # ds 下限発火 1→0。⚠️ C++ 側（bt_navigator）は配列末尾でインデックスを 1 つ
+        # 戻しており元々正しい。踏んでいたのは Python 側だけ。
+        if self._closed_line_fix > 0.0 and len(x) >= 4:
+            _sp = float(np.median(np.hypot(np.diff(x), np.diff(y))))
+            _cl = float(np.hypot(x[0] - x[-1], y[0] - y[-1]))
+            if _sp > 1e-6 and _cl < self._closed_line_fix * _sp:
+                x, y = x[:-1], y[:-1]
+                n = len(x)
+                self.get_logger().warn(
+                    f"🔁閉じた折れ線: 末尾点が先頭点の複製（{_cl:.4f} m < "
+                    f"{self._closed_line_fix:.2f}×中央間隔 {_sp:.3f} m）なので落とした → {n} 点")
         # 【姿勢は点列から作る・2026-08-01】軌道点のクォータニオンを使うと、bt_navigator が
         # 経路を横にずらしたときに姿勢が元のままだったり、生成元が埋め忘れていたりして
         # 方位誤差が丸ごと壊れる（実測で head が常に±3rad付近になり、engage が解除条件
