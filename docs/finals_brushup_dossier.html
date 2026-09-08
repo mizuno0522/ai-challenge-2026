@@ -758,6 +758,36 @@
       <!-- LOG:NEW ここに新しい記録を追加する -->
 
       <article class="log">
+        <div class="logdate"><b>09-08</b>10:45</div>
+        <div class="logmain">
+          <div class="loghead"><h4>ブーストは全車が2発とも撃っている — 違うのは「撃つ場所」だった</h4><span class="st st-ok">✅ 計器が効いた</span></div>
+          <p class="logmeta">計器適用後の <code>duel4 ROUNDS=1</code>（4腕とも既定＝帰無ペア）・4レース16台。陽性対照は16/16台で即成立</p>
+          <p><b>これまでブーストが発火したかは一度も測れていなかった。</b><code>_fire()</code> が1行もログを出さず、録画bagにも <code>/awsim/status</code> が無かったからで、
+          過去の「ブーストは効果なし」という判定も発火数の出所を再現できない状態だった。計器を当てたら初回の走行で答えが出た。</p>
+          <div class="scroll">
+          <table class="tbl">
+            <thead><tr><th>グリッド</th><th class="n">平均順位</th><th class="n">発火数/台</th><th class="n">1発目の速度</th><th class="n">1発目の周</th><th class="n">2発目の速度</th></tr></thead>
+            <tbody>
+              <tr class="hi"><td><b>d4（ポール）</b></td><td class="n"><b>1.50</b></td><td class="n">2.00</td><td class="n"><b>0.53 m/s</b></td><td class="n"><b>0</b></td><td class="n">6.87</td></tr>
+              <tr><td>d1</td><td class="n">2.75</td><td class="n">2.00</td><td class="n">8.48 m/s</td><td class="n">1</td><td class="n">8.98</td></tr>
+              <tr><td>d2</td><td class="n">2.50</td><td class="n">2.00</td><td class="n">8.24 m/s</td><td class="n">2</td><td class="n">8.28</td></tr>
+              <tr><td>d3</td><td class="n">3.25</td><td class="n">2.00</td><td class="n">6.46 m/s</td><td class="n">0.75</td><td class="n">9.01</td></tr>
+            </tbody>
+          </table>
+          </div>
+          <p><b>「保留がブーストを殺している」という読みは半分だけ正しかった。</b>弾は<b>2発とも必ず消費される</b>（16/16台で発火数2.00）ので、撃てないわけではない。
+          殺されているのは<b>発進の瞬間だけ</b>——<b>ポールだけが静止（0.52-0.53 m/s）から撃ち</b>、他の3台は12本中11本で<b>7.4-9.2 m/sまで待たされる</b>。
+          グリッドではポール以外の全車の約3 m前に停止車が居るので、<code>boost_front_slow_gap_m=20.0</code> / <code>boost_front_slow_speed_mps=5.0</code> の保留が発進窓に効いている。
+          <b>同じ2発でも加速の伸びしろは静止側が大きい</b>ので、P1の平均順位1.12（32レース・2位以内31/32）の一部はこれで説明できる。</p>
+          <p class="verdict"><b>決めたこと：</b><b>門を開ける改造はしない。</b>保留の原因は「実際に3 m前に停止車が居る」ことで、
+          そこへブーストを撃つのは追突（10秒・0.45件/台）に直結する。<b>一律解禁は62レースで不採用・最後尾全敗</b>という実測が既にあり、
+          今回の測定は<b>その不採用の理由を機構で説明した</b>のであって再開の根拠ではない。
+          次は<b>費用ゼロの側</b>——回帰走行でこのログをそのまま集計し、発火速度と順位の関係をnを増やして見る。
+          変えるなら「前が停止車でなく、かつ自車が静止」の窓だけという変種を9/15-16のSIM枠で、<b>先に雑音床を測ってから</b>。</p>
+        </div>
+      </article>
+
+      <article class="log">
         <div class="logdate"><b>09-08</b>10:20</div>
         <div class="logmain">
           <div class="loghead"><h4>D4c（近接時のロールアウト刻み）は32レースでも判定不能 — 取り分41.9秒が順位に出ない</h4><span class="st st-ng">❌ 不採用</span></div>
