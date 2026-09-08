@@ -40,8 +40,11 @@
          後者は翌日に外された（max_speed_to_boost_mps=99.0）。片方だけ残っている。
          さらにブーストの継続時間は実測 10.0 秒＝8m/s で約80m を覆うので、
          37m/35m の区間の「入口で撃てばコーナーへ持ち込まない」は成立しない。 -->
+    <!-- ⚠️ 空リストは rclpy で「型が決まらない」＝ ParameterUninitializedException になる。
+         09-08 に空リストで試して**ノードが既定と同じ挙動のまま**になり、煙試験の陽性対照が
+         不成立になった。「限定なし」は**全周を 1 区間にする**ことで表す（撃てる帯 s=0-319）。 -->
     <param name="boost_windows_s"
-           value="$(eval &quot;[] if '$(env BOOST_WINDOWS_OFF 0)' == '1' else [26.0, 63.0, 132.0, 167.0]&quot;)"/>
+           value="$(eval &quot;[0.0, 340.0] if '$(env BOOST_WINDOWS_OFF 0)' == '1' else [26.0, 63.0, 132.0, 167.0]&quot;)"/>
     <param name="window_min_remaining_m" value="20.0"/>
     <!-- 【速度条件を外した・2026-08-05 実測で修正】
          当初は「速度が落ちているときだけ撃つ(<=6.5m/s)」としていたが、これは
