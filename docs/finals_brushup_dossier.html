@@ -762,8 +762,7 @@
         <div class="logmain">
           <div class="loghead"><h4>ブーストは全車が2発とも撃っている — 違うのは「撃つ場所」だった</h4><span class="st st-ok">✅ 計器が効いた</span></div>
           <p class="logmeta">計器適用後の <code>duel4 ROUNDS=1</code>（4腕とも既定＝帰無ペア）・4レース16台。陽性対照は16/16台で即成立</p>
-          <p><b>これまでブーストが発火したかは一度も測れていなかった。</b><code>_fire()</code> が1行もログを出さず、録画bagにも <code>/awsim/status</code> が無かったからで、
-          過去の「ブーストは効果なし」という判定も発火数の出所を再現できない状態だった。計器を当てたら初回の走行で答えが出た。</p>
+          <p><b style="color:var(--red)">★09-08 11:30 訂正（自己申告）：「初めて測れた」は誤り。</b><code>boost_supervisor</code> は<b>呼び出し元で <code>Boost triggered at s=… v=… (lap=…, remaining=…)</code> を既に出していた</b>し、<code>cloud_verdict.py</code> にそれを解析する実装まであった。<code>_fire()</code> だけを見て「配線が無い」と結論したのが誤り。<b>追加した重複ログは撤去した</b>（提出コードに情報ゼロの行を足さない）。<b>下の数字は有効だが新発見ではない</b>——<b>09-05の§63.3が同じ機構を既に同定し、修正 <code>boost_front_lat_m</code> まで作っている</b>（既定OFF）。<b>教訓：計器を足す前に既存のログをgrepする。</b>「機構の生死は発火数で測れない」を踏んだのは2回目。</p>
           <div class="scroll">
           <table class="tbl">
             <thead><tr><th>グリッド</th><th class="n">平均順位</th><th class="n">発火数/台</th><th class="n">1発目の速度</th><th class="n">1発目の周</th><th class="n">2発目の速度</th></tr></thead>

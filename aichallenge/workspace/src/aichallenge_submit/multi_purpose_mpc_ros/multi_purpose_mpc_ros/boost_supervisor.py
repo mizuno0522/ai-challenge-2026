@@ -210,17 +210,6 @@ class BoostSupervisor(Node):
         """
         self._publish_cmd(1.0)
         self._publish_cmd(0.0)
-        # 【★発火の計器・2026-09-08 §89.3】これまで _fire は 1 行もログを出さず、
-        # 録画 bag にも /awsim/status が無かったので「発火したか」を誰も測れなかった。
-        # 過去の「ブーストは効果なし」判定も発火数の出所を再現できない。
-        self._fire_n = getattr(self, "_fire_n", 0) + 1
-        try:
-            o = self._odom
-            self.get_logger().warn(
-                f"🚀ブースト発火 #{self._fire_n} v={float(o.twist.twist.linear.x):.2f}m/s "
-                f"残{self._boost_remaining:.0f} 周{self._lap_count}")
-        except Exception:  # noqa: BLE001
-            self.get_logger().warn(f"🚀ブースト発火 #{self._fire_n}")
 
     def _on_timer(self) -> None:
         now = self.get_clock().now()
