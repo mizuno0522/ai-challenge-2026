@@ -5584,3 +5584,44 @@ commit が存在しない」を続けて踏んだ。個別に見つけるたび�
 
 **memory 訂正**: `steer_wire_to_tire_is_half` の「速度に依らず」は**レース bag（高速主体）の範囲内での話**。
 低速を含む bag では推定が壊れるので、そのままでは低速 bag に適用できない。
+
+### §102.19 ★`--replay0` は存在しない — 9/15-16 の計画項目が前提から誤っていた（09-10 07:55）
+
+**調べ方**（走行ゼロ・GPU に触らない）: AWSIM は Unity ビルドなので、引数の一覧は
+`AWSIM_Data/Managed/Assembly-CSharp.dll` の **UTF-16 文字列**に入っている。
+`strings -e l` で `--` 始まりを全部抜いた（`strings` 既定の 8bit では 0 件で、これが
+「見つからない＝無い」と誤読しかけた点）。
+
+**結果: `--replay0` は無い。`replay` という語が AWSIM／AWSIM_old の両方で 0 件。**
+`playback` 0 件・`rosbag` 0 件・`ghost` 0 件・`follow-path` 0 件＝**過去ログを別車両として
+再生する機能は、この AWSIM には名前を変えても存在しない**。
+
+⚠️ 台帳とドシエの「`--replay0`（過去ログを別車両として再生）と `--vehicle-poses` が公式機能」
+（§0.4c・09-05 の運営資料由来）は**半分が誤り**。`--vehicle-poses` は実在するが、
+文字列 `[VehicleTuning] skipping start.positions: --vehicle-poses (CLI) takes precedence` /
+`Applied {0} vehicle pose(s) from {1}` のとおり **開始姿勢を置くだけ**で再生ではない。
+
+**実在する引数のうち、使えるもの／今日以降に効くもの**
+
+    --overtaking-lane <on|off>     ★今日 11:35 の N2 較正で使う予定のもの。**実在を確認**
+    --vehicle-poses <path>         開始姿勢の YAML。楔ハーネスやグリッド位置の振り分けに使える
+    --start-random <on|off> / --start-random-seed <int> / --start-random-range / -min-separation
+                                   ★**グリッド位置の交絡を乱択で潰せる**（今まで知らなかった）
+    --scenario <path>              NPC はここから湧く（"NPCs are spawned from the scenario YAML"）
+    --race-config <key|path> / --vehicle-config <key|path>
+    --v2x <on|off>  --max-acceleration <float>  --endless  --leaderboard  --safety-gate <all|N|testN|file>
+    --multiplay <server|client|host> ほか多数（別マシン間の対戦）
+
+**⇒ 計画の訂正**: 9/15「`--replay0` の配線実装」／9/16「組めていれば決勝の形で 1 本」は
+**前提が無いので削除**する。他チームの走行線を相手役にする道は AWSIM 側には無い。
+
+**代わりに残る道**（実装するとしても F2 以降・今は着手しない）:
+1. **V2X 注入型のゴースト** — 我々は他車を `/v2x/vehicle_positions` **だけ**で見ている
+   （`overtake.sh` の註: AWSIM の NPC は V2X に載らず、bt_navigator は 34 分走って検知 0 件）。
+   ＝ 記録した他チームの姿勢を V2X に流し込めば、**追従器の整定に依存せず**相手役を作れる。
+   09-08 のゴースト失敗（相手役が壁に当たり続けた）は「相手役が実車で追従器が要る」ことが原因で、
+   V2X 注入ならその原因ごと消える。⚠️ ただし**相手は物理的に衝突しない**＝接触の土俵にはならない。
+2. **`--start-random`** でグリッド位置の交絡を乱択に落とす（これは安く、効く）。
+
+**教訓**: 「公式機能」と書いた引数は、**使う前にバイナリで実在を確かめる**。
+資料の記述と手元のビルドは別物で、今回は 1 日ぶんの枠がその前提に乗っていた。
