@@ -665,7 +665,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
 
         # ★閉じた折れ線の末尾の複製点を落とす閾値（中央点間隔に対する比）。0.0 で無効＝従来。
         self._closed_line_fix = float(
-            self.declare_parameter("closed_line_fix", 0.0).value)
+            self.declare_parameter("closed_line_fix", 0.5).value)
         # ★出力側の舵レート上限[rad/s]。0.0 で無効（挙動不変）。
         # ⚠️ 宣言は必ずここ（__init__）で。購読コールバックの中で declare すると
         #    2 度目に ParameterAlreadyDeclaredException でノードが死ぬ。

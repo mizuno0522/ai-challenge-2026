@@ -522,7 +522,7 @@
            それを独立した waypoint として読むと退化区間で接線を取り、1 点だけ向きが
            94-127° 狂う。その点の走路幅は「左右 6.1 m ずつ」の嘘になっていた。
            値は「中央点間隔に対する比」。0.5 なら間隔の半分未満の末尾区間を複製とみなす。 -->
-      <param name="closed_line_fix" value="$(env MPPI_CLOSED_LINE_FIX 0.0)" type="float"/>
+      <param name="closed_line_fix" value="$(env MPPI_CLOSED_LINE_FIX 0.5)" type="float"/>
       <param name="obs_pred_body" value="$(env MPPI_OBS_PRED_BODY 1)" type="int"/>
       <!-- 【★B: 周長を閉じる線分で出す・2026-09-09】★09-09 既定 ON（1）。0 で従来へ戻せる。
            従来は s[-1] + ds[0] で **+0.939 m 過大**（閉じる線分は 0.085 m）。
