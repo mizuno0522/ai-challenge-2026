@@ -5700,3 +5700,61 @@ commit が存在しない」を続けて踏んだ。個別に見つけるたび�
 **★`--overtaking-lane` は現行 AWSIM に存在する**（09-10 再確認・`AWSIM` 4 件／`AWSIM_old` 0 件）。
 §45.3（09-03）の「手元の AWSIM に無い」は**当時のバイナリの話で、いまは超過済み**
 （現バイナリは 09-03 12:23 版）。＝ **N2 の較正は実行可能**。11:35 の枠で走らせる。
+
+### §102.22 ★N2 の較正は「探索」ではなくなった — ゾーンは既に ON で、罰は既に計測されていた（09-10 08:45）
+
+11:35 の枠を探索でなく実行に使うため、`--overtaking-lane` の較正手順を先に書こうとしたら、
+**前提が 3 つとも違っていた**（すべて走行ゼロで判明）。
+
+**① `--overtaking-lane on` は**（更新版 AWSIM が入ったので）**もう効いている**
+
+    § 45.3（09-03）「手元の AWSIM に無い・0 件」→ 現バイナリ（09-03 12:23 版）は **4 件**
+    s2r-final.sh はバイナリが知っている時だけ渡す設計で、`"${extra[@]}"` は exec に**渡っている**
+    ★陽性対照（走行中プロセスの /proc/<pid>/cmdline を直読み）:
+        --start-count-seconds 10 / --timeout 600 / --handicap on / --wall-recovery off
+        **--overtaking-lane on**   ← 実際に渡っている
+    ⚠️ コンテナに `strings` が居るかが分水嶺だった（`/usr/bin/strings` 有り＝ガードは通る）。
+       無ければ黙って else に落ち、**気づかないまま「ゾーン無し」で走り続ける**ところだった。
+
+**② BLOCK の罰は最初から結果 JSON に入っていた**（新しい計器は要らなかった）
+
+    d*-result-details.json の `penalty_by_kind` = {crash, wall, over, **block**}
+    ★直近 **144 台×レース**の集計:  wall 119 / crash 42 / over 0 / **block 0**
+
+**⇒ 我々は BLOCK の罰を一度も取っていない。** ゾーンは ON で、判定器も動いている（＝陰性が本物）。
+＝ **BLOCK 退避（§61 で「F2 に ON」候補）は、我々には存在しない問題を解く処置**。
+F2 に入れる根拠は「害が無い（タダ）」だけで、**取り分はゼロと実測された**。
+⇒ **F2 でも入れない**を既定線にする（入れる側に立証責任がある）。§102.21 の未決を 1 つ閉じる。
+
+**③ 決勝の打ち切りは 420 秒だが、我々は 600 秒で走っている**（`RACE_TIMEOUT` が script の既定に勝つ）
+
+    ★144 台×レースのうち **420 秒を超えた完走は 0 本**（完走 144/144・最悪 389.3・中央 308.7・p90 322.0）
+    § 45 の「回帰 35 レースの最悪は 428-530 秒＝決勝なら未完走」は**当時の版の話で、いまは超過済み**。
+    ⇒ いまの版では 600→420 の差は**判定を変えない**。ただし尾は 389.3 で余裕 30.7 秒しかないので、
+      **今後の走行は `RACE_TIMEOUT=420` に寄せる**（走行中の duel4 は腕を揃えるため触らない）。
+
+**④ AWSIM の Debug.Log はどこにも残っていない**（＝ここだけ本当に足りない）
+
+`awsim.log` は **31 行**で Unity の boot config だけ。`OvertakingLane: zone ready (…)` が出ていない。
+バイナリにはこの行があり、**公式の閾値をそのまま印字する**:
+
+    OvertakingLane: zone ready (enabled={0}, {1} points, fillCenter={2}, renderers={3},
+                     attacker>={4}km/h, slow<={5}km/h, evacuate {6}s, penalty {7}s)
+    OvertakingLane: hot={0}          ← ゾーンの出入り＝**s 範囲を出せる**
+    OvertakingLane: BLOCK fired on vehicle index {0} ({1})
+    OvertakingLane: no OvertakingLaneZone in scene, feature disabled.   ← 出たらゾーンが無い
+
+ゾーン本体は scene に在る（`level1` に `OvertakingLaneZone`。level1 は citycircuit を含む）。
+
+**⇒ 11:35 の N2 較正はこれだけになった**（探索は終わっている）:
+1. `s2r-final.sh` の exec に Unity 標準の **`-logFile "${LOG_DIR}/awsim_player.log"`** を足す
+   （⚠️ **走行中の duel4 が終わってから**。この script はレース毎に起動されるので、
+    いま編集すると実験の途中で腕が変わる）
+2. 1 レース走らせて `awsim_player.log` の `zone ready` 行を読む
+   → **attacker / slow の km/h と evacuate / penalty の秒が公式値として直接出る**
+   （§102.21 の「6.5 か 7.5 か」は**推測せずに決まる**）
+3. `hot=` の遷移時刻を `/localization/kinematic_state` の s に写して**ゾーンの s 範囲**を出す
+   → `BLOCK_ZONE_S0/S1`。§61 の 45/85 が実位置かを照合する
+
+**教訓**: 「較正が要る」と思っていた 3 つのうち 2 つは**既に測れていた**。
+計器を足す前に既存の出力（ここでは結果 JSON の `penalty_by_kind`）を見る、をまた踏んだ。
