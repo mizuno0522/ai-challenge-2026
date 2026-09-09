@@ -167,7 +167,7 @@ MPPI_OBS_PRED_BODY   1           他車予測を参照線座標で（09-09 採�
 MPPI_SEAM_FIX        1           周長を閉じる線分で（09-09 採用）
 MPPI_CLOSED_LINE_FIX 0.5         参照線の末尾の複製点を落とす（09-09 採用）
 MPPI_WEDGE_CLASSIFY  0.0         楔の型の判定（計器・既定 OFF）
-ESCAPE_REAR_GUARD    0.0         後退の後方確認（⚠️ 台帳は「採用」だが既定 OFF・要確認）
+ESCAPE_REAR_GUARD    0.0         後退の後方確認（実装済み・未測定＝**未採用**。09-10 の全 knob 監査で確認。実機 F1 では 4.0 → §6 の差分表）
 ```
 
 ⚠️ **これらは launch の既定値**で、提出 tar に含まれる。`docker-compose.yml` は tar に入らないので、
