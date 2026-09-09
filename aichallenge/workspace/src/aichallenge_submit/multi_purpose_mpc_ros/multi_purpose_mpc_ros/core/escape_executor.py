@@ -422,8 +422,10 @@ class EscapeExecutorMixin:
         if m is not None and getattr(m, "_sdf", None) is not None:
             try:
                 import numpy as _np
-                d = m.disc_wall_dist(_np.array([pose.x]), _np.array([pose.y]),
-                                     _np.array([float(getattr(pose, "theta", 0.0))]))
+                # ★4 隅で測る（2026-09-10 修正）。ディスク版は中心線なので隅に届かず、
+                #   壁型を 65%→21% に取りこぼしていた。
+                d = m.corner_wall_dist(_np.array([pose.x]), _np.array([pose.y]),
+                                       _np.array([float(getattr(pose, "theta", 0.0))]))
                 if d is not None:
                     corner = float(_np.min(d))
             except Exception:      # noqa: BLE001

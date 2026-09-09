@@ -180,7 +180,8 @@ gate1 gate2 gate3: simulator autoware-simulator
 
 eval:
 	@echo "Start evaluation simulation (AWSIM + Autoware)"
-	docker compose up -d autoware-simulator-evaluation
+	@echo "Log dir: .$(LOG_DIR)"
+	LOG_DIR=$(LOG_DIR) docker compose up -d autoware-simulator-evaluation
 	$(MAKE) awsim-request-start
 	@echo "To stop: make down  (docker compose down --remove-orphans)"
 

@@ -136,6 +136,11 @@ class BoostSupervisor(Node):
         self._odom = msg
 
     def _status_cb(self, msg: Float32MultiArray) -> None:
+        # ⚠️ 長さを確かめてから読む（2026-09-10）。短い配列で IndexError が
+        # コールバックから抜けると**ブーストのノードが死ぬ**＝そのレースの 2 発を失う。
+        # 実測では長さは全部 7 だが、失うものが大きいので最小の検査を入れる。
+        if len(msg.data) <= self._IDX_IS_BOOSTING:
+            return
         self._lap_count = int(msg.data[self._IDX_LAP_COUNT])
         self._this_lap_time = float(msg.data[self._IDX_LAP_TIME])
         self._boost_remaining = float(msg.data[self._IDX_BOOST_REMAINING])

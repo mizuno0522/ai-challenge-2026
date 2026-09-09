@@ -472,6 +472,31 @@ class MPPI:
         self.last_diag["obs_cap_pen_max"] = float(pen.max())
         return cfg.w_obs * np.sum(pen, axis=1)
 
+    def corner_wall_dist(self, X, Y, PSI):
+        """★車体 **4 隅** の最小壁距離[m]（SDF）。SDF が無ければ None。
+
+        ⚠️ `disc_wall_dist` は**中心線上の 3 ディスク**（`X + dx*cos`）で測っており、
+        **横オフセットが無いので車体の隅に届かない**。楔は「隅が壁に当たる」形なので、
+        楔の型の判定にディスク版を使うと**壁型を取りこぼす**。
+        実測（2026-09-10・duel4 32 レース）: ディスク版が見る壁距離は中央 1.08 m で
+        <0.5 m は 83 件中 11 件。同じ場面を 4 隅（占有格子）で測ると中央 **0.41 m**。
+        型の比率が **壁 65% → 21%** に潰れていた。
+        """
+        if self._sdf is None:
+            return None
+        cfg = self.cfg
+        X = np.asarray(X, dtype=float); Y = np.asarray(Y, dtype=float)
+        PSI = np.asarray(PSI, dtype=float)
+        cs, sn = np.cos(PSI), np.sin(PSI)
+        out = None
+        for dx, dy in ((cfg.body_front, cfg.body_half_width),
+                       (cfg.body_front, -cfg.body_half_width),
+                       (cfg.body_rear, cfg.body_half_width),
+                       (cfg.body_rear, -cfg.body_half_width)):
+            d = self._sdf_at(X + dx * cs - dy * sn, Y + dx * sn + dy * cs)
+            out = d if out is None else np.minimum(out, d)
+        return out
+
     def disc_wall_dist(self, X, Y, PSI):
         """★T9: 車体 3 ディスク（後・中・前）の最小壁距離[m]（SDF・ディスク半径ぶん引く）。
         SDF が無ければ None。戦術層の幅ゲートが壁の形を見るために使う（コストと同じ幾何）。"""

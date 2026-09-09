@@ -73,3 +73,46 @@ def test_thresholds_are_tunable():
     """閾値を動かせること（つまみが死んでいないことの陽性対照）。"""
     assert classify_wedge(INF, 0.60, 9.0, INF, wall_m=0.5) == WEDGE_UNKNOWN
     assert classify_wedge(INF, 0.60, 9.0, INF, wall_m=1.0) == WEDGE_WALL
+
+
+def test_corner_geometry_reaches_the_corners():
+    """★壁距離は**車体 4 隅**で測ること（2026-09-10 の修正）。
+
+    `disc_wall_dist` は中心線上の 3 ディスク（`X + dx*cos`）で、**横オフセットが無い**。
+    平行な壁に真っ直ぐ向かい合っているだけなら差は小さいが（実測 0.54 対 0.50）、
+    **車体が斜めを向くと隅が大きく張り出す**——楔はまさにその姿勢である。
+    実測（duel4 32 レース）で型の比率が壁 65%（4 隅・占有格子）→ 21%（中心線）に潰れていた。
+    """
+    import math
+    import numpy as np
+    from multi_purpose_mpc_ros.core.mppi import (
+        MPPI, MPPIConfig, ReferenceArrays, _NearestWaypointGrid)
+    n = 60
+    x = np.arange(n, dtype=float)
+    y = np.zeros(n)
+    ref = ReferenceArrays(x, y, np.zeros(n), np.zeros(n), x.copy(),
+                          np.full(n, 3.0), np.full(n, -3.0),
+                          _NearestWaypointGrid(x, y, 0.25))
+    m = MPPI(MPPIConfig(seed=0), ref)
+    # y > 1.0 が壁の距離場（0.1 m 格子）
+    res, ox, oy, w, h = 0.1, 0.0, -5.0, 600, 100
+    occ = np.ones((h, w), dtype=np.uint8)
+    for r in range(h):
+        if oy + ((h - 1) - r) * res > 1.0:
+            occ[r, :] = 0
+    m.set_sdf(occ, res, ox, oy)
+
+    X, Y = np.array([10.0]), np.array([0.0])
+    # ① 真っ直ぐ: 差は小さい（ディスク版でも見落とさない）
+    P0 = np.array([0.0])
+    assert abs(float(m.corner_wall_dist(X, Y, P0)[0])
+               - float(m.disc_wall_dist(X, Y, P0)[0])) < 0.15
+
+    # ② ★斜め（楔の姿勢）: 隅が大きく張り出し、ディスク版は見落とす
+    P1 = np.array([0.3])
+    corner = float(m.corner_wall_dist(X, Y, P1)[0])
+    disc = float(m.disc_wall_dist(X, Y, P1)[0])
+    assert corner < disc - 0.15, (
+        f"斜めのときに隅が近く出ていない: 隅{corner:.2f} ディスク{disc:.2f}。"
+        "中心線で測ると楔の姿勢で壁を見落とす")
+    assert corner < 0.2, f"隅は壁のすぐ手前のはず: {corner:.2f}m"

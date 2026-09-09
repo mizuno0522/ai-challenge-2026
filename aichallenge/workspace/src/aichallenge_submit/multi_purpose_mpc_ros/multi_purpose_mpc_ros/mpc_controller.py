@@ -1422,6 +1422,12 @@ class MPCController(EscapeExecutorMixin, Node):
         self._q_psi_applied = target
 
     def _awsim_status_callback(self, msg):
+        # ⚠️ 長さを確かめてから読む（2026-09-10）。AWSIM の仕様は 7 要素だが、
+        # 短い配列が来ると IndexError が購読コールバックから抜けて**ノードごと死ぬ**。
+        # 実測（完走 bag 32 本・110,122 メッセージ）では長さは全部 7 で、**起きていない障害**。
+        # 予防として最小の検査だけ入れる（挙動は変わらない）。
+        if len(msg.data) < 7:
+            return
         laps = int(msg.data[1])
         lap_time = msg.data[2]
         # section = int(msg.data[3])
