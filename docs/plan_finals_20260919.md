@@ -1720,6 +1720,44 @@ M2 の正しい土俵は**楔の姿勢から始めるハーネス**（1 試行 3
 **打ち切り条件**: 全腕 29.5 Hz を割ったら計器が挙動を変えている（設計違反）＝そこで止める。
 480 秒超・未完走が出たら新既定の回帰失敗として原因究明を優先する。
 
+**★11:00 以降に実行する順（09-10 09:55 に先に書いた・当日は考えずに流す）**
+
+```bash
+cd ~/aichallenge-racingkart
+
+# ① 判定（走行が 32/32 になってから）
+python3 aichallenge/utils/wedge_wall_truth.py output/duel4_wedge2.manifest   # ★合格線＝適合率
+python3 aichallenge/utils/wedge_kind_tally.py  output/duel4_wedge2.manifest  # 型の比率（参考）
+python3 aichallenge/utils/duel4_report.py      output/duel4_wedge2.manifest  # 新既定の通しの回帰
+
+# ② N2（1 レースだけ）— AWSIM の Debug.Log を残す。⚠️ duel4 が完全に終わってから編集する
+#    （s2r-final.sh はレース毎に起動されるので、走行中に触ると実験の腕が変わる）
+python3 - <<'PY'
+p='aichallenge/simulator_scripts/s2r-final.sh'; s=open(p).read()
+a='    --target-fps 30'
+b='    --target-fps 30 \\\n    -logFile "${LOG_DIR:-/output}/awsim_player.log"'
+assert s.count(a)==1 and '-logFile' not in s
+open(p,'w').write(s.replace(a,b))
+PY
+LAPS=1 RACE_TIMEOUT=180 make eval          # 1 本流す（土俵は問わない・ログが目的）
+grep -h "OvertakingLane" output/*/awsim_player.log | sort -u
+#   → zone ready 行に attacker>=X km/h / slow<=Y km/h / evacuate Zs / penalty Ws が出る
+#   → §102.21 の「6.5 か 7.5 か」がここで確定する。hot= の遷移でゾーンの s 範囲も出る
+
+# ③ duel4 2 本目 = F1 構成の回帰（32 レース・帰無ペア 2 組同梱・約 4.3 時間）
+#    ⚠️ ARMS は「名前=VAR=値 VAR=値」を | で 4 つ。全腕で分類器を ON にして楔の母数も貯める
+ARMS='f1=ESCAPE_REAR_GUARD=4.0 MPPI_WALL_CUT_PUSH=1.0 MPPI_WEDGE_CLASSIFY=1|f1r=ESCAPE_REAR_GUARD=4.0 MPPI_WALL_CUT_PUSH=1.0 MPPI_WEDGE_CLASSIFY=1|base=MPPI_WEDGE_CLASSIFY=1|baser=MPPI_WEDGE_CLASSIFY=1' \
+  ROUNDS=8 MANIFEST=output/duel4_f1.manifest nohup aichallenge/utils/duel4.sh >/dev/null 2>&1 &
+
+# ④ 走り出したら**最初の 1 レース**で陽性対照を目で見る（合格線 ⑥・§102.22 で踏んだ穴）
+#    N1: 「後方に車が居るので後退を切り詰め」／G: 「🧱G: 押し付け検知」
+grep -hE "🧱G: 押し付け検知|後退を切り詰め|後退でなく前進で始める" output/<最新>/d*/autoware.log
+#    ⚠️ f1 腕で 0 件なら「無害」ではなく「効いていない」＝判定にならないので、
+#       env がノードに届いているかを ros2 param で確かめる（compose→launch→param の順）
+```
+
+⚠️ `duel4.sh` は `flock` で二重起動を止めるので、①の途中で③を打っても壊れない（拒否される）。
+
 #### ★09-10 未明の枠（01:00 確定・09-09 に飛んだ 2 枠の回収）★完了
 
 | 時刻 | 内容 | 判断点 |
