@@ -5515,3 +5515,38 @@ v1 は `disc_wall_dist`（**中心線上の 3 ディスク**）で壁を測っ�
    **近づかなければ「隅」は原因ではない**ので設計をやり直す
 4. ⬜ 型に応じた処置（**壁型のときだけ** `ESCAPE_REV_DIR_STEER` を使う）
    ⚠️ 08-18 の修正（舵を殺す）を巻き戻さないため、**型を見ずに舵を戻してはいけない**
+
+### §102.17 全 knob 監査 — 「採用と書いたのに既定が不活性」を網羅的に潰した（09-10 07:20）
+
+**なぜやったか**: N1(`ESCAPE_REAR_GUARD`) と BLOCK で「台帳は採用と書いてあるのに既定 OFF・それを反転した
+commit が存在しない」を続けて踏んだ。個別に見つけるたびに直すのでは**同型が何本残っているか分からない**ので、
+238 本の env つまみを全部機械的に突き合わせた。走行を止めずにできる（読むだけ）ので前倒しで実施。
+
+**① compose の既定 ↔ launch の既定**（提出 tar に compose は入らないので、ずれるとローカルの腕と出荷が別物）
+
+    共通 219 本 / **ずれ 0 件**
+    compose にあり launch が読まない 19 本 … 全部ハーネス側(LAPS/RACE_TIMEOUT/…)か node が os.environ で直読み
+                                              (`MPPI_EMERGENCY` `MPPI_USE_BT_TACTICS`・既定は一致)
+    launch が読むが compose が渡さない 4 本 … `MPC_FREE_SPACE_RIVALS` `MPC_SEARCH_BAND_MIN`(死んだ MPC 系)・`NAME` `VEHICLE_ID`
+
+**② 「既定が不活性なのに肯定的に語られている」つまみ**（docs 全文 × 採用/リリース/合格 で機械抽出）
+
+    候補 12 件 → **コード上の矛盾は 0 件**。内訳:
+      ・事前登録文を拾っただけ … ADAPT_K / CLOSING_BRAKE_DEC / HARD_CAP_EXCESS / ESCAPE_REV_DIR
+      ・明記済みの撤回 …………… OUT_STEER_RATE(+10.3秒で否決) / OVERLAP_HOLD(本文に「採用しない」) /
+                                 ESCAPE_HOLD_STOPPED(逆効果) / USE_MPPI・USE_STUCK_RECOVERY(影響ゼロと註記)
+      ・ハーネス側 ……………… GHOST_RACELINE / HOST_GID
+      ・**真の撤回漏れは記憶の側だけ** … `MPPI_STOPPED_GAP` は `6317e25` で正しく 0.0 に戻っていたが、
+        memory の索引は「✅採用」のままだった。→ 索引と本文を訂正済み。
+
+⚠️ `git log -S` は**値だけの変更を拾わない**（`4.0`→`0.0` は "MPPI_STOPPED_GAP" の出現数が変わらない）。
+   この監査で `-S` は STOPPED_GAP の revert を見落とし、`-G`（正規表現で行を見る）で初めて出た。
+   **つまみの履歴を追うときは `-G` を使う。**
+
+**残る本物の課題**（コードの矛盾ではなく未決の判断）:
+  ・N1 `ESCAPE_REAR_GUARD` / BLOCK 一式 / `MPPI_ESCAPE_REV_DIR` は「実装済み・既定 OFF・**一度も走行で測っていない**」。
+    これは矛盾ではなく**未採用**。台帳の表現を「採用」から「実装済み・未測定」へ統一した。
+  ・BLOCK の値は既定 OFF に加え、ON にしたときの値そのものが公式規定と食い違う（節 §102.14）。
+
+**結論**: 出荷挙動と台帳の食い違いは**コードには無い**。ドリフトするのは記憶と索引の側。
+以後、つまみの状態を語るときは docs でなく `mpc.launch.xml` の既定を一次情報にする。
