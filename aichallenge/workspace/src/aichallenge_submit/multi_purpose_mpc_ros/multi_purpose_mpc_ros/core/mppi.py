@@ -56,6 +56,18 @@ def _wrap_to_pi(a):
 
 @dataclass
 class MPPIConfig:
+    """MPPI の設定。
+
+    ⚠️【既定は **mppi_controller が実際に組む値** に揃えてある・2026-09-10】
+    以前は core の既定が a_max 1.5 / v_max 9.72 / steer_realize_gain 1.0 / steer_tau 0.0 /
+    v_cmd_max 0.0 / rollout_a_max 0.0 で、**ノードの実効値と 6 箇所違っていた**。
+    これは実害を出した: 他車予測の座標系の欠陥を回転不変性で試験したとき、
+    core の既定（rollout_a_max 0＝a_max 1.5 を使う）で書いたら**自車が予測の中で速く加速して
+    +x でも相手に追いつき、両方 pen≈1 で差が消えて試験が通ってしまった**。
+    ノードの実効値に直したら落ちた。
+    ＝ **core の既定で書いた試験は、本番と違う条件を測る。**
+    揃えたときに既存 213 本は 1 本も落ちなかったので、安全に統一できた。
+    """
     # --- 探索 ---
     num_samples: int = 256      # K
     horizon: int = 33           # N
@@ -97,7 +109,7 @@ class MPPIConfig:
     # ⚠️ a_max は **出力の加速指令のクリップにも使われている**ので下げてはいけない
     #    （下げると本当に加速しなくなる）。予測にだけ使う値をここで分ける。
     # 0 で無効（a_max をそのまま使う＝従来動作）。
-    rollout_a_max: float = 0.0
+    rollout_a_max: float = 0.50
 
     # --- 【アクチュエータの較正・2026-08-20 実ログ3本で同定】 ---
     # ロールアウトは「選んだδが即座に実現する」前提だった。実測はそうではない:
@@ -109,8 +121,8 @@ class MPPIConfig:
     # 壁までの余裕（0.2-0.7m）を評価できない＝ロールアウトが壁を見られない。
     # ⚠️ 出力のクリップには使わない（rollout_a_max と同じ扱い）。予測にだけ効く。
     # 既定は 1.0 / 0.0 ＝ 従来と1bitも変わらない。
-    steer_realize_gain: float = 1.0   # 実現タイヤ角 / 内部δ
-    steer_tau: float = 0.0            # [s] 一次遅れの時定数。0 で無効
+    steer_realize_gain: float = 0.515 * 1.639   # 実現タイヤ角 / 内部δ
+    steer_tau: float = 0.25            # [s] 一次遅れの時定数。0 で無効
     # 【実現タイヤ角の変化率上限・2026-08-22】0 で無効＝従来と1bit同じ。
     # ⚠️ ゲイン(0.844)と遅れ(τ=0.25)はロールアウトに入れたのに、**レートだけ入れて
     #    いなかった**。実測（3台6戦・v>3 の 35,127tick）:
@@ -127,11 +139,11 @@ class MPPIConfig:
     length: float = 1.087
     delta_max: float = np.deg2rad(32.0)
     a_min: float = -3.0
-    a_max: float = 1.5
+    a_max: float = 2.0
     throttle_kp: float = 5.0
 
     # --- 速度目標 ---
-    v_max: float = 35.0 / 3.6
+    v_max: float = 10.0
     # 【サンプリングの上限を目標から分離する・2026-08-22 実測で追加】
     # `v_max` は長らく **2つの役目**を兼ねていた:
     #   (a) 目標速度の上限（v_target_ref のクリップ）
@@ -176,7 +188,7 @@ class MPPIConfig:
     # ソフト cap（w_speed）は接近中に 3 m/s 以上の超過を許し（run117: cap 2.2 で 5.65）、追突した。
     # 追従が cap の近くにあるときは何もしない＝通常の追従は従来どおり。0.0 で無効。
     hard_cap_excess_mps: float = 0.0   # 【T12b・2026-08-30】ghost で単独でも +96 秒の臆病化＝OFF（§19.2）
-    v_cmd_max: float = 0.0
+    v_cmd_max: float = 12.5
     # 横シフト時にコーナー速度上限を平行曲線の曲率で引き直す。0/False で無効。
     offset_curvature_comp: bool = False
     ay_max: float = 11.5        # コーナー目標 v = sqrt(ay_max / kappa)。⚠️15.0 は T4 で戻した
