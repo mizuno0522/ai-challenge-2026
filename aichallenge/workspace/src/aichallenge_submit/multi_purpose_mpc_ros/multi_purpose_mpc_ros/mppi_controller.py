@@ -486,6 +486,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             self.declare_parameter("escape_rear_guard_m", 0.0).value)
         self.ESCAPE_REAR_MIN_M = float(
             self.declare_parameter("escape_rear_min_m", 0.3).value)
+        # ★M2（2026-09-10）: 後退の向き直し(`ESCAPE_REV_DIR_STEER`)を**型で絞る**。
+        # 空文字＝従来どおり全型。"wall" なら壁型のときだけ。分類器 OFF なら絞らない。
+        self.WEDGE_REV_DIR_KINDS = str(
+            self.declare_parameter("wedge_rev_dir_kinds", "").value or "")
         # ★V2X の伝送遅延補償（§0.4c-3）。0.0 ＝ OFF＝従来どおり受信時刻で差分・外挿なし。
         # 値は外挿の上限 [s]（stamp が壊れていても暴走しないための蓋）。0.3 程度が妥当。
         self.V2X_LATENCY_COMP = float(

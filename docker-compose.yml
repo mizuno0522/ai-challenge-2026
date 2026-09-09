@@ -66,6 +66,7 @@ x-autoware-base: &autoware-base
     - MPPI_CLOSED_LINE_FIX=${MPPI_CLOSED_LINE_FIX:-0.5}  # ★末尾の複製点を落とす（0=従来）
     - MPPI_WEDGE_CLASSIFY=${MPPI_WEDGE_CLASSIFY:-0.0}   # ★楔の型を判定してログに残す（0=無効・計器のみ）
     - MPPI_WEDGE_INTENT_MAX=${MPPI_WEDGE_INTENT_MAX:-5.0}
+    - MPPI_WEDGE_REV_KINDS=${MPPI_WEDGE_REV_KINDS:-}   # ★M2 後退の向き直しを型で絞る（空=全型）
     - MPPI_ARC_STEP=${MPPI_ARC_STEP:-0.0}         # ★D4b 弧長刻み（0=無効）
     - MPPI_ARC_V_FLOOR=${MPPI_ARC_V_FLOOR:-0.5}
     - MPPI_ARC_DT_MAX=${MPPI_ARC_DT_MAX:-0.30}

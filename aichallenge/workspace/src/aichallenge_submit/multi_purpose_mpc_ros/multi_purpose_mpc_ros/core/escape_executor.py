@@ -247,6 +247,15 @@ class EscapeExecutorMixin:
     #    殺す。前方車ガード（bt_navigator の kBlockedPatienceSec = 5.0）と同じ我慢時間にして、
     #    変えるのは「判定の根拠」だけにする（前に車が見えるか → 自分で止めたか）。
     WEDGE_INTENT_MAX_SEC = 5.0
+    # ★M2: 後退の向き直しを**型で絞る**（2026-09-10）。空文字＝従来どおり全型に当てる。
+    # 例 "wall" なら壁型のときだけ `_rev_dir_steer` が働き、他の型では一字一句従来の舵。
+    # 【なぜ型で絞るか】後退の舵を殺した 08-18 の `1fffd79e` は連鎖を 87→1 に減らした
+    # **正しい修正**。全型に舵を戻すとそれを捨てることになる。一方で舵が 0 だと
+    # Δψ = s·tan(δ)/L = 0 ＝ **いくら下がっても向きが 1 度も戻らない**ので、
+    # 壁に斜めに刺さった型（§102.16.2）だけは向き直しが要る。両立させる唯一の形。
+    # ⚠️ 分類器（WEDGE_CLASSIFY）が OFF だと型が None になる。そのときは**絞らない**
+    #    （＝従来どおり）。型を知らないのに抑止すると、静かに機構を殺すことになる。
+    WEDGE_REV_DIR_KINDS = ""
     # 後ろ左右の差がこれ未満なら「どちらでもない」として従来の舵を使う[m]
     ESCAPE_REV_DIR_MARGIN_M = 0.5
     FREE_SPACE_MAX_M = 8.0
@@ -541,6 +550,14 @@ class EscapeExecutorMixin:
         if self.ESCAPE_REV_DIR_STEER <= 0.0 or self._free_space_m is None \
                 or len(self._free_space_m) < 6:
             return commanded
+        # ★M2: 型で絞る。空なら全型（従来）。型が分からない（分類器 OFF）なら絞らない。
+        kinds = getattr(self, "WEDGE_REV_DIR_KINDS", "") or ""
+        if kinds:
+            k_now = getattr(self, "_wedge_kind_now", None)
+            if k_now is not None and k_now not in {
+                    z.strip() for z in kinds.split(",") if z.strip()}:
+                self.rev_dir_skip_n = getattr(self, "rev_dir_skip_n", 0) + 1
+                return commanded
         rear_l = float(self._free_space_m[3])   # 135deg ＝ 後ろ左
         rear_r = float(self._free_space_m[5])   # 225deg ＝ 後ろ右
         if abs(rear_l - rear_r) < self.ESCAPE_REV_DIR_MARGIN_M:
@@ -878,9 +895,13 @@ class EscapeExecutorMixin:
         # 型ごとの脱出時間を貯めて「どの型でいまの脱出が下手か」を測るための母数にする。
         # 実測（12 レース 37 回）: 壁型 65%・中央 21.4 秒／挟まれ 11%／不明 24%。
         _wk = ""
+        # ⚠️ **毎エピソードで必ず捨てる**。前回の型が残っていると、分類に失敗した回に
+        #    「前の型」で処置を切り替えてしまう（静かに間違う側の壊れ方）。
+        self._wedge_kind_now = None
         if self.WEDGE_CLASSIFY > 0.0:
             try:
                 k = self._wedge_kind(pose)
+                self._wedge_kind_now = k        # ★M2 が読む（型ごとの処置の切り替え）
                 if k is not None:
                     _, _cap, _cw, _nr, _bh = self._wedge_last
                     _wk = (f" 型={k} cap={'inf' if _cap is None or _cap == float('inf') else f'{_cap:.2f}'}"

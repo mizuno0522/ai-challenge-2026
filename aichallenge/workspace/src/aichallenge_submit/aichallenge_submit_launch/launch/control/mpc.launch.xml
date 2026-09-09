@@ -469,6 +469,8 @@
            今夜の走行がすべて 30.0Hz なのは K=256 だから。 -->
       <!-- 脱出の後退方向を後方レイで決める。0.0 で無効（挙動不変）。 -->
       <param name="escape_rev_dir_steer" value="$(env MPPI_ESCAPE_REV_DIR 0.0)" type="float"/>
+      <!-- ★M2: 後退の向き直しを型で絞る。空＝全型（従来）。"wall" で壁型のみ。 -->
+      <param name="wedge_rev_dir_kinds" value="$(env MPPI_WEDGE_REV_KINDS '')" type="str"/>
       <!-- ★楔の型の判定（§102.16・2026-09-09）。0.0 で無効＝従来と一字一句同じ。
            >0 で脱出の開始ログに「意図した停止 / 壁型 / 挟まれ型 / 不明型」と、その根拠
            （戦術層の cap・壁距離・最寄り他車・後方の他車）を残す。**挙動は変えない計器**。
