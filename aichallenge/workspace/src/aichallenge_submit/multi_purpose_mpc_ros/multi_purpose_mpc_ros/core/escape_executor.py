@@ -41,6 +41,42 @@ from autoware_auto_vehicle_msgs.msg import GearCommand
 from geometry_msgs.msg import Pose2D
 
 
+WEDGE_INTENT, WEDGE_WALL, WEDGE_PINCHED, WEDGE_UNKNOWN = (
+    "intent", "wall", "pinched", "unknown")
+
+
+def classify_wedge(cap, corner_wall, rival_near, rival_behind,
+                   intent_cap_mps=0.5, wall_m=0.5, rival_m=3.0):
+    """止まっている理由を 4 型に分ける（★2026-09-09）。
+
+    ⚠️ **ROS に触らない純関数**。入力はすべて既にノードが持っている量で、
+    新しいセンサは要らない。
+
+    :param cap: 戦術層の速度上限 [m/s]。前に車が居なければ inf。
+    :param corner_wall: 車体 4 隅（または 3 ディスク）の最小壁距離 [m]。不明なら None。
+    :param rival_near: 最寄り他車までの中心間距離 [m]。居なければ inf。
+    :param rival_behind: **後方**の他車までの中心間距離 [m]。居なければ inf。
+
+    型と対処:
+      intent  … 自分で cap を絞って止めている。**動かないのが設計どおり**なので待つ。
+                これが「停止中にスタックと判定されて後退する」の正体（運営が 09-09 に名指し）。
+      wall    … 隅が壁に接している。後退して向きを作り直すのが正解＝**従来どおり**。
+      pinched … 他車が近い（特に後方）。**後退すると当たる**（09-03 のルール変更で
+                後退中の接触は CRASH かつ後退側の過失）。距離を切り詰めるか前進へ振り替える。
+      unknown … 壁も他車も遠いのに動けない。**対処が分かっていない**（race197 型・
+                実測で 30%）。従来どおり後退させ、**ログに残して母数を貯める**。
+    """
+    if cap is not None and cap < intent_cap_mps:
+        return WEDGE_INTENT
+    pinched = rival_behind <= rival_m or rival_near <= rival_m
+    walled = corner_wall is not None and corner_wall < wall_m
+    if pinched and not walled:
+        return WEDGE_PINCHED
+    if walled:
+        return WEDGE_WALL
+    return WEDGE_UNKNOWN
+
+
 class EscapeExecutorMixin:
     """脱出の実行係。ノードクラスに mix-in して使う。"""
 
@@ -196,6 +232,15 @@ class EscapeExecutorMixin:
     # ⚠️ 向きの推定は過去に外している（`-sign(κ)` が 58% 逆だった）。
     #    試験 `test_escape_rev_dir_*` が幾何を固定している。
     ESCAPE_REV_DIR_STEER = 0.0
+    # ★楔の型の判定（2026-09-09）。0.0 で無効＝分類も抑止もしない（従来と一字一句同じ）。
+    WEDGE_CLASSIFY = 0.0            # >0 で有効
+    WEDGE_INTENT_CAP_MPS = 0.5      # 戦術層の cap がこれ未満なら「自分で止めた」
+    WEDGE_WALL_M = 0.5              # 車体の最小壁距離がこれ未満なら「壁型」
+    WEDGE_RIVAL_M = 3.0             # 他車がこれ以内なら「挟まれ型」
+    # ⚠️ intent を**無期限に待たせてはいけない**。ゲート test6 型（出口が後退しかない密集）を
+    #    殺す。前方車ガード（bt_navigator の kBlockedPatienceSec = 5.0）と同じ我慢時間にして、
+    #    変えるのは「判定の根拠」だけにする（前に車が見えるか → 自分で止めたか）。
+    WEDGE_INTENT_MAX_SEC = 5.0
     # 後ろ左右の差がこれ未満なら「どちらでもない」として従来の舵を使う[m]
     ESCAPE_REV_DIR_MARGIN_M = 0.5
     FREE_SPACE_MAX_M = 8.0
@@ -355,6 +400,43 @@ class EscapeExecutorMixin:
                 and self.get_clock().now() < self._fwd_stall_rev_until):
             self._escape_direction = -1.0
         self._reverse_steer = float(msg.data[1])
+
+    def _wedge_kind(self, pose):
+        """いまの状況を 4 型に分ける。分類できなければ None（＝従来どおり）。
+
+        宿主が持っているものだけを使う: `_last_speed_cap`（戦術層の cap）/ `_rivals`（V2X）/
+        `_mppi.disc_wall_dist`（SDF）。どれが欠けても None を返して従来動作へ落ちる。
+        """
+        if pose is None:
+            return None
+        cap = getattr(self, "_last_speed_cap", None)
+        # 壁: 解く器の SDF を車体 3 ディスクで引く（コストと同じ幾何）
+        corner = None
+        m = getattr(self, "_mppi", None)
+        if m is not None and getattr(m, "_sdf", None) is not None:
+            try:
+                import numpy as _np
+                d = m.disc_wall_dist(_np.array([pose.x]), _np.array([pose.y]),
+                                     _np.array([float(getattr(pose, "theta", 0.0))]))
+                if d is not None:
+                    corner = float(_np.min(d))
+            except Exception:      # noqa: BLE001
+                corner = None
+        near = behind = float("inf")
+        yaw = float(getattr(pose, "theta", 0.0))
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        for r in (getattr(self, "_rivals", None) or []):
+            dx, dy = float(r[0]) - pose.x, float(r[1]) - pose.y
+            dist = math.hypot(dx, dy)
+            near = min(near, dist)
+            if c * dx + s_ * dy < 0.0:
+                behind = min(behind, dist)
+        kind = classify_wedge(cap, corner, near, behind,
+                              intent_cap_mps=self.WEDGE_INTENT_CAP_MPS,
+                              wall_m=self.WEDGE_WALL_M,
+                              rival_m=self.WEDGE_RIVAL_M)
+        self._wedge_last = (kind, cap, corner, near, behind)
+        return kind
 
     def _rear_gap(self, pose) -> Optional[float]:
         """真後ろ（車体座標で lon<0・|lat|<=REAR_LAT_M）に居る相手までの中心間距離。
@@ -784,9 +866,23 @@ class EscapeExecutorMixin:
             if (self._escape_direction > 0 and self.ESCAPE_FWD_LAUNCH_MAX_SEC > 0.0)
             else None)
         self._episode_start_xy = (pose.x, pose.y)
+        # ★楔の型をログに残す（2026-09-09・§102.16）。**挙動は変えない**＝計器だけ。
+        # 型ごとの脱出時間を貯めて「どの型でいまの脱出が下手か」を測るための母数にする。
+        # 実測（12 レース 37 回）: 壁型 65%・中央 21.4 秒／挟まれ 11%／不明 24%。
+        _wk = ""
+        if self.WEDGE_CLASSIFY > 0.0:
+            try:
+                k = self._wedge_kind(pose)
+                if k is not None:
+                    _, _cap, _cw, _nr, _bh = self._wedge_last
+                    _wk = (f" 型={k} cap={'inf' if _cap is None or _cap == float('inf') else f'{_cap:.2f}'}"
+                           f" 壁={'?' if _cw is None else f'{_cw:.2f}m'}"
+                           f" 他車={_nr:.1f}m 後方={'なし' if _bh == float('inf') else f'{_bh:.1f}m'}")
+            except Exception as e:      # noqa: BLE001
+                _wk = f" 型=判定失敗({e})"
         self.get_logger().warn(
             f"Escape started (dir={'FWD' if self._escape_direction > 0 else 'REV'}, "
-            f"streak={self._escape_streak})")
+            f"streak={self._escape_streak}){_wk}")
         self._publish_gear(
             GearCommand.DRIVE if self._escape_direction > 0 else GearCommand.REVERSE)
         self._publish_reverse_command()

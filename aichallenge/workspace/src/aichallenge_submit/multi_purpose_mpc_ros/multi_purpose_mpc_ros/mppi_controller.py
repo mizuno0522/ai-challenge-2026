@@ -607,6 +607,13 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         # ⚠️ 定数のままだと env から動かせない（C 前半を配線し忘れて1本無駄にした）。
         self.ESCAPE_REV_DIR_STEER = float(
             self.declare_parameter("escape_rev_dir_steer", 0.0).value)
+        # ★楔の型の判定（§102.16）。0.0 で無効＝分類もログも出さない（従来と一字一句同じ）。
+        # >0 で「意図した停止 / 壁型 / 挟まれ型 / 不明型」を毎回の脱出でログに残す。
+        # ⚠️ この段階では**分類とログだけ**で、脱出の挙動は 1 bit も変えない。
+        self.WEDGE_CLASSIFY = float(
+            self.declare_parameter("wedge_classify", 0.0).value)
+        self.WEDGE_INTENT_MAX_SEC = float(
+            self.declare_parameter("wedge_intent_max_sec", 5.0).value)
         # 【空振りの前進相を待たずに後退へ返す・2026-08-25】0.0 で無効（従来動作）。
         # 詳細は core/escape_executor.py の ESCAPE_FWD_STALL_SEC のコメント。
         self.ESCAPE_FWD_STALL_SEC = self.declare_parameter(
@@ -1659,6 +1666,9 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
                         apply = False
                 if apply and cap < self._crawl_speed:
                     cap = self._crawl_speed
+        # ★楔の型の判定に使う（2026-09-09）。戦術層が「自分で止めている」かを脱出側へ伝える
+        #   唯一の経路。cap は前に車が居なければ inf なので、有限で小さい＝意図した停止。
+        self._last_speed_cap = float(cap)
         steer, accel, pred = self._mppi.solve(
             state, rivals if rivals else None,
             lateral_offset=offset, speed_cap=cap, steer0=steer0,
