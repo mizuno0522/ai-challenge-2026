@@ -513,6 +513,14 @@
       <param name="close_rollout_dt" value="$(env MPPI_CLOSE_DT 0.0)" type="float"/>
       <param name="close_speed_mps" value="$(env MPPI_CLOSE_SPEED 1.5)" type="float"/>
       <param name="close_gap_m" value="$(env MPPI_CLOSE_GAP 6.0)" type="float"/>
+      <!-- 【★D4b: ロールアウトを弧長で刻む・2026-09-10】0.0 = 無効（従来と 1bit 同じ）。
+           先読みは 33×0.08=2.64 秒で**時間固定**なので、0.2 m/s では 0.53 m しか見ない
+           （車体長 2.06 m 未満）＝舵が 0 に潰れる（D4 の低速縮退）。
+           1 ステップの弧長を arc_step_m に保つよう dt を伸ばす。高速域は従来と同一。
+           ⚠️ 共有ソルバの変更なので F1 に risk。走行での検証は 9/15-16 の枠。 -->
+      <param name="arc_step_m" value="$(env MPPI_ARC_STEP 0.0)" type="float"/>
+      <param name="arc_v_floor" value="$(env MPPI_ARC_V_FLOOR 0.5)" type="float"/>
+      <param name="arc_dt_max" value="$(env MPPI_ARC_DT_MAX 0.30)" type="float"/>
       <param name="steer_knots" value="$(env MPPI_STEER_KNOTS 8)" type="int"/>
       <param name="smooth_window" value="$(env MPPI_SMOOTH_WINDOW 9)" type="int"/>
       <param name="lp_cutoff_hz" value="$(env MPPI_LP_CUTOFF 0.0)" type="float"/>

@@ -229,6 +229,11 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # harness（プラントを実測0.5に制限）で 平均8.33→8.72m/s・80秒で667→697m、
             # cte p95 は 0.61m のまま。⚠️ 出力のクリップには a_max を使い続ける。
             rollout_a_max=self.declare_parameter("rollout_a_max", 0.50).value,
+            # 【★D4b: ロールアウトを弧長で刻む・2026-09-10】0.0 で無効（挙動不変）。
+            # 低速で先読みが車体長より短くなる縮退（D4）への処置。高速域は従来と同一。
+            arc_step_m=self.declare_parameter("arc_step_m", 0.0).value,
+            arc_v_floor=self.declare_parameter("arc_v_floor", 0.5).value,
+            arc_dt_max=self.declare_parameter("arc_dt_max", 0.30).value,
             # 【★A: 他車予測を参照線座標で行う・2026-09-09】0 で従来と 1bit 同じ。
             # ovx/ovy は map 座標の位置差分なので「縦/横」ではない。従来は world-y を
             # tau で潰しており、コースが world-x を横切る区間で相手の前進が消えていた。

@@ -103,6 +103,21 @@ class MPPIConfig:
     close_rollout_dt: float = 0.0    # [s]   近接時のロールアウト刻み
     close_speed_mps: float = 1.5     # 自車がこれ以下、かつ
     close_gap_m: float = 6.0         # 前方この距離以内に他車が居るとき発動
+    # 【★D4b: ロールアウトを弧長で刻む・2026-09-10】0.0 で無効（＝従来と 1bit 同じ）。
+    # 【なぜ要るか】先読みは **33 ステップ × 0.08 秒 = 2.64 秒で時間固定**。弧長は速度に比例するので
+    #   8 m/s で 21 m ／ **0.2 m/s では 0.53 m**（車体長 2.06 m より短い）。全ロールアウトが
+    #   ほぼ同じ場所で終わるのでコスト差が消え、**加重平均の舵が 0 に潰れる**（D4 の低速縮退）。
+    #   曲がれない→壁コストで減速→弧長がさらに縮む、という正のフィードバック。
+    # 【どうするか】1 ステップが進む弧長を `arc_step_m` に保つように dt を伸ばす:
+    #       dt = clip(arc_step_m / max(v, arc_v_floor), rollout_dt, arc_dt_max)
+    #   速度が出ていれば dt = rollout_dt のまま（＝高速域は従来と完全に同一）。
+    # ⚠️ **solve ごとのスカラー**にしてある。ステップごと・サンプルごとに変えると
+    #    `_cost` の他車予測の時刻ベクトル `t=(arange(N)+1)*dt` が破れる。
+    # ⚠️ D4c（近接時だけ刻みを差し替え）は 32 レースで判定不能→不採用。こちらは
+    #    **閾値でなく速度の連続関数**で、相手が居なくても効く点が違う。
+    arc_step_m: float = 0.0          # [m] 1 ステップで進みたい弧長。0 で無効
+    arc_v_floor: float = 0.5         # [m/s] これ以下は同じ扱い（dt の発散を止める）
+    arc_dt_max: float = 0.30         # [s] 刻みの上限（地平が長くなりすぎると世界が変わる）
     # 【予測用の加速上限・同日】ロールアウトは a_max=1.5 を使うが、AWSIM の実加速は
     # 全開でも 0.36-0.58m/s²（[[stopping_costs_15_seconds]]）。3倍楽観な加速を前提に
     # すると先読み距離が水増しされ、実際には到達できない回避案を評価してしまう。
@@ -853,6 +868,16 @@ class MPPI:
                     self._close_active = False
             else:
                 self._close_active = False
+        # ★D4b: 弧長で刻む（既定 0.0 ＝無効）。近接の差し替え(dt_c)が優先。
+        if dt_c is None and cfg.arc_step_m > 0.0:
+            v0 = max(float(state[3]), cfg.arc_v_floor)
+            dt_arc = cfg.arc_step_m / v0
+            dt_c = float(min(max(dt_arc, cfg.rollout_dt), cfg.arc_dt_max))
+            if dt_c > cfg.rollout_dt + 1e-9:
+                self.arc_n = getattr(self, "arc_n", 0) + 1
+                self.arc_dt_last = dt_c
+            else:
+                dt_c = None
         u = self._sample(sig)
         # ★止まれはハードに: cap が hard_stop_cap_mps 未満なら速度入力を cap で切る（0.0 で無効）
         hard_stop = cfg.hard_stop_cap_mps > 0.0 and speed_cap < cfg.hard_stop_cap_mps
