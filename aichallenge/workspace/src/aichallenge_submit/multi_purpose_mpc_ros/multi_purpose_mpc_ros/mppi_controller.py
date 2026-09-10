@@ -569,6 +569,16 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
         self._wall_cut_push_sec = float(self.declare_parameter("wall_cut_push_sec", 0.0).value)
         self._wall_cut_sec = float(self.declare_parameter("wall_cut_sec", 0.5).value)
         self._wall_cut_accel = float(self.declare_parameter("wall_cut_accel", 0.3).value)
+        # ★2026-09-10 §102.31: **一度でも動くまで G を武装しない**。
+        # グリッドで発進を待つ間、車は静止したまま加速指令 +2.0 を出し続ける。これは G の
+        # 検知条件（正のアクセル>accel かつ |v|<0.15 が push_sec 継続）と**完全に一致**するので、
+        # 実測では発火の **97.7% がレース開始前**（中央 −15.6 s・p90 −3.7 s）だった。
+        # 害も実測: 停止→発進が **+0.50 s 遅れる**（＝`wall_cut_sec` ちょうど 1 回分。
+        # 帰無ペアの差 0.1 s に対し雑音の 5 倍）。実機は 7 分の走行の入口で 0.5 秒を失う。
+        # 0.0 にすると従来どおり（最初から武装）。
+        self._wall_cut_arm_speed = float(
+            self.declare_parameter("wall_cut_arm_speed", 0.5).value)
+        self._wall_cut_armed = (self._wall_cut_arm_speed <= 0.0)
         self._push_since = None
         self._wall_cut_until = None
         self._wall_cut_count = 0
@@ -747,6 +757,45 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             rivals.append((x + vx * extra, y + vy * extra, vx, vy))
         self._rivals = rivals
 
+
+    def _wall_cut_update(self, accel: float, v: float, now_s: float) -> float:
+        """★G: 壁に押し付けたまま空転していたら、短時間だけアクセルを切る。
+
+        判定だけを持つ純関数に近い形にしてある（ROS に触るのはログ 1 行だけ）。
+        `test_wall_cut_arm.py` が武装の門と本来の検知の両方を固定する。
+
+        ⚠️ **武装の門（§102.31・2026-09-10）**: 一度でも動くまで検知しない。
+        グリッドで発進を待つ間、車は静止したまま加速指令 +2.0 を出し続けるので、
+        門が無いと検知条件と完全に一致してしまう（実測: 発火の **97.7% が開始前**・
+        停止→発進が **+0.50 s 遅れる**＝`wall_cut_sec` ちょうど 1 回分）。
+        """
+        if self._wall_cut_push_sec <= 0.0:
+            return accel
+        if not self._wall_cut_armed:
+            if abs(v) > self._wall_cut_arm_speed:
+                self._wall_cut_armed = True
+            else:
+                self._push_since = None          # 待っている間に貯めない
+                return accel
+        pushing = (accel > self._wall_cut_accel) and (abs(v) < 0.15)
+        if pushing:
+            if self._push_since is None:
+                self._push_since = now_s
+        else:
+            self._push_since = None
+        if self._wall_cut_until is not None and now_s < self._wall_cut_until:
+            return min(accel, 0.0)
+        if (self._push_since is not None
+                and (now_s - self._push_since) > self._wall_cut_push_sec):
+            self._wall_cut_until = now_s + self._wall_cut_sec
+            self._push_since = None
+            self._wall_cut_count += 1
+            self.get_logger().warn(
+                f"🧱G: 押し付け検知（accel>{self._wall_cut_accel:.1f} が "
+                f"{self._wall_cut_push_sec:.1f}s・v≈0）→ {self._wall_cut_sec:.1f}s だけ"
+                f"アクセルを切る（{self._wall_cut_count} 回目）")
+            return min(accel, 0.0)
+        return accel
 
     def _on_traj(self, msg):
         """参照経路を作る。素の軌道をそのまま使う（横にずらしてもらう必要はない）。
@@ -1851,25 +1900,7 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             self._out_steer_t = now_s
 
         # ★G: 壁押し付けカット（既定 OFF・実機用 F1 だけ ON にする）
-        if self._wall_cut_push_sec > 0.0:
-            pushing = (accel > self._wall_cut_accel) and (abs(float(state[3])) < 0.15)
-            if pushing:
-                if self._push_since is None:
-                    self._push_since = now_s
-            else:
-                self._push_since = None
-            if self._wall_cut_until is not None and now_s < self._wall_cut_until:
-                accel = min(float(accel), 0.0)
-            elif (self._push_since is not None
-                  and (now_s - self._push_since) > self._wall_cut_push_sec):
-                self._wall_cut_until = now_s + self._wall_cut_sec
-                self._push_since = None
-                self._wall_cut_count += 1
-                accel = min(float(accel), 0.0)
-                self.get_logger().warn(
-                    f"🧱G: 押し付け検知（accel>{self._wall_cut_accel:.1f} が "
-                    f"{self._wall_cut_push_sec:.1f}s・v≈0）→ {self._wall_cut_sec:.1f}s だけ"
-                    f"アクセルを切る（{self._wall_cut_count} 回目）")
+        accel = self._wall_cut_update(float(accel), float(state[3]), now_s)
 
         msg = AckermannControlCommand()
         msg.stamp = self.get_clock().now().to_msg()

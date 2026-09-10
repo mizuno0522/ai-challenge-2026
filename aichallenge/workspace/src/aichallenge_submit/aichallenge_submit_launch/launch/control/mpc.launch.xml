@@ -393,6 +393,8 @@
       <param name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 0.0)" type="float"/>
       <param name="wall_cut_sec" value="$(env MPPI_WALL_CUT_SEC 0.5)" type="float"/>
       <param name="wall_cut_accel" value="$(env MPPI_WALL_CUT_ACCEL 0.3)" type="float"/>
+      <!-- ★G の武装の門（§102.31）: 一度でも動くまで検知しない。0.0 で従来どおり -->
+      <param name="wall_cut_arm_speed" value="$(env MPPI_WALL_CUT_ARM 0.5)" type="float"/>
       <param name="adapt_k_default" value="$(env MPPI_ADAPT_K 0)" type="int"/>
       <param name="adapt_k_min" value="$(env MPPI_ADAPT_K_MIN 256)" type="int"/>
       <param name="adapt_k_max" value="$(env MPPI_ADAPT_K_MAX 768)" type="int"/>
