@@ -6275,3 +6275,33 @@ M2（壁型のときだけ後退の舵を戻す）を当てても、**非壁型�
 
 ⚠️ 3 本とも**同じ分類器・同じ閾値**なので、これは**再現性の確認**であって独立な検証ではない。
 分類器の設計そのものを変えたら測り直す。
+
+### §102.35 提出物の健全性確認（09-10 18:15）— tar → まっさら build → 展開確認 → env なし eval
+
+今日コード（D4b・M2・G の門・分類器）が動いたので、9/13 の F1 凍結前に通しで確認した。
+
+**① tar**: `./make_submit_tar.sh` → **7.4 MB・902 エントリ・生成物の混入なし**。
+新規 .py は `utils/` と `test/` だけ＝**新規ランタイムモジュールは無い**ので symlink の追加は不要
+（[[eval_image_must_be_baked_from_shared_checkout]] の罠に該当しない）。
+
+**② まっさら build**: `./docker_build.sh eval --submit submit/aichallenge_submit.tar.gz` → 成功。
+
+**③ 展開確認**（tar を展開して launch を直接読んだ）:
+
+    今日の追加が入っている  wall_cut_arm_speed 0.5 / wedge_rev_dir_kinds '' / arc_step_m 0.0
+                            obs_pred_body 1 / seam_fix 1
+    ★SIM 用の既定が汚れていない  escape_rear_guard_m **0.0** / wall_cut_push_sec **0.0**
+                                 ＝実機値は混入していない
+
+⇒ 9/13 の F1 焼きで書き換えるのは**この 2 行だけ**（ランブック §6 のとおり）。
+
+**④ env なし eval**: **6 周完走・総 240.8 秒・最速ラップ 39.81 秒・罰 0 件（crash/wall/over/block すべて 0）**
+
+    各周 39.9 / 40.2 / 40.2 / 40.4 / 40.3 / 39.8   ← ばらつき 0.6 秒
+    履歴の清走 245-248 秒（[[clean_lap_never_degraded]]）より速い水準。**退行なし。**
+
+⚠️ **手順の註**: `LOG_DIR=... make eval` は効かない（Makefile 側が日時つきで決めるので
+環境変数では上書きされない。`make LOG_DIR=... eval` の形が要る）。結果は
+`output/<日時>/d1/` に出るので、そこを見る。10 分間「結果が出ない」と誤読した。
+
+**tar の md5**: 下の commit に記録。
