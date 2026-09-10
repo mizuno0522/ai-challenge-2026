@@ -5,6 +5,10 @@ export ROS_DOMAIN_ID=0
 name="${1:?scenario name}"
 exec $AWSIM_DIRECTORY/AWSIM.x86_64 \
     --scenario "/aichallenge/stuck_scen/${name}.yaml" \
+    ${VEHICLE_POSES:+--vehicle-poses "$VEHICLE_POSES"} \
+    --start-mode "${START_MODE:-count}" \
+    --start-count-seconds "${START_COUNT:-5}" \
+    -logFile "${LOG_DIR:-/output}/awsim_player.log" \
     --steer-source ackermann \
     --sound off \
     --collisions on \

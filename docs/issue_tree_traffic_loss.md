@@ -6475,3 +6475,33 @@ BLOCK 系 2 箇所だけ**（`block_slow_mps` 1.6・`block_attacker_mps` 0.0 対
 実測でも `--handicap on` により **P4 が 1 位率 91.5%・罰 0 が 90%** で、**全標本の 25% が情報を運ばない**。
 ⇒ **次は低速ゴーストで荒らす**（利用者提案）。P4 が勝つのは「誰にも塞がれず巡航できる」からなので、
 前に遅い車を置けば P4 の死に票が減る。②の V2X 注入がそのまま使える（物理は無いが交通は作れる）。
+
+## §105 楔ハーネスは足踏み — `--scenario` は**位置を適用して yaw を無視する**（09-11 01:30）
+
+M2 の土俵として `stuck.sh` ＋ `stuck_scen/*.yaml`（既存 65 本）を動かそうとして、**2 つの壁**に当たった。
+
+**① 既存 65 本は `fail`/`success` 節を持たないので、レースが開始しない**（解決済み）
+
+    ep100_1.yaml … `vehicles` と `objects` だけ
+    → `StartSyncCoordinator: Waiting for all vehicles to become Ready/Grounded.` で停止
+    → 生成器が出す形（`fail.timeoutSeconds` ＋ `success.pass.at`）にすると
+       `All tracked vehicles are Ready.` → `state → Ready → WaitStart → Start` と進む ✅
+
+    ⚠️ 併発: `--scenario` モードの AWSIM は `/admin/awsim/start` を**購読しない**ので
+       `make awsim-request-start` が「購読者待ち」で**永久にハングする**（`timeout` を掛けて回避）。
+    ⚠️ `--start-mode` が未指定だと開始しない。`count`（5 秒カウントダウン）で自動開始する。
+
+**② ★yaw が適用されない**（未解決・これが本質的な壁）
+
+    `yaw: 90.0` を指定 → 地図 yaw **0.00**
+    `yaw:  0.0` を指定 → 地図 yaw **0.00**       ＝ **2 点とも同じ＝無視されている**
+    `--vehicle-poses` でも同じ（`Applied … pose(s)` のログすら出ない）
+    位置は適用される（`Applied 1 vehicle pose(s) from …`・実測で ±1.0-1.5 m）
+
+**⇒ 楔の「姿勢」を指定できない。** 壁型の楔は §102.16.2 のとおり
+「全開・フルロックなのに動かない。**向きだけが回っている**＝壁に斜めに刺さった状態」で、
+**姿勢こそが本体**。位置だけ置いても車は普通に走り出してしまう（実測: 4.9 m 走って停止）。
+memory の「静止発進は再現しないことがある」はこれだった。
+
+**⇒ 方針転換（利用者提案の採用）**: 楔を**人工的に作る**のをやめ、**低速ゴーストで交通を荒らして
+自然に発生させる**。今日動いている機構（`duel4` ＋ env）だけで組めるので、新しい未知は無い。

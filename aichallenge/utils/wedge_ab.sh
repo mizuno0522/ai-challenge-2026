@@ -48,7 +48,10 @@ run_one() { # $1 = arm 名, $2 = env 文字列, $3 = シナリオ名
     (env $envs LOG_DIR="$LD" ROS_DOMAIN_ID=1 RUN_MODE=awsim-no-viz \
         docker compose -p 1 up -d autoware) >/dev/null 2>&1
     sleep 22
-    make awsim-request-start >/dev/null 2>&1
+    # ⚠️ `--scenario` モードの AWSIM は `/admin/awsim/start` を**購読しない**ので、
+    #    `ros2 topic pub -1` が「購読者待ち」で永久にハングする（09-11 01:12 に踏んだ）。
+    #    `--start-mode off` で即開始させるので開始要求は要らない。保険で timeout を掛ける。
+    timeout 20 make awsim-request-start >/dev/null 2>&1 || true
     start=$(date +%s)
     while true; do
         [ -f "output/${RUN}/result-summary.json" ] && break
