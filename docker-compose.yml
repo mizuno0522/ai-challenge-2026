@@ -322,7 +322,7 @@ x-autoware-base: &autoware-base
     - PP_HARD_SPEED_LIMIT=${PP_HARD_SPEED_LIMIT:-9.6}
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
-    - ./aichallenge:/aichallenge
+    - ${AICHALLENGE_DIR:-./aichallenge}:/aichallenge
     - ./remote:/remote
     - ./vehicle:/vehicle
     - ./vehicle/cyclonedds.xml:/opt/autoware/cyclonedds.xml
@@ -345,7 +345,7 @@ x-autoware-rosbag-base: &autoware-rosbag-base
   stop_grace_period: 60s
   volumes:
     - ./output:${OUTPUT_ROOT:-/output}
-    - ./aichallenge:/aichallenge
+    - ${AICHALLENGE_DIR:-./aichallenge}:/aichallenge
     - ./remote:/remote
     - ./vehicle:/vehicle
     - ./vehicle/cyclonedds.xml:/opt/autoware/cyclonedds.xml
