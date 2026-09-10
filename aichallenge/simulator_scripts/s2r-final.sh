@@ -67,6 +67,7 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
     --ranking on \
     --camera off \
     --lidar off \
-    --target-fps 30
+    --target-fps 30 \
+    -logFile "${LOG_DIR:-/output}/awsim_player.log"
 # --sound は決勝は on だが測定に無関係で CPU を食うので off のまま（走行結果に効かない）。
 # --target-fps 30 はこの PC の都合（qualify.sh の註釈参照）。決勝の会場 PC には不要。

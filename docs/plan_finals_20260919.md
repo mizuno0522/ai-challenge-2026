@@ -1739,8 +1739,12 @@ b='    --target-fps 30 \\\n    -logFile "${LOG_DIR:-/output}/awsim_player.log"'
 assert s.count(a)==1 and '-logFile' not in s
 open(p,'w').write(s.replace(a,b))
 PY
-LAPS=1 RACE_TIMEOUT=180 make eval          # 1 本流す（土俵は問わない・ログが目的）
-grep -h "OvertakingLane" output/*/awsim_player.log | sort -u
+# ⚠️ make eval は eval.sh を使い --overtaking-lane を持たない。s2r-final を直に起動する。
+#    しかも zone ready はシーン読み込み時に出るので**車も走行も要らない**（30 秒）。
+mkdir -p output/n2probe
+LOG_DIR=/output/n2probe SIM_MODE="s2r-final 4" ROS_DOMAIN_ID=0 docker compose up -d simulator
+sleep 30; grep -h "OvertakingLane" output/n2probe/awsim_player.log | sort -u
+docker compose down --remove-orphans
 #   → zone ready 行に attacker>=X km/h / slow<=Y km/h / evacuate Zs / penalty Ws が出る
 #   → §102.21 の「6.5 か 7.5 か」がここで確定する。hot= の遷移でゾーンの s 範囲も出る
 

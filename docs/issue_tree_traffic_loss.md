@@ -6040,3 +6040,38 @@ memory `d4c_close_dt_rejected` の 09-08 の読み（「P3 は負けていない
 ラテン方格で腕は各スロットを等回数走るので**腕の比較は歪まない**が、
 **順位の分散の大半はスロットが作っている**。原因（新既定か AWSIM のシーンか読み違いか）は未特定。
 ⇒ **F1 の回帰では順位だけで判断せず、総秒（雑音床 1.6 秒）と完走を併せて読む。**
+
+### §102.29 ★N2 完了 — 公式値は AWSIM 自身が印字した（09-10 10:35・走行 0 周）
+
+`s2r-final.sh` に Unity 標準の `-logFile` を足して **simulator だけ起動**（車も走行も不要。
+`zone ready` はシーン読み込み時に出る）。所要 30 秒。
+
+    OvertakingLane: enabled=True
+    OvertakingLane: zone ready (enabled=True, 4 points, fillCenter=(360.80, 6.81, -11.61),
+                    renderers=2, **attacker>=27km/h, slow<=27km/h, evacuate 3s, penalty 20s**)
+
+**⇒ §102.21 の「6.5 か 7.5 か」は推測せずに確定した**:
+
+| | 公式（AWSIM が印字） | 我々の実効値 | |
+|---|---|---|---|
+| attacker | **27 km/h ＝ 7.5 m/s** | `block_attacker_mps` **0.0** | ❌ |
+| slow | **27 km/h ＝ 7.5 m/s** | `block_slow_mps` **1.6** | ❌ |
+| 退避時間 | **3 s** | — | |
+| 罰 | **20 s** | — | |
+
+§61 が使った `attacker 6.5` も**公式より低い**（公式が「攻撃車」と呼ばない速度に反応する）。
+BLOCK を入れないという §102.22 の方針は変えないが、**入れるなら 7.5/7.5 以外は無い**ことが確定。
+
+**副産物: `awsim_player.log` はこれまで捨てていた情報源だった**（`awsim.log` は Unity の boot config
+31 行だけで、Debug.Log は**どこにも残っていなかった**）。1 レース 116 KB。今後は毎レース残る。
+
+    JudgeSystem: resolved race setup — lapsRequired=6, sessionTimeout=600, endless=False
+    VehicleHandicapInstaller: handicap=on, multiplay=Disabled
+    StartSyncCoordinator: All tracked vehicles are Ready.
+    ⚠️ Plugins: Couldn't open libRobotecGPULidar.so (libnvidia-ml.so.1 が無い)
+       … `--lidar off` で走っているので現状は無害。ただし公式の `RaceConfig/eval-4p.yaml` は
+         **`lidar: "on"`** なので、会場 PC で lidar 有効の構成を踏むなら要確認（9/18 リハの項目）。
+
+⚠️ **準備しておいたコマンドが 1 つ間違っていた**: `make eval` は `eval.sh` を使うので
+`--overtaking-lane` を持たない。正しくは **`SIM_MODE="s2r-final 4"`**（`duel4.sh` と同じ）。
+＝ 前倒しで書いたコマンドも**空打ちだけでなく「どの script を呼ぶか」まで確かめる**必要があった。
