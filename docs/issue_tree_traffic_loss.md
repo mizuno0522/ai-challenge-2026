@@ -6372,3 +6372,41 @@ ABBA×4 巡・各腕 8 本。
 **⚠️ 制約**: ゴーストは物理を持たない ⇒ **接触の罰が出ない**。
 測れるのは「交通で失う時間」「抜けるか」で、**接触の土俵にはならない**（§ wedge ハーネスと同じ性質）。
 工数: 注入ノード新規（約 100 行）＋ トピックの remap ＋ 煙試験。
+
+### §102.38 監査の穴を塞いだ — 脱出 mixin のクラス定数も突き合わせた（09-10 21:30・利用者の問い「N1 のずれは？」）
+
+**⚠️ 朝の全 knob 監査（§102.17）には穴があった。** `TacticsConfig`（dataclass）と node の
+`declare_parameter` しか突き合わせておらず、**N1 が住んでいる `EscapeExecutorMixin` の
+クラス定数は対象外**だった。埋めた結果:
+
+    EscapeExecutorMixin のクラス定数 **36 個**／うち node が `self.X = declare_parameter(...)` で
+    上書きしているもの **11 個** → **食い違い 0 件**
+
+| 定数 | mixin | node declare | launch | |
+|---|---|---|---|---|
+| **`ESCAPE_REAR_GUARD_M`（N1）** | **0.0** | **0.0** | **0.0** | ✅ 一致 |
+| `ESCAPE_REAR_MIN_M` | 0.3 | 0.3 | 0.3 | ✅ |
+| `ESCAPE_REV_DIR_STEER` | 0.0 | 0.0 | 0.0 | ✅ |
+| `WEDGE_CLASSIFY` / `WEDGE_INTENT_MAX_SEC` / `WEDGE_REV_DIR_KINDS` | 0.0 / 5.0 / "" | 同 | 同 | ✅ |
+| `ESCAPE_FWD_STALL_M` / `_SEC` / `REVERSE_DIST_ESCALATE` | 0.10 / 0.0 / 0.6 | 同 | 同 | ✅ |
+| `REVERSE_MAX_DISTANCE` / `REVERSE_DIST_CAP` | 3.0 / 5.0 | **別名**で配線（`escape_rev_dist_m` / `escape_rev_cap_m`） | 3.0 / 5.0 | ✅ |
+
+⇒ **N1 にずれは無い。** 3 層とも 0.0 で、**未採用（＝OFF）であることが 3 層で一貫している**。
+つまり N1 の論点は「ずれ」ではなく「**採用するか（実機 F1 で 4.0 にするか）**」だけで、
+そちらは §102.33 で確定済み（実機 F1 は 4.0・SIM は 0.0 のまま）。
+
+**★ただし新しい発見: node が上書きしないクラス定数が 25 個ある**（＝**env でも launch でも振れない**）。
+
+    ESCAPE_FWD_MAX_DISTANCE 8.0 / ESCAPE_FWD_SPEED 2.0 / ESCAPE_FWD_MAX_DURATION 4.0
+    REVERSE_SPEED 1.5 / REVERSE_ACCEL 1.37 / REVERSE_MAX_DURATION 3.5 / REVERSE_STREAK_RESET_SEC 20.0
+    REAR_CONTACT_M 1.85 / REAR_LAT_M 1.3          ← ★N1 の当たり判定の幾何。**N1 を ON にしても振れない**
+    ★WEDGE_WALL_M 0.5 / WEDGE_RIVAL_M 3.0 / WEDGE_INTENT_CAP_MPS 0.5   ← ★分類器の閾値
+    ESCAPE_REV_DIR_MARGIN_M 0.5 / KP 100.0 / FREE_SPACE_* ほか
+
+⚠️ **効いてくるのは `WEDGE_WALL_M = 0.5`**。§102.24 で「窓内の最小 × **0.8 m**」がオフライン集計を
+再現すると分かっており、閾値を動かして特異度を調べたくなる場面が来る。**いまは declare が無いので
+A/B できない**。動かすなら**まず `declare_parameter` を足すところから**（[[dead_knobs_are_a_pattern]] の
+「到達しない」形とは逆の、「そもそも配線が無い」形）。
+
+**⇒ 既定の食い違いの監査は、これで dataclass・mixin の両方を通した。残る本物のずれは
+BLOCK 系 2 箇所だけ**（`block_slow_mps` 1.6・`block_attacker_mps` 0.0 対 公式 7.5／§102.27・§102.29）。
