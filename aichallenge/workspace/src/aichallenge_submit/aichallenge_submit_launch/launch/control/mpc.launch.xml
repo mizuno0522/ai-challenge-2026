@@ -473,6 +473,10 @@
       <param name="escape_rev_dir_steer" value="$(env MPPI_ESCAPE_REV_DIR 0.0)" type="float"/>
       <!-- ★M2: 後退の向き直しを型で絞る。空＝全型（従来）。"wall" で壁型のみ。 -->
       <param name="wedge_rev_dir_kinds" value="$(env MPPI_WEDGE_REV_KINDS '')" type="str"/>
+      <!-- ★分類器の閾値（§102.38 で declare を追加・既定は従来値） -->
+      <param name="wedge_wall_m" value="$(env MPPI_WEDGE_WALL 0.5)" type="float"/>
+      <param name="wedge_rival_m" value="$(env MPPI_WEDGE_RIVAL 3.0)" type="float"/>
+      <param name="wedge_intent_cap_mps" value="$(env MPPI_WEDGE_INTENT_CAP 0.5)" type="float"/>
       <!-- ★楔の型の判定（§102.16・2026-09-09）。0.0 で無効＝従来と一字一句同じ。
            >0 で脱出の開始ログに「意図した停止 / 壁型 / 挟まれ型 / 不明型」と、その根拠
            （戦術層の cap・壁距離・最寄り他車・後方の他車）を残す。**挙動は変えない計器**。
