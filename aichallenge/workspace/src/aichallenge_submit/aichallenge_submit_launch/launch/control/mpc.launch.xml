@@ -314,6 +314,8 @@
       <param name="gate_latch_sec" value="$(env MPPI_GATE_LATCH 0.0)" type="float"/>
       <param name="pass_len_min_m" value="$(env MPPI_PASS_LEN_MIN 8.0)" type="float"/>
       <param name="pass_len_max_m" value="$(env MPPI_PASS_LEN_MAX 15.0)" type="float"/>
+      <!-- ★W1: 追い越し所要距離を「抜く間に出せる速度」で計算（0.0=従来どおり） -->
+      <param name="pass_v_plan_mps" value="$(env MPPI_PASS_V_PLAN 0.0)" type="float"/>
       <!-- 【★M1 SDF 壁コスト・2026-08-29】0.0 で無効。上位チームが持つ機構の移植。
            既存の走路境界は参照線に直交する ub/lb しか見ず、ヨーも先の壁の形も入らない。 -->
       <param name="w_sdf" value="$(env MPPI_W_SDF 400.0)" type="float"/>

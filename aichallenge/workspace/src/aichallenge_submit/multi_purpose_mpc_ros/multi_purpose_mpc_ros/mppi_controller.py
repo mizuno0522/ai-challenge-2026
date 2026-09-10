@@ -312,6 +312,8 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             # （15m は 8.9 m/s で 1.7秒）。0' の単独失点 5件中3件が
             # 「オフセットを保持したまま狭い所へ」だった。
             pass_len_max_m=self.declare_parameter("pass_len_max_m", 15.0).value,
+            # ★W1（§108）: 追い越し所要距離を「抜く間に出せる速度」で計算（0.0=従来どおり）
+            pass_v_plan_mps=float(self.declare_parameter("pass_v_plan_mps", 0.0).value),
             pass_gate_hold=self.declare_parameter("pass_gate_hold", True).value,
             gate_hold_cooldown_sec=self.declare_parameter(
                 "gate_hold_cooldown_sec", 15.0).value,

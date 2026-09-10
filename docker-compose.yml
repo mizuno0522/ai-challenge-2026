@@ -132,6 +132,7 @@ x-autoware-base: &autoware-base
     - MPPI_GATE_LATCH=${MPPI_GATE_LATCH:-0.0}
     - MPPI_PASS_LEN_MIN=${MPPI_PASS_LEN_MIN:-8.0}
     - MPPI_PASS_LEN_MAX=${MPPI_PASS_LEN_MAX:-15.0}
+    - MPPI_PASS_V_PLAN=${MPPI_PASS_V_PLAN:-0.0}   # ★W1 追い越し所要距離の計画速度（0=従来）
     - MPPI_W_SDF=${MPPI_W_SDF:-400.0}
     - MPPI_SDF_MARGIN=${MPPI_SDF_MARGIN:-1.3}
     - MPPI_OBS_CAPSULE=${MPPI_OBS_CAPSULE:-true}

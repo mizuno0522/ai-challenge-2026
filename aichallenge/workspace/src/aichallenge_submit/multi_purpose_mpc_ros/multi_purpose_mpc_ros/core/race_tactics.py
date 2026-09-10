@@ -281,6 +281,11 @@ class TacticsConfig:
     pass_len_min_m: float = 8.0
     pass_len_max_m: float = 15.0   # ⚠️ 上限を切らないと同速の相手で 40m に張り付く
     pass_rel_min_mps: float = 1.0  # ⚠️ 発進の同時加速で L が爆発するのを防ぐ下限
+    # ★W1（2026-09-11 §108）: 追い越しの所要距離を「いまの速度」でなく「抜く間に出せる速度」で計算する。
+    # 遅い車の後ろでは自車も 3 m/s 程度まで落ちるので rel が下限 1.0 に潰れ、L が上限 15 m に張り付く
+    # （荒らし入り 8 レースで「通れない(15m先まで)」4018 tick）。実際は車線を出て**加速しながら**抜くので
+    # L = v_plan·T が物理的に正しい。0.0 ＝無効（従来どおり）。同速の相手・発進では L は変わらない。
+    pass_v_plan_mps: float = 0.0
     pass_len_shadow: bool = False  # 影計測: 固定長と相対速度長で判定が食い違う秒を数える
     # 【統合ゲートの影計測】要求幅[m]。0.0 で無効。2.50 = 接触1.85 + 自車半幅0.65。
     gate_shadow_need: float = 0.0
@@ -679,8 +684,10 @@ def pass_length(v_ego: float, v_rival: float, cfg: TacticsConfig) -> float:
     """
     # ⚠️ 相対速度の**下限**が要る。発進は自車も相手も加速中で v−v_rival が一瞬 0 に近づき、
     #    下限が無いと L が爆発して**発進の着手が消える**（TTC 版が -73m を払ったのと同じ罠）。
-    rel = max(v_ego - v_rival, cfg.pass_rel_min_mps)
-    return min(max(cfg.pass_rel_disp_m * v_ego / rel, cfg.pass_len_min_m), cfg.pass_len_max_m)
+    # ★W1: 抜く間に出せる速度で計算する（0.0 なら従来どおり現在速度）。
+    v_use = max(v_ego, cfg.pass_v_plan_mps) if cfg.pass_v_plan_mps > 0.0 else v_ego
+    rel = max(v_use - v_rival, cfg.pass_rel_min_mps)
+    return min(max(cfg.pass_rel_disp_m * v_use / rel, cfg.pass_len_min_m), cfg.pass_len_max_m)
 
 
 def required_offset(lat: float, side: float, cfg: TacticsConfig) -> float:
