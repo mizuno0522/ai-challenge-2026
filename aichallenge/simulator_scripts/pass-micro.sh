@@ -8,5 +8,6 @@ exec "$AWSIM_DIRECTORY/AWSIM.x86_64" \
     --scenario "/aichallenge/stuck_scen/${name}.yaml" \
     --start-mode count --start-count-seconds 3 \
     --steer-source ackermann --sound off --collisions on --handicap off --ranking off \
+    --wall-recovery "${WALL_RECOVERY:-off}" \
     --v2x off --camera off --lidar off --target-fps 30 \
     -logFile "${LOG_DIR:-/output}/awsim_player.log"
