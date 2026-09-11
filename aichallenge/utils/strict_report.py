@@ -1,7 +1,7 @@
 """§114 判定: 着手を通し切れる場所に限る（MPPI_PASS_LEN_MAX 15→30）・荒らし 4 台・帰無ペア 1 組。
 予測（先に書いた）: 着手回数 −50%・継続落ち −50%・壁罰秒 減・総秒は動かない。
 合格線: ①継続落ち（レース内対の符号検定 p<0.05 で減）②壁罰秒が増えない ③総秒が帰無ペア差より悪化しない。
-使い方: python3 strict_report.py output/duel4_strict.manifest
+使い方: python3 strict_report.py output/duel4_strict.manifest [処置腕の名前=strict]   （§118 は gate_only）
 """
 import collections, json, os, re, statistics as st, sys
 from math import comb
@@ -36,7 +36,7 @@ def sign(d):
     k = min(pos, neg); return pos, neg, min(1.0, 2 * sum(comb(n, i) for i in range(k + 1)) / 2 ** n)
 
 
-def main(man):
+def main(man, treat="strict"):
     races = collections.defaultdict(dict)
     for line in open(man):
         f = line.split("\t")
@@ -47,7 +47,7 @@ def main(man):
             if "=" not in c: continue
             cc, arm = c.split("="); r = car(run, cc)
             if r: races[run][arm] = r
-    arms = ("base", "baser", "strict")
+    arms = ("base", "baser", treat)
     per = {a: [r[a] for r in races.values() if a in r] for a in arms}
     print(f"レース {len(races)}")
     print(f"\n{'腕':7s} {'着手/台':>7s} {'継続落ち':>8s} {'OT秒':>6s} {'FOLLOW秒':>8s} {'壁罰秒':>7s} {'壁件':>5s} {'接触':>5s} {'総秒中央':>8s} {'420超':>5s}")
@@ -56,9 +56,9 @@ def main(man):
         print(f"{a:7s} {st.median([r['commits'] for r in v]):7.1f} {st.median([r['drops'] for r in v]):8.1f} {st.median([r['ot'] for r in v]):6.1f} "
               f"{st.median([r['follow'] for r in v]):8.1f} {st.median([r.get('wall_s',0) for r in v]):7.1f} {sum(r.get('wall',0) for r in v)/n:5.2f} "
               f"{sum(r.get('crash',0) for r in v)/n:5.2f} {st.median([r['tot'] for r in v if r.get('tot')]):8.1f} {sum(1 for r in v if (r.get('tot') or 0)>420):5d}")
-    print("\n★レース内対の符号検定（負＝strict が少ない/速い）  ／ 帰無ペア base−baser を同じ形で")
+    print(f"\n★レース内対の符号検定（負＝{treat} が少ない/速い）  ／ 帰無ペア base−baser を同じ形で")
     for key, lab in (("commits", "着手回数"), ("drops", "継続落ち"), ("wall_s", "壁罰秒"), ("pen", "罰回数"), ("tot", "総秒")):
-        for a, b, lab2 in (("base", "strict", "処置"), ("base", "baser", "帰無")):
+        for a, b, lab2 in (("base", treat, "処置"), ("base", "baser", "帰無")):
             d = [r[b][key] - r[a][key] for r in races.values() if a in r and b in r and r[a].get(key) is not None and r[b].get(key) is not None]
             if not d: continue
             pos, neg, p = sign(d)
@@ -66,4 +66,4 @@ def main(man):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "strict")
