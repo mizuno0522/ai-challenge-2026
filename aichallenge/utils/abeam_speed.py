@@ -32,7 +32,7 @@ def main(paths):
             for sch, ch, msg in rd.iter_messages(topics=["/localization/kinematic_state", "/v2x/vehicle_positions", "/control/command/control_cmd"]):
                 t = msg.log_time * 1e-9
                 if ch.topic.endswith("control_cmd"):
-                    cmd.append((t, struct.unpack_from("<f", msg.data, 24)[0]))   # longitudinal.acceleration
+                    cmd.append((t, struct.unpack_from("<f", msg.data, 36)[0]))   # longitudinal.acceleration（stamp8+lateral16+lon.stamp8+speed4=36）
                     continue
                 dec = DecoderFactory().decoder_for("cdr", sch)(msg.data)
                 if ch.topic.endswith("kinematic_state"):
