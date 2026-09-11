@@ -288,6 +288,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             slow_rival_mps=float(self.declare_parameter("slow_rival_mps", 0.0).value),
             stop_brake_row_only=bool(int(self.declare_parameter("stop_brake_row_only", 0).value)),
             stopped_pass_clearance=float(self.declare_parameter("stopped_pass_clearance", 0.0).value),
+            # ★§119.3 遅い相手だけ門を狭める（0.0 で無効）
+            slow_gate_rival_mps=float(self.declare_parameter("slow_gate_rival_mps", 0.0).value),
+            slow_pass_gate_need=float(self.declare_parameter("slow_pass_gate_need", 0.0).value),
+            slow_pass_clearance=float(self.declare_parameter("slow_pass_clearance", 0.0).value),
             stopped_max_offset=float(self.declare_parameter("stopped_max_offset", 0.0).value),
             stopped_sdf_room_m=float(self.declare_parameter("stopped_sdf_room_m", -1.0).value),
             stopped_overlap_active_m=float(self.declare_parameter("stopped_overlap_active_m", 0.0).value),
@@ -649,6 +653,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             "escape_fwd_stall_sec", 0.0).value
         self.ESCAPE_FWD_STALL_M = self.declare_parameter(
             "escape_fwd_stall_m", 0.10).value
+        # 【★実機のストール保護・2026-09-11 §6.6】脱出中に動けない秒数で指令を切って休む。0.0 で無効
+        self.ESCAPE_STALL_CUT_SEC = float(self.declare_parameter("escape_stall_cut_sec", 0.0).value)
+        self.ESCAPE_STALL_REST_SEC = float(self.declare_parameter("escape_stall_rest_sec", 2.0).value)
+        self.ESCAPE_STALL_V_MPS = float(self.declare_parameter("escape_stall_v_mps", 0.15).value)
         # 【後退距離のエスカレーションを止められるようにする・2026-08-25】既定 0.6 ＝従来。
         # `streak` は「前回の脱出終了から一定秒以内に次が始まった」だけで +1 されるので
         # （失敗の判定ではない）、楔が連発すると**無条件に後退が伸びる**。

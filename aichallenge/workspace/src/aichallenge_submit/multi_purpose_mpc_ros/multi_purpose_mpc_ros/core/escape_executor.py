@@ -199,6 +199,17 @@ class EscapeExecutorMixin:
     ESCAPE_FWD_STALL_SEC = 0.0        # s。前進相がこの秒数で
     ESCAPE_FWD_STALL_M = 0.10         # m 未満しか動いていなければ即 後退へ返す
     ESCAPE_FWD_STALL_REV_SEC = 1.5    # s。返した後、この間は BT が前進を要求しても後退を保つ
+    # 【★実機のストール保護・2026-09-11 §6.6】壁に押し付けたままモーターを回し続けると実機は
+    # 保護機能（ストール）が働き、**人が物理スイッチを押すまで復帰しない**＝レース中は最下位確定
+    # （運営 09-11）。MPPI 側の押し付けは G（wall_cut）が切るが、**脱出の指令は G を通らない**
+    # （`_publish_reverse_command` が直接 publish）。後退相は最長 3.5 s・前進相は 4.0 s、
+    # 楔で両方向が塞がっていると**その全部が押し付け**になる。ここで脱出中の |v| を見張り、
+    # 動けていない秒数が ESCAPE_STALL_CUT_SEC を超えたら ESCAPE_STALL_REST_SEC の間は指令を
+    # 0（アクセル 0・速度 0）にして休み、休んだ後は反対方向へ返す。0.0 で無効（従来と同一）。
+    # ⚠️ 相の切り替え直後は車が一瞬止まるので、切り替えのたびに数え直す（`_stall_since` を戻す）。
+    ESCAPE_STALL_CUT_SEC = 0.0
+    ESCAPE_STALL_REST_SEC = 2.0
+    ESCAPE_STALL_V_MPS = 0.15
     # 【失敗を重ねたら遠くまで下がる・2026-08-05】
     # bt_navigator 側は失敗回数で後退時間を最大2.5倍に伸ばしているが、こちらの上限が
     # 固定(3.0m/3.5s)なので **エスカレーションが1回目から潰されていた**。実測でも
@@ -329,6 +340,7 @@ class EscapeExecutorMixin:
         self._fwd_shadow_n = 0            # 影計測: 前進相の数
         self._fwd_shadow_stall = 0        # 影計測: そのうち空振りだった数
         self._reverse_peak_speed = 0.0
+        self._stall_since = None
         # ★後方確認の帳簿（陽性対照・§41）。切り詰めが一度も起きなければ機構は不活性。
         self._rear_clipped = False
         self._rear_clip_count = 0
@@ -613,6 +625,65 @@ class EscapeExecutorMixin:
         if pub is not None:
             pub.publish(Bool(data=True))
 
+    def _escape_stall_should_cut(self, v_abs: float, stalled_sec: float) -> bool:
+        """脱出中に動けていない秒数が閾を超えたか（純関数・test_escape_stall_cut.py が固定）。"""
+        return (self.ESCAPE_STALL_CUT_SEC > 0.0
+                and v_abs < self.ESCAPE_STALL_V_MPS
+                and stalled_sec >= self.ESCAPE_STALL_CUT_SEC)
+
+    def _publish_zero_command(self) -> None:
+        """アクセル 0・速度 0 の指令（舵は保つ）。ストール保護を避けるための「休み」。"""
+        cmd = AckermannControlCommand()
+        stamp = self.get_clock().now().to_msg()
+        cmd.stamp = stamp
+        cmd.lateral.stamp = stamp
+        cmd.lateral.steering_tire_angle = float(getattr(self, "_reverse_steer_used", 0.0))
+        cmd.lateral.steering_tire_rotation_rate = 0.0
+        cmd.longitudinal.stamp = stamp
+        cmd.longitudinal.speed = 0.0
+        cmd.longitudinal.acceleration = 0.0
+        self._command_pub.publish(cmd)
+        pub = getattr(self, "_escape_owns_pub", None)
+        if pub is not None:
+            pub.publish(Bool(data=True))
+
+    def _stall_watchdog(self, now_s: float, v_abs: float) -> bool:
+        """脱出中の見張り。True＝この tick は「休み」の指令を出した（呼び元は publish しない）。
+
+        休みが明けたら反対方向へ返す（同じ方向に押し直しても同じ壁）。
+        """
+        if self.ESCAPE_STALL_CUT_SEC <= 0.0:
+            return False
+        rest_until = getattr(self, "_stall_rest_until", None)
+        if rest_until is not None:
+            if now_s < rest_until:
+                self._publish_zero_command()
+                return True
+            self._stall_rest_until = None
+            self._stall_since = None
+            self._escape_direction = -float(self._escape_active_direction)
+            self.get_logger().warn(
+                f"🛑休み明け。{'FWD' if self._escape_direction > 0 else 'REV'} へ返す")
+            return False
+        since = getattr(self, "_stall_since", None)
+        if v_abs >= self.ESCAPE_STALL_V_MPS:
+            self._stall_since = None
+            return False
+        if since is None:
+            self._stall_since = now_s
+            return False
+        if self._escape_stall_should_cut(v_abs, now_s - since):
+            self.escape_stall_cuts = getattr(self, "escape_stall_cuts", 0) + 1
+            self._stall_rest_until = now_s + self.ESCAPE_STALL_REST_SEC
+            self._stall_since = None
+            self.get_logger().warn(
+                f"🛑脱出が押し付け（|v|<{self.ESCAPE_STALL_V_MPS} が "
+                f"{self.ESCAPE_STALL_CUT_SEC:.1f}s・{'FWD' if self._escape_active_direction > 0 else 'REV'}）"
+                f"→ {self.ESCAPE_STALL_REST_SEC:.1f}s 指令 0 で休む（{self.escape_stall_cuts} 回目）")
+            self._publish_zero_command()
+            return True
+        return False
+
     def _update_reverse_escape(self, now, pose) -> bool:
         """Back the car up on bt_navigator's request.
 
@@ -685,6 +756,7 @@ class EscapeExecutorMixin:
                 self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
                 self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
                 self._reverse_peak_speed = 0.0
+                self._stall_since = None
                 # 前進へ移ったら、実際に前へ出るまで待つ猶予の期限を置く（絶対時刻なので
                 # 起点を送り続けても待ち時間は伸びない）。
                 self._fwd_launch_until = (
@@ -771,6 +843,7 @@ class EscapeExecutorMixin:
                 self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
                 self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
                 self._reverse_peak_speed = 0.0
+                self._stall_since = None
                 self._fwd_launch_until = None
                 self._publish_gear(GearCommand.REVERSE)
                 self.get_logger().warn(
@@ -834,6 +907,10 @@ class EscapeExecutorMixin:
 
                 return False
 
+            if self.ESCAPE_STALL_CUT_SEC > 0.0:
+                v_abs = abs(float(self._odom.twist.twist.linear.x)) if self._odom is not None else 0.0
+                if self._stall_watchdog(now.nanoseconds * 1e-9, v_abs):
+                    return True
             self._publish_gear(
                 GearCommand.DRIVE if self._escape_direction > 0 else GearCommand.REVERSE)
             self._publish_reverse_command()
@@ -888,12 +965,14 @@ class EscapeExecutorMixin:
                     f"（累計 {self._rear_flip_count} 回）")
         self._rear_clipped = False
         self._reverse_active = True
+        self._stall_rest_until = None
         self._escape_active_direction = self._escape_direction
         self._reverse_started_at = now
         self._reverse_start_xy = (pose.x, pose.y)
         self._reverse_start_yaw = float(getattr(pose, 'theta', 0.0))
         self._fwd_shadow_marks = set(); self._fwd_tz = None; self._fwd_tz_xy = None
         self._reverse_peak_speed = 0.0
+        self._stall_since = None
         # 前進から始まる脱出も同じ扱いにする（相の切替と入口を揃える）。
         self._fwd_launch_until = (
             now + rclpy.time.Duration(seconds=self.ESCAPE_FWD_LAUNCH_MAX_SEC)

@@ -260,6 +260,15 @@ class TacticsConfig:
     # 「低速の先頭車」閾値。0 ＝ stopped_rival_mps（0.5）と同じ。レースの這う周回遅れ（2-3 m/s）にも効かせるなら 3.0。
     # 制動則（stop_brake_dec）と停止車列は従来どおり stopped_rival_mps のまま。
     slow_rival_mps: float = 0.0
+    # 【★門を相手の速さで切り替える・2026-09-11 §119.3】サロゲート格子で「門を狭める」効果は相手の速さで
+    # 符号が反転した（相手 ≤2.5 m/s: 所要 31→15 s・接触 1.17→0.33 の改善／3.5-4.5 m/s: 抜けた 4-6/6→1-2/6 の悪化）。
+    # 一律に狭める（pass_gate_need 1.6）と中速の相手で着手して並走に捕まる。そこで lead が
+    # slow_gate_rival_mps 未満の tick だけ pass_gate_need / pass_clearance を下の値に置き換える（§84 の上書きと
+    # 同じ 1 tick 限り・update() の finally で戻る）。0.0 で無効（従来と一字一句同じ）。
+    # ⚠️ stopped_room_span_m（§84・出荷 0.0＝不活性）とは独立に効く。
+    slow_gate_rival_mps: float = 0.0
+    slow_pass_gate_need: float = 0.0
+    slow_pass_clearance: float = 0.0
     # 【★制動則は「停止車列」だけ・§84.6】False＝従来（停止車が前に居れば常に制動則＋hard stop）。
     # True なら lead の**両側に別の停止車が居る**（＝抜ける隙間が無い）ときだけ。ゲート test1（横一列 3 台）は発火し、
     # レースの単独の停止車／這う車では発火しない。duel3: 制動則ありの腕は停止車 1 台の後ろで毎周止まり 200 s 失う。
@@ -1325,6 +1334,16 @@ class RaceTactics:
             if ov:
                 self.cfg = cfg = dataclasses.replace(cfg, **ov)
                 self.stopped_overlay_sec = getattr(self, "stopped_overlay_sec", 0.0) + dt
+        # 【★遅い相手だけ門を狭める・§119.3】lead の速さで切り替える。上の §84 とは独立。
+        if cfg.slow_gate_rival_mps > 0.0 and lead is not None and lead[2] < cfg.slow_gate_rival_mps:
+            ov2 = {}
+            if cfg.slow_pass_gate_need > 0.0:
+                ov2["pass_gate_need"] = cfg.slow_pass_gate_need
+            if cfg.slow_pass_clearance > 0.0:
+                ov2["pass_clearance"] = cfg.slow_pass_clearance
+            if ov2:
+                self.cfg = cfg = dataclasses.replace(cfg, **ov2)
+                self.slow_gate_overlay_sec = getattr(self, "slow_gate_overlay_sec", 0.0) + dt
         # 【側ラッチの寿命・2026-08-26】状態遷移ではなく **lead の連続不在**で切る。
         # ここで一括して管理するので、ゲートの枝（FOLLOW 側）に居ない tick でも進む。
         if self._hold_shadow_block_t > 0.0:      # 影専用（指令には一切効かない）
