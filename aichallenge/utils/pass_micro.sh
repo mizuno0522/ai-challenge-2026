@@ -14,7 +14,7 @@ run_one() { # arm env s
     make down >/dev/null 2>&1; docker compose -p 1 down --remove-orphans >/dev/null 2>&1
     docker rm -f $(docker ps -aq --filter name=autoware-command-run) >/dev/null 2>&1; sleep 4
     RUN=$(date +%Y%m%d-%H%M%S); LD="/output/${RUN}"; mkdir -p "output/${RUN}"
-    python3 aichallenge/utils/pass_micro_scenario.py --s "$s" > aichallenge/stuck_scen/pm.yaml
+    python3 aichallenge/utils/pass_micro_scenario.py --s "$s" ${PM_EXTRA:-} > aichallenge/stuck_scen/pm.yaml
     python3 aichallenge/utils/ghost_synth.py --s0 "$(python3 -c "print($s+$GAP)")" --v "$V_RIVAL" --dur 90 --out aichallenge/utils/ghost_tracks/pm.npz >/dev/null
     LOG_DIR=$LD SIM_MODE="pass-micro pm" ROS_DOMAIN_ID=0 docker compose up -d simulator >/dev/null 2>&1; sleep 5
     # shellcheck disable=SC2086
