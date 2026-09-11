@@ -231,6 +231,25 @@
 <div class="panel" id="p-now" role="tabpanel" aria-labelledby="tab-now">
   <div class="wrap">
     <div class="block">
+      <h2 class="sec">★09-12 の到達点 — 追い越しの「隙間」路線は閉じ、提出物は 09-10 の構成で確定（両方 9/13 に提出）</h2>
+      <p class="lede">09-11〜12 朝の検証（duel4 5 本 160 レース・サロゲート 200 本超・マイクロ土俵 60 試行）で、追い越しを増やす処置は<b>判断層のつまみ 5 件＋門を狭める 2 件がすべて不採用</b>になった。残るのは「交通に捕まらない」側だけで、それは処置ではなく運。</p>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:26%">項目</th><th style="width:14%">判定</th><th>根拠（本数と数字）</th></tr></thead>
+        <tbody>
+          <tr><td>§114 着手を通し切れる場所に限る（pass_len 30）</td><td><span class="st st-ng">❌ 不採用</span></td><td>32 レース・全指標が帰無ペアの内側・420 秒超 3 本。畳む地点は L に依らず s40/180/300/60</td></tr>
+          <tr class="hi"><td><b>§118 門を狭める（1.6/1.5）</b></td><td><span class="st st-ng">❌ 不採用・路線閉鎖</span></td><td>荒らし 4 台 32 レース。総秒 −2.75 s p=0.377（帰無 −3.73 s）。<b>接触 0.44→0.94/台（2.1 倍）、相手 1-3 m/s の帯で 2 倍</b>＝サロゲートが「得」と言った帯で当たる。slow_gate も同じ害＝走らせず閉じる</td></tr>
+          <tr><td>マイクロ土俵（線上の単独ゴースト）</td><td><span class="st st-ng">差なし</span></td><td>60 試行・全腕 100%・6-9 秒。門は閉じない。土俵の欠陥 3 件（s=246 不動・yaw は 3/6 配置でしか効かない・wallRecovery on）</td></tr>
+          <tr><td>サロゲート（接触の予測）</td><td><span class="st st-ng">信用しない</span></td><td>「≤2.5 で得・3.5-4.5 で害」は AWSIM で再現せず順序も逆。判断層の再生にだけ使う</td></tr>
+          <tr><td>低速車が居るとグリッドの効きは</td><td><span class="st st-ok">低減する</span></td><td>η² 0.53-0.65（綺麗）→ 0.10-0.20（這う車 1 台）。ポール勝率 97%→47-62%</td></tr>
+          <tr><td>実機のストール保護</td><td><span class="st st-wip">見張り実装・bag 待ち</span></td><td>脱出の指令は G を通らない（後退 3.5 s・前進 4.0 s の押し付け）。<code>ESCAPE_STALL_CUT</code> 既定 OFF。G の push_sec は実機 bag で発進遅れを見てから</td></tr>
+          <tr class="hi"><td><b>提出物</b></td><td><span class="st st-ok">確定</span></td><td>F1（実機）＝09-10 構成（rear_guard 4.0／wall_cut_push 1.0／門 0.5・launch 2 行）、F2（SIM）＝既定。<b>両方 9/13 に提出</b>（利用者決定）。以後に入ったコードは全部既定 OFF＝挙動不変（9/12 の最終回帰 32 レースで無風を確認中）</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </div>
+
+    <div class="block">
       <h2 class="sec">★09-08の到達点 — 安全ゲートはクラウド6/6。ただし「順位に効く発見」は別にあった</h2>
       <p class="lede">09-07夜から09-08朝にかけて安全ゲートに集中し、クラウド採点で<b>6シーン全PASS</b>に到達した。3日で 1/6 → 6/6。</p>
       <div class="scroll">
@@ -702,13 +721,13 @@
         <tbody>
           <tr class="hi"><td><b>9/9</b></td><td>深夜まで <b>ブースト区間 段2（48レース・走行中）</b> → 01:00判定 → 01:30 次の1本</td><td><code>--replay0</code>の配線調査／ブースト副指標の実装。<b>判断点: 01:00 ブースト区間の採否</b></td></tr>
           <tr><td><b>9/10</b></td><td><b>実機rosbag到着</b>→ <code>/awsim</code>無しの挙動確認。空き枠は回帰の積み増し</td><td>実機ログ解析（速度武装・BLOCKが実機で無発火か）。<b>判断点: F1の最終構成</b></td></tr>
-          <tr class="hi"><td><b>9/11</b></td><td><b>F1候補の最終回帰</b>（duel4 32レース・既定 対 F1構成）</td><td>12:00メール締切（提出済み）。⚠️32レースで見えるのは0.68着順まで＝<b>目的は退行の検出</b></td></tr>
-          <tr><td><b>9/12</b></td><td><b>予備日</b>（9/11が崩れたときの受け皿）</td><td>tar作成の手順書</td></tr>
-          <tr class="hi"><td><b>9/13</b></td><td>★<b>F1凍結</b>（夜）。まっさらbuild → eval → tar 4箇所</td><td>チェックリスト5項目。<b>判断点: F1凍結の可否</b></td></tr>
-          <tr class="hi"><td><b>9/14</b></td><td>★<b>実機用F1提出 18:00</b>（午前に出す）</td><td>md5記録・tag。<b>9/15-16の枠で何をやるか1つ選ぶ</b></td></tr>
-          <tr><td><b>9/15</b></td><td>SIM伸ばし枠① <b>清走screen ×2</b>（D4b／ブーストの残り）→ 通ったものを duel4 32レースで害の確認</td><td><code>--replay0</code>の配線実装（走行枠と競合しない）</td></tr>
-          <tr><td><b>9/16</b></td><td>SIM伸ばし枠② 前日の続き。<code>--replay0</code>が組めていれば<b>決勝の形の土俵で1本</b>（他チームに対する差）</td><td>採否</td></tr>
-          <tr class="hi"><td><b>9/17</b></td><td>★<b>F2凍結</b>（夜）</td><td><b>12:00ポスター締切</b></td></tr>
+          <tr><td><b>9/11</b></td><td>✅ 版対戦・荒らし土俵・ゴースト戦・§114／サロゲート漏斗・マイクロ土俵・§118 起動</td><td>✅ 阻害要因の 4 段確定・門の符号反転（サロゲート）・実機ストールの穴</td></tr>
+          <tr class="hi"><td><b>9/12</b></td><td>✅ §118 不採用（05:50）→ <b>F1 最終回帰 32 レース</b>（～09:45）→ 2 本の tar を焼く → まっさら build → env なし eval</td><td>md5・Submission の準備</td></tr>
+          <tr class="hi"><td><b>9/13</b></td><td>★<b>F1（実機）・F2（SIM）を両方提出</b>（利用者決定・9/14 はぎりぎり過ぎる）</td><td>Submission ID を控える</td></tr>
+          <tr><td><b>9/14</b></td><td>予備（差し替えが要るときだけ）</td><td>18:00 実機用の締切</td></tr>
+          <tr><td><b>9/15</b></td><td>SIM 枠: ブースト区間解除の清走 screen（1.3 h）→ 通れば duel4 32 で害の確認</td><td>実機 bag が来たら triage・G と見張りの値</td></tr>
+          <tr><td><b>9/16</b></td><td>SIM 枠の続き（通ったものだけ）</td><td>採否</td></tr>
+          <tr class="hi"><td><b>9/17</b></td><td>差し替えが有るときだけ F2 凍結（夜）</td><td><b>12:00 ポスター締切</b></td></tr>
           <tr class="hi"><td><b>9/18</b></td><td>★<b>SIM用F2提出</b>（午前・締切18:00）／<b>現地の事前練習</b></td><td>会場PCでbuild時間を実測</td></tr>
           <tr class="hi"><td><b>9/19</b></td><td>★<b>SIM決勝</b>（受付10:00・遅刻＝不戦敗）</td><td>—</td></tr>
           <tr class="hi"><td><b>9/20</b></td><td>★<b>実機決勝</b>（上位2チームのみ）</td><td>—</td></tr>
