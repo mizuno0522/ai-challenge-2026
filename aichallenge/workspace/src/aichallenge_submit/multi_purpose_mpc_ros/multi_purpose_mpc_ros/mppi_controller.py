@@ -653,6 +653,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             "escape_fwd_stall_sec", 0.0).value
         self.ESCAPE_FWD_STALL_M = self.declare_parameter(
             "escape_fwd_stall_m", 0.10).value
+        # 【★実機のストール保護・2026-09-11 §6.6】脱出中に動けない秒数で指令を切って休む。0.0 で無効
+        self.ESCAPE_STALL_CUT_SEC = float(self.declare_parameter("escape_stall_cut_sec", 0.0).value)
+        self.ESCAPE_STALL_REST_SEC = float(self.declare_parameter("escape_stall_rest_sec", 2.0).value)
+        self.ESCAPE_STALL_V_MPS = float(self.declare_parameter("escape_stall_v_mps", 0.15).value)
         # 【後退距離のエスカレーションを止められるようにする・2026-08-25】既定 0.6 ＝従来。
         # `streak` は「前回の脱出終了から一定秒以内に次が始まった」だけで +1 されるので
         # （失敗の判定ではない）、楔が連発すると**無条件に後退が伸びる**。
