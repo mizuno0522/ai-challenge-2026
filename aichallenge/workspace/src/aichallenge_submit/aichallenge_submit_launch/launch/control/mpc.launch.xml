@@ -356,6 +356,10 @@
       <param name="slow_rival_mps" value="$(env MPPI_SLOW_RIVAL 0.0)" type="float"/>
       <param name="stop_brake_row_only" value="$(env MPPI_STOP_BRAKE_ROW_ONLY 0)" type="int"/>
       <param name="stopped_pass_clearance" value="$(env MPPI_STOPPED_PASS_CLEAR 0.0)" type="float"/>
+      <!-- ★§119.3 遅い相手（< slow_gate_rival_mps）の tick だけ門を狭める。0.0 で無効 -->
+      <param name="slow_gate_rival_mps" value="$(env MPPI_SLOW_GATE_RIVAL 0.0)" type="float"/>
+      <param name="slow_pass_gate_need" value="$(env MPPI_SLOW_PASS_GATE 0.0)" type="float"/>
+      <param name="slow_pass_clearance" value="$(env MPPI_SLOW_PASS_CLEAR 0.0)" type="float"/>
       <param name="stopped_max_offset" value="$(env MPPI_STOPPED_MAX_OFFSET 0.0)" type="float"/>
       <param name="stopped_sdf_room_m" value="$(env MPPI_STOPPED_SDF_ROOM -1.0)" type="float"/>
       <param name="stopped_overlap_active_m" value="$(env MPPI_STOPPED_OVERLAP 0.0)" type="float"/>

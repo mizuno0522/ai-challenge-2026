@@ -288,6 +288,10 @@ class MppiControllerNode(EscapeExecutorMixin, Node):
             slow_rival_mps=float(self.declare_parameter("slow_rival_mps", 0.0).value),
             stop_brake_row_only=bool(int(self.declare_parameter("stop_brake_row_only", 0).value)),
             stopped_pass_clearance=float(self.declare_parameter("stopped_pass_clearance", 0.0).value),
+            # ★§119.3 遅い相手だけ門を狭める（0.0 で無効）
+            slow_gate_rival_mps=float(self.declare_parameter("slow_gate_rival_mps", 0.0).value),
+            slow_pass_gate_need=float(self.declare_parameter("slow_pass_gate_need", 0.0).value),
+            slow_pass_clearance=float(self.declare_parameter("slow_pass_clearance", 0.0).value),
             stopped_max_offset=float(self.declare_parameter("stopped_max_offset", 0.0).value),
             stopped_sdf_room_m=float(self.declare_parameter("stopped_sdf_room_m", -1.0).value),
             stopped_overlap_active_m=float(self.declare_parameter("stopped_overlap_active_m", 0.0).value),
