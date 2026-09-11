@@ -567,6 +567,15 @@ class EscapeExecutorMixin:
         self.rev_dir_n += 1
         self.rev_dir_log = (
             f"↩️向き 後ろ左={rear_l:.2f} 右={rear_r:.2f} → 舵{steer:+.3f}")
+        # ★陽性対照（09-11 §111）: これまで rev_dir_log は属性に入るだけで**どこにも印字されず**、
+        #   32 レースの判定が「発火 0 回」と誤読された（実際は mcap の舵で 97% 発火していた）。
+        #   発火を必ず 1 行残す（ROS の logger は mixin 側に無い場合があるので getattr で守る）。
+        _lg = getattr(self, "get_logger", None)
+        if _lg is not None:
+            try:
+                _lg().warn(self.rev_dir_log + f"（{self.rev_dir_n} 回目）")
+            except Exception:  # noqa: BLE001
+                pass
         return steer
 
     def _publish_reverse_command(self) -> None:
