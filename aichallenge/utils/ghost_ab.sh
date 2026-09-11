@@ -27,6 +27,9 @@ run_one() { # $1 = arm 名, $2 = env 文字列
     local arm=$1 envs=$2 RUN LD start
     make down >/dev/null 2>&1
     docker compose -p 1 down --remove-orphans >/dev/null 2>&1
+    # ★`docker compose run` で起動したゴーストノードは down で消えない（09-11 に煙試験の残骸が
+    #    次の本番と二重に publish していた）。名前で必ず消す。
+    docker rm -f $(docker ps -aq --filter name=autoware-command-run) >/dev/null 2>&1
     sleep 8
     RUN=$(date +%Y%m%d-%H%M%S)
     LD="/output/${RUN}"
@@ -61,4 +64,5 @@ for _ in $(seq 1 "$ROUNDS"); do
     run_one B "$ARM_B"
     run_one A "$ARM_A"
 done
+docker rm -f $(docker ps -aq --filter name=autoware-command-run) >/dev/null 2>&1
 echo GHOST_AB_DONE
