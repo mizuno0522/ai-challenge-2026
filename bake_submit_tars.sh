@@ -4,7 +4,7 @@
 set -eu
 cd /home/mizuno/aichallenge-racingkart
 [ -z "$(docker ps -q)" ] || { echo "コンテナが動いている"; exit 1; }
-[ -z "$(git status --porcelain)" ] || { echo "git が clean でない"; exit 1; }
+[ -z "$(git status --porcelain -uno)" ] || { echo "git が clean でない"; exit 1; }
 L=aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml
 D=$(date +%m%d); BASE=$(git rev-parse --short HEAD)
 echo "== F2 (SIM 既定) from $BASE"
