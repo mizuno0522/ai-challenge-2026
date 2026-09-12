@@ -337,7 +337,7 @@
       <!-- ★後退の後方確認（台帳 §41・2026-09-03 のルール変更で後退接触が CRASH になった）。
            0.0 ＝ OFF で従来と一字一句同じ。1.0 以上で「後方にその半径で車が居るときだけ」
            後退距離を接触手前まで切り詰める。⚠️ 後退そのものを減らす値ではない。 -->
-      <param name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 0.0)" type="float"/>
+      <param name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 4.0)" type="float"/>
       <param name="escape_rear_min_m" value="$(env ESCAPE_REAR_MIN 0.3)" type="float"/>
       <!-- ★V2X の伝送遅延補償（台帳 §0.4c-3・運営が 100-200ms の遅延を入れた）。
            0.0 ＝ OFF で従来どおり受信時刻で差分・外挿なし。値は外挿の上限[s]。 -->
@@ -400,7 +400,7 @@
       <param name="crawl_after_sec" value="$(env MPPI_CRAWL_AFTER 0.0)" type="float"/>
       <param name="crawl_speed_mps" value="$(env MPPI_CRAWL_SPEED 0.0)" type="float"/>
       <!-- ★G: 壁押し付けカット（§76・実機用 F1 だけ ON。既定 0.0=OFF） -->
-      <param name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 0.0)" type="float"/>
+      <param name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 1.0)" type="float"/>
       <param name="wall_cut_sec" value="$(env MPPI_WALL_CUT_SEC 0.5)" type="float"/>
       <param name="wall_cut_accel" value="$(env MPPI_WALL_CUT_ACCEL 0.3)" type="float"/>
       <!-- ★G の武装の門（§102.31）: 一度でも動くまで検知しない。0.0 で従来どおり -->
