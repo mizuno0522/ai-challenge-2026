@@ -16,7 +16,7 @@ def sign(d):
 def car(run, d):
     log = f"{S}/output/{run}/{d}/autoware.log"; det = f"{S}/output/{run}/{d}-result-details.json"
     if not (os.path.exists(log) and os.path.exists(det)): return None
-    t0 = None; t100 = None; boost = None
+    t0 = None; t100 = None; boost = None; boost_abs = None
     for line in open(log, errors="ignore"):
         m = TS.search(line)
         if not m: continue
@@ -28,7 +28,8 @@ def car(run, d):
                 s = float(TS_[int(np.argmin((TX - float(e.group(1))) ** 2 + (TY - float(e.group(2))) ** 2))])
                 if 100.0 <= s < 200.0: t100 = t - t0
         b = BOOST.search(line)
-        if b and boost is None and t0 is not None: boost = (round(t - t0, 1), float(b.group(2)))
+        if b and boost_abs is None: boost_abs = (t, float(b.group(2)))   # ★t0 より前（静止からの発火）も拾う
+    if boost_abs is not None: boost = (round(boost_abs[0] - (t0 if t0 is not None else boost_abs[0]), 1), boost_abs[1])
     j = json.load(open(det)); ev = j.get("penalty_events") or []
     lap1 = (j.get("laps") or [None])[0]
     early = sum(1 for x in ev if x.get("race_time", 1e9) <= 20.0 and x.get("kind") in ("crash", "wall"))
