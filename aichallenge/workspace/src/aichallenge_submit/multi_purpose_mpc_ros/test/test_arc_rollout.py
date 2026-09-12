@@ -113,17 +113,19 @@ def test_obstacle_prediction_uses_the_same_step():
 
 # ---------- ★09-12 dt_max を一緒に設計した組（§129-4）。「上限が縛る」を記録するだけでは対応済みとは言えない ----------
 
-D4B_SET = dict(arc_step_m=0.64, arc_v_floor=0.3, arc_dt_max=0.50)   # 案B
+# ⚠️ 案B（0.64/0.3/0.50）は 8 m/s 未満の全域で地平を変えていた（1.5 m/s で 21 m 対 4 m）＝「低速だけ」ではない。
+#    この試験がそれを捕まえた。低速だけ直すには arc_step ＝ 1.5 m/s × 0.08 s ＝ 0.12 m（地平 4.0 m 一定）にする。
+D4B_SET = dict(arc_step_m=0.12, arc_v_floor=0.24, arc_dt_max=0.50)   # 案D
 
 
 def test_joint_set_covers_the_whole_mppi_regime():
     """★案B: BT のスタック閾（v<0.3 が 1.5 s）より下の 0.125 m/s まで地平 ≥ 車体長 2.06 m、
-    MPPI が舵を切るべき帯（≥0.3 m/s）では ≥ 4.9 m（車体長の 2 倍以上）。予測時間は最長 33×0.5 = 16.5 s。"""
+    MPPI が舵を切るべき帯（≥0.24 m/s）では 4.0 m（車体長の約 2 倍・一定）。予測時間は最長 33×0.5 = 16.5 s。"""
     for v in (0.125, 0.15, 0.2, 0.3, 0.5, 0.78, 1.0, 1.5, 3.0, 8.0):
         arc, dt = _horizon_arc(MPPIConfig(seed=0, **D4B_SET), v)
         assert arc >= 2.06 - 1e-6, f"v={v}: 地平 {arc:.2f} m が車体長を割る"
-        if v >= 0.3:
-            assert arc >= 4.9, f"v={v}: 地平 {arc:.2f} m < 4.9 m"
+        if 0.24 <= v <= 1.5:
+            assert arc >= 3.9, f"v={v}: 地平 {arc:.2f} m < 3.9 m"
         assert dt <= 0.50 + 1e-9
 
 
@@ -133,7 +135,7 @@ def test_old_set_fails_the_joint_requirement():      # 陽性対照: 旧組（dt
 
 
 def test_joint_set_keeps_high_speed_identical():
-    """案B でも 1.5 m/s 以上は dt が下限に張り付き従来と同一（清走を変えない）。"""
+    """案D は 1.5 m/s 以上で dt が下限（0.08 s）に張り付き従来と同一（清走・コーナーを変えない）。"""
     cfg = MPPIConfig(seed=0, **D4B_SET)
     for v in (1.5, 3.0, 8.0):
         arc, dt = _horizon_arc(cfg, v)
