@@ -109,3 +109,33 @@ def test_obstacle_prediction_uses_the_same_step():
     # 予測軌跡の長さが刻み × 地平と整合していること（等速でないので緩い線で）
     span = float(np.hypot(pred[-1, 0] - pred[0, 0], pred[-1, 1] - pred[0, 1]))
     assert span > 0.5, f"地平が伸びていない: {span:.2f} m（dt={dt:.3f}）"
+
+
+# ---------- ★09-12 dt_max を一緒に設計した組（§129-4）。「上限が縛る」を記録するだけでは対応済みとは言えない ----------
+
+D4B_SET = dict(arc_step_m=0.64, arc_v_floor=0.3, arc_dt_max=0.50)   # 案B
+
+
+def test_joint_set_covers_the_whole_mppi_regime():
+    """★案B: BT のスタック閾（v<0.3 が 1.5 s）より下の 0.125 m/s まで地平 ≥ 車体長 2.06 m、
+    MPPI が舵を切るべき帯（≥0.3 m/s）では ≥ 4.9 m（車体長の 2 倍以上）。予測時間は最長 33×0.5 = 16.5 s。"""
+    for v in (0.125, 0.15, 0.2, 0.3, 0.5, 0.78, 1.0, 1.5, 3.0, 8.0):
+        arc, dt = _horizon_arc(MPPIConfig(seed=0, **D4B_SET), v)
+        assert arc >= 2.06 - 1e-6, f"v={v}: 地平 {arc:.2f} m が車体長を割る"
+        if v >= 0.3:
+            assert arc >= 4.9, f"v={v}: 地平 {arc:.2f} m < 4.9 m"
+        assert dt <= 0.50 + 1e-9
+
+
+def test_old_set_fails_the_joint_requirement():      # 陽性対照: 旧組（dt_max 0.30）は 0.2 m/s で割る
+    arc, _ = _horizon_arc(MPPIConfig(seed=0, arc_step_m=0.64, arc_v_floor=0.5, arc_dt_max=0.30), 0.2)
+    assert arc < 2.06
+
+
+def test_joint_set_keeps_high_speed_identical():
+    """案B でも 1.5 m/s 以上は dt が下限に張り付き従来と同一（清走を変えない）。"""
+    cfg = MPPIConfig(seed=0, **D4B_SET)
+    for v in (1.5, 3.0, 8.0):
+        arc, dt = _horizon_arc(cfg, v)
+        base, dt0 = _horizon_arc(MPPIConfig(seed=0), v)
+        assert abs(arc - base) < 1e-6 and abs(dt - dt0) < 1e-9, f"v={v}: 高速域が変わった"
