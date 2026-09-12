@@ -1,0 +1,20 @@
+schemaVersion: 2
+name: pm
+
+fail:
+  timeoutSeconds: 60
+
+success:
+  pass:
+    at:
+    - [354.4349, 20.5672]
+    - [355.6882, 19.0086]
+    - [360.3640, 22.7686]
+    - [359.1106, 24.3272]
+
+vehicles:
+  "1":
+    at: [331.7588, 8.1518]
+    yaw: 126.2839
+
+objects: {}

@@ -154,3 +154,69 @@ def test_joint_set_keeps_high_speed_identical():
 def test_case_d_overshoots_from_standstill():      # 陽性対照: 案D は静止から暴走する
     _, fwd, _ = _terminal(MPPIConfig(seed=0, arc_step_m=0.12, arc_v_floor=0.24, arc_dt_max=0.50), 0.0)
     assert fwd > 30.0
+
+
+# ---------------------------------------------------------------------------
+# 外部相談（09-13 qa.pdf）の「GPU を使う前に通す走行ゼロのゲート」を案F の値で固定する。
+#   Gate 1 境界値: dt がクリップ境界で連続・単調・NaN なし。案F の境界は
+#       v ≤ 0.667 → dt 0.15（上限）／ 0.667 < v < 1.25 → 0.10/v ／ v ≥ 1.25 → 0.08（従来）
+#   Gate 1' golden: v ≥ 1.25 では **solve の出力（舵・加速・予測軌跡）が bitwise 同一**。
+#   Gate 3 区間衝突: 1 ステップの移動量は、従来の高速域（8 m/s × 0.08 s = 0.64 m）を超えない
+#       ＝ 端点だけの壁・他車評価が従来より粗くなることはない。
+# ---------------------------------------------------------------------------
+def _dt_of(cfg, v0):
+    m = MPPI(cfg, _ref()); m.solve(np.array([0.0, 0.0, 0.0, v0]), None, speed_cap=float("inf"))
+    return float(getattr(m, "arc_dt_last", cfg.rollout_dt)) if getattr(m, "arc_n", 0) else cfg.rollout_dt
+
+
+def test_gate1_boundaries_are_continuous_and_monotone():
+    cfg = MPPIConfig(seed=0, **D4B_SET)
+    vs = [0.0, 0.299, 0.3, 0.301, 0.666, 0.667, 0.668, 1.0, 1.249, 1.25, 1.251, 1.5]
+    dts = [_dt_of(cfg, v) for v in vs]
+    assert all(math.isfinite(d) for d in dts)
+    assert dts == sorted(dts, reverse=True), f"単調でない {list(zip(vs, dts))}"
+    for v, d in zip(vs, dts):
+        want = min(max(0.10 / max(v, 0.3), 0.08), 0.15)
+        assert abs(d - want) < 1e-9, f"v={v}: dt {d} 期待 {want}"
+    assert dts[0] == 0.15 and dts[-1] == 0.08
+
+
+def test_gate1_golden_solve_is_bitwise_identical_at_or_above_1p25():
+    """同じ seed・同じ状態・同じ他車で、案F と処置なしの solve 出力が完全一致（v ≥ 1.25）。"""
+    obs = [(12.0, 0.6, 2.0, 0.0), (20.0, -1.0, 0.0, 0.0)]
+    for v0 in (1.25, 1.5, 3.0, 6.0, 8.0):
+        out = []
+        for kw in ({}, D4B_SET):
+            m = MPPI(MPPIConfig(seed=7, **kw), _ref())
+            st = np.array([3.0, 0.2, 0.05, v0])
+            steer, acc, pred = m.solve(st, obs, lateral_offset=0.3, speed_cap=7.0, steer0=0.02)
+            out.append((steer, acc, pred.copy(), m.u_nom.copy()))
+        assert out[0][0] == out[1][0] and out[0][1] == out[1][1], f"v0={v0}: 指令が変わった"
+        assert np.array_equal(out[0][2], out[1][2]) and np.array_equal(out[0][3], out[1][3]), f"v0={v0}"
+
+
+def test_gate1_solve_differs_below_1p25_positive_control():
+    """陽性対照: 1.0 m/s では案F の出力は処置なしと**異なる**（試験が何かを比べている証拠）。"""
+    m0 = MPPI(MPPIConfig(seed=7), _ref()); m1 = MPPI(MPPIConfig(seed=7, **D4B_SET), _ref())
+    st = np.array([3.0, 0.2, 0.05, 1.0])
+    p0 = m0.solve(st, None, speed_cap=float("inf"))[2]; p1 = m1.solve(st, None, speed_cap=float("inf"))[2]
+    assert not np.array_equal(p0, p1)
+
+
+def test_gate3_step_distance_never_exceeds_the_legacy_high_speed_step():
+    """案F の 1 ステップ移動量（加速込み・全 K 本・全ステップの最大）は従来 8 m/s の 0.64 m 以下。"""
+    legacy = MPPI(MPPIConfig(seed=0), _ref())
+    st8 = np.array([0.0, 0.0, 0.0, 8.0])
+    X, Y, _, _ = legacy._rollout(st8, legacy._sample(), rollout_dt=0.08)
+    ds8 = float(np.max(np.hypot(np.diff(X, axis=1), np.diff(Y, axis=1))))
+    assert ds8 > 0.5
+    cfg = MPPIConfig(seed=0, **D4B_SET)
+    for v0 in (0.0, 0.3, 0.667, 1.0, 1.249):
+        m = MPPI(cfg, _ref()); st = np.array([0.0, 0.0, 0.0, v0])
+        dt = _dt_of(cfg, v0)
+        X, Y, _, _ = m._rollout(st, m._sample(), rollout_dt=dt)
+        ds = float(np.max(np.hypot(np.diff(X, axis=1), np.diff(Y, axis=1))))
+        first = float(np.max(np.hypot(X[:, 0], Y[:, 0])))
+        assert max(ds, first) <= ds8 + 1e-9, f"v0={v0}: 1 ステップ {max(ds, first):.3f} m > 従来 {ds8:.3f} m"
+        # 実測: 地平末端（0.667 から加速して ~3.1 m/s）で最大 0.47 m ＝ 従来の 8 m/s（0.64 m）より細かい
+        assert max(ds, first) <= 0.50, f"v0={v0}: 1 ステップ {max(ds, first):.3f} m"
