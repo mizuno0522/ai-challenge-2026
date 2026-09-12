@@ -1,11 +1,11 @@
 #!/bin/bash
 # 24/7 連結 §129-4（優先度↑・9/14 18:00 の F1 に間に合わせる）:
-#   bw48 の後 → ① D4b 案D 荒らし 4 台 32（機構線＋害）→ ② F1 構成＋D4b 対 F1 構成 綺麗な 4 台 48（F1 の回帰）→ ③ fl48（後回し）
+#   bw48 の後 → ① D4b 案F 荒らし 4 台 32（機構線＋害）→ ② F1 構成＋D4b 対 F1 構成 綺麗な 4 台 48（F1 の回帰）→ ③ fl48（後回し）
 set -u
 cd /home/mizuno/aichallenge-racingkart || exit 1
 until [ "$(wc -l < output/duel4_bw96.manifest 2>/dev/null || echo 0)" -ge 48 ] && ! pgrep -f "^/bin/bash aichallenge/utils/duel4.sh$" >/dev/null; do sleep 60; done
 echo "bw48 done, starting d4b crawl $(date +%H:%M)"; sleep 30
-D4B='MPPI_ARC_STEP=0.12 MPPI_ARC_V_FLOOR=0.24 MPPI_ARC_DT_MAX=0.50'
+D4B='MPPI_ARC_STEP=0.10 MPPI_ARC_V_FLOOR=0.3 MPPI_ARC_DT_MAX=0.15'
 MANIFEST=output/duel4_d4b_crawl.manifest ROUNDS=8 \
   ARMS="base=MPPI_WEDGE_CLASSIFY=1|baser=MPPI_WEDGE_CLASSIFY=1|d4b=MPPI_WEDGE_CLASSIFY=1 $D4B|crawl=MPPI_WEDGE_CLASSIFY=1 MPPI_V_MAX=2.5" \
   aichallenge/utils/duel4.sh

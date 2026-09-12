@@ -8,9 +8,9 @@ cd /home/mizuno/aichallenge-racingkart
 L=aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml
 D=$(date +%m%d); BASE=$(git rev-parse --short HEAD)
 git checkout -q -B release/F1_real_d4b_${D}
-sed -i 's/name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 0.0)"/name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 4.0)"/; s/name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 0.0)"/name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 1.0)"/; s/name="arc_step_m" value="$(env MPPI_ARC_STEP 0.0)"/name="arc_step_m" value="$(env MPPI_ARC_STEP 0.12)"/; s/name="arc_v_floor" value="$(env MPPI_ARC_V_FLOOR 0.5)"/name="arc_v_floor" value="$(env MPPI_ARC_V_FLOOR 0.24)"/; s/name="arc_dt_max" value="$(env MPPI_ARC_DT_MAX 0.30)"/name="arc_dt_max" value="$(env MPPI_ARC_DT_MAX 0.50)"/' "$L"
-for k in 'ESCAPE_REAR_GUARD 4.0' 'MPPI_WALL_CUT_PUSH 1.0' 'MPPI_ARC_STEP 0.12' 'MPPI_ARC_V_FLOOR 0.24' 'MPPI_ARC_DT_MAX 0.50'; do grep -q "$k" "$L" || { echo "書き換え失敗: $k"; git checkout -q -- "$L"; git checkout -q main; exit 1; }; done
-git commit -qam "release(F1_real_d4b_${D}): 実機用 — rear_guard 4.0 / wall_cut_push 1.0 ＋ D4b 案D（arc 0.12 / floor 0.24 / dt_max 0.50）
+sed -i 's/name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 0.0)"/name="escape_rear_guard_m" value="$(env ESCAPE_REAR_GUARD 4.0)"/; s/name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 0.0)"/name="wall_cut_push_sec" value="$(env MPPI_WALL_CUT_PUSH 1.0)"/; s/name="arc_step_m" value="$(env MPPI_ARC_STEP 0.0)"/name="arc_step_m" value="$(env MPPI_ARC_STEP 0.10)"/; s/name="arc_v_floor" value="$(env MPPI_ARC_V_FLOOR 0.5)"/name="arc_v_floor" value="$(env MPPI_ARC_V_FLOOR 0.3)"/; s/name="arc_dt_max" value="$(env MPPI_ARC_DT_MAX 0.30)"/name="arc_dt_max" value="$(env MPPI_ARC_DT_MAX 0.15)"/' "$L"
+for k in 'ESCAPE_REAR_GUARD 4.0' 'MPPI_WALL_CUT_PUSH 1.0' 'MPPI_ARC_STEP 0.10' 'MPPI_ARC_V_FLOOR 0.3' 'MPPI_ARC_DT_MAX 0.15'; do grep -q "$k" "$L" || { echo "書き換え失敗: $k"; git checkout -q -- "$L"; git checkout -q main; exit 1; }; done
+git commit -qam "release(F1_real_d4b_${D}): 実機用 — rear_guard 4.0 / wall_cut_push 1.0 ＋ D4b 案F（arc 0.10 / floor 0.3 / dt_max 0.15）
 
 Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01CuoZNVgMUcDbhoxV44hkab"

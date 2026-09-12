@@ -111,33 +111,46 @@ def test_obstacle_prediction_uses_the_same_step():
     assert span > 0.5, f"地平が伸びていない: {span:.2f} m（dt={dt:.3f}）"
 
 
-# ---------- ★09-12 dt_max を一緒に設計した組（§129-4）。「上限が縛る」を記録するだけでは対応済みとは言えない ----------
+# ---------- ★09-12 dt_max を一緒に設計した組（§129-4.3）。等速近似ではなく**実ロールアウト**（加速あり）で要件を置く ----------
+# 実ロールアウトは rollout_a_max 0.5 で加速するので、静止からでも 2.64 s で 1.8 m 進む。症状は「距離」でなく
+# **末端の横広がりが 9 cm**（256 本が同じ所で終わる）＝舵を選べないこと。要件は横広がりで置く。
+# 案D（0.12/0.24/0.50）は dt_max 0.5 で静止から 16.5 s・58 m・横 98 m と暴走した（等速近似の設計ミス）。案F に差し替え。
 
-# ⚠️ 案B（0.64/0.3/0.50）は 8 m/s 未満の全域で地平を変えていた（1.5 m/s で 21 m 対 4 m）＝「低速だけ」ではない。
-#    この試験がそれを捕まえた。低速だけ直すには arc_step ＝ 1.5 m/s × 0.08 s ＝ 0.12 m（地平 4.0 m 一定）にする。
-D4B_SET = dict(arc_step_m=0.12, arc_v_floor=0.24, arc_dt_max=0.50)   # 案D
-
-
-def test_joint_set_covers_the_whole_mppi_regime():
-    """★案B: BT のスタック閾（v<0.3 が 1.5 s）より下の 0.125 m/s まで地平 ≥ 車体長 2.06 m、
-    MPPI が舵を切るべき帯（≥0.24 m/s）では 4.0 m（車体長の約 2 倍・一定）。予測時間は最長 33×0.5 = 16.5 s。"""
-    for v in (0.125, 0.15, 0.2, 0.3, 0.5, 0.78, 1.0, 1.5, 3.0, 8.0):
-        arc, dt = _horizon_arc(MPPIConfig(seed=0, **D4B_SET), v)
-        assert arc >= 2.06 - 1e-6, f"v={v}: 地平 {arc:.2f} m が車体長を割る"
-        if 0.24 <= v <= 1.5:
-            assert arc >= 3.9, f"v={v}: 地平 {arc:.2f} m < 3.9 m"
-        assert dt <= 0.50 + 1e-9
+D4B_SET = dict(arc_step_m=0.10, arc_v_floor=0.3, arc_dt_max=0.15)   # 案F
 
 
-def test_old_set_fails_the_joint_requirement():      # 陽性対照: 旧組（dt_max 0.30）は 0.2 m/s で割る
-    arc, _ = _horizon_arc(MPPIConfig(seed=0, arc_step_m=0.64, arc_v_floor=0.5, arc_dt_max=0.30), 0.2)
-    assert arc < 2.06
+def _terminal(cfg, v0):
+    m = MPPI(cfg, _ref()); st = np.array([0.0, 0.0, 0.0, v0])
+    m.solve(st, None, speed_cap=float("inf"))
+    dt = getattr(m, "arc_dt_last", cfg.rollout_dt) if cfg.arc_step_m > 0 else cfg.rollout_dt
+    X, Y, PSI, V = m._rollout(st, m._sample(), rollout_dt=dt)
+    return dt, float(np.median(X[:, -1])), float(np.percentile(Y[:, -1], 95) - np.percentile(Y[:, -1], 5))
+
+
+def test_standstill_rollouts_cannot_choose_steer_without_it():
+    """★解きたい問題の再現: 静止からの 256 本は末端の横広がりが 0.1 m 未満（舵を選べない）。"""
+    _, fwd, spread = _terminal(MPPIConfig(seed=0), 0.0)
+    assert spread < 0.15, f"広がり {spread:.2f} m"
+    assert fwd < 2.06, f"前進 {fwd:.2f} m（車体長未満のはず）"
+
+
+def test_joint_set_restores_steer_choice_at_low_speed():
+    """★案F: 静止・0.2・0.5 m/s で末端の横広がり ≥ 0.6 m（処置なしの 1.5 m/s 並み 0.79 m の目安）。地平は最長 33×0.15 ＝ 5.0 s。"""
+    cfg = MPPIConfig(seed=0, **D4B_SET)
+    for v0 in (0.0, 0.2, 0.5):
+        dt, fwd, spread = _terminal(cfg, v0)
+        assert spread >= 0.6, f"v0={v0}: 広がり {spread:.2f} m"
+        assert fwd <= 12.0, f"v0={v0}: 前進 {fwd:.2f} m（暴走）"
+        assert dt <= 0.15 + 1e-9
 
 
 def test_joint_set_keeps_high_speed_identical():
-    """案D は 1.5 m/s 以上で dt が下限（0.08 s）に張り付き従来と同一（清走・コーナーを変えない）。"""
-    cfg = MPPIConfig(seed=0, **D4B_SET)
-    for v in (1.5, 3.0, 8.0):
-        arc, dt = _horizon_arc(cfg, v)
-        base, dt0 = _horizon_arc(MPPIConfig(seed=0), v)
-        assert abs(arc - base) < 1e-6 and abs(dt - dt0) < 1e-9, f"v={v}: 高速域が変わった"
+    """案F は 1.5 m/s 以上で dt が下限（0.08 s）に張り付き従来と同一（清走・コーナーを変えない）。"""
+    for v0 in (1.5, 3.0, 8.0):
+        a = _terminal(MPPIConfig(seed=0, **D4B_SET), v0); b = _terminal(MPPIConfig(seed=0), v0)
+        assert abs(a[0] - b[0]) < 1e-9 and abs(a[1] - b[1]) < 1e-6 and abs(a[2] - b[2]) < 1e-6, f"v0={v0}: 高速域が変わった"
+
+
+def test_case_d_overshoots_from_standstill():      # 陽性対照: 案D は静止から暴走する
+    _, fwd, _ = _terminal(MPPIConfig(seed=0, arc_step_m=0.12, arc_v_floor=0.24, arc_dt_max=0.50), 0.0)
+    assert fwd > 30.0
