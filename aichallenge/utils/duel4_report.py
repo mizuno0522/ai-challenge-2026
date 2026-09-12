@@ -25,6 +25,24 @@ RACE_WINDOW = 480.0   # 本番の走行時間（8 分）
 BLOWUP = 380.0        # 従来の「崩れ」判定線（参考）
 
 
+import os, re, numpy as _np
+_ENV = f"{S}/aichallenge/workspace/src/aichallenge_submit/multi_purpose_mpc_ros/env/final_ver3/traj_mincurv_t48.csv"
+_L = _np.loadtxt(_ENV, delimiter=",", skiprows=1); _TS, _TX, _TY = _L[:, 0], _L[:, 1], _L[:, 2]; TRACK_LEN = float(_TS[-1])
+_EGO = re.compile(r"🏁ego xy=\(([-\d.]+),([-\d.]+)\)")
+def progress(run, slot, laps, finished):
+    """未完走の車の進捗＝周回数＋周内距離/周長（★09-12 原典: タイムアウト時は「周回数＋セクション数」で順位）。
+    完走なら required_laps。周内距離は autoware.log の最後の 🏁ego xy を参照線へ射影して出す（セクション数の代理）。"""
+    if finished:
+        return float(laps)
+    log = f"{S}/output/{run}/d{slot}/autoware.log"
+    if not os.path.exists(log):
+        return float(laps)
+    m = _EGO.findall(open(log, errors="ignore").read())
+    if not m:
+        return float(laps)
+    x, y = float(m[-1][0]), float(m[-1][1])
+    s = float(_TS[int(_np.argmin((_TX - x) ** 2 + (_TY - y) ** 2))])
+    return laps + s / TRACK_LEN
 def events(ev, kind, window=30.0):
     """同じ種類の罰を 30 秒で畳んで「事象」にする（診断用）。"""
     t = sorted(e.get("race_time", 0.0) for e in ev if e.get("kind") == kind)
@@ -67,6 +85,8 @@ for ln in open(mf):
         res.append(dict(
             ver=slots[slot], slot=slot,
             laps=j.get("lap_count", 0), total=j.get("total_lap_time", 0.0),
+            finished=bool(j.get("finished")),
+            prog=progress(run, slot, j.get("lap_count", 0), bool(j.get("finished"))),
             praw=j.get("penalty_count", 0),
             psec=j.get("penalty_total_seconds", 0.0),
             wall_raw=bk.get("wall", {}).get("count", 0),
@@ -83,7 +103,8 @@ for ln in open(mf):
         dropped.append((run, "結果ファイル不足")); continue
     if hz and min(hz) < 29.0:
         dropped.append((run, f"周期 {min(hz):.1f}Hz")); continue
-    res.sort(key=lambda r: (-r["laps"], r["total"]))
+    # 完走は総秒順、未完走は進捗（周＋周内距離）順＝原典のタイムアウト規則（周回数＋セクション数）に合わせる
+    res.sort(key=lambda r: (0 if r["finished"] else 1, r["total"] if r["finished"] else -r["prog"]))
     for pos, r in enumerate(res, 1):
         r["run"] = run; r["pos"] = pos; r["hz"] = min(hz) if hz else 0
         rows.append(r)
@@ -124,14 +145,16 @@ for v in vers:
 
 # ---- ③ 秒と完走可否 ----
 print(f"\n③ 秒 — 本番の窓は {RACE_WINDOW:.0f} 秒（8 分）。超過＝完走不能")
-print(f"{'版':7}{'総秒中央':>9}{'最良':>8}{'最悪':>8}{'>480秒':>9}{'>380秒':>9}")
+print(f"{'版':7}{'総秒中央':>9}{'最良':>8}{'最悪':>8}{'>480秒':>9}{'>380秒':>9}{'未完走':>7}{'進捗(周)':>9}")
 for v in vers:
     r = [x for x in rows if x["ver"] == v]
     tot = sorted(x["total"] for x in r)
     over = sum(1 for t in tot if t > RACE_WINDOW)
     blow = sum(1 for t in tot if t > BLOWUP)
+    dnf = [x["prog"] for x in r if not x["finished"]]
     print(f"{v:7}{st.median(tot):9.1f}{tot[0]:8.1f}{tot[-1]:8.1f}"
-          f"{f'{over}/{len(tot)}':>9}{f'{blow}/{len(tot)}':>9}")
+          f"{f'{over}/{len(tot)}':>9}{f'{blow}/{len(tot)}':>9}{len(dnf):7d}"
+          f"{(f'{st.mean(dnf):.2f}' if dnf else '—'):>9}")
 
 # ---- ④ 機構の指標（診断用・主指標にしない） ----
 print("\n④ 機構の指標（診断用・畳んだ事象／lap1／罰の連鎖）")
