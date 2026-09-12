@@ -187,7 +187,7 @@ ESCAPE_REAR_GUARD    0.0         後退の後方確認（実装済み・未測�
 | **F2（SIM 用・9/18 締切）** | `0dca9922-ed55-4edc-8370-a7c66b45c71c` | `F2_sim_0912.tar.gz` / `97c152394b70ccf80aa9d66f0e65c1c5` |
 
 会場の `make download` で聞かれるのはこの ID とパスワード（パスワードは紙で 2 人が持つ・ここには書かない）。
-差し替えは 9/18 18:00 まで可能だが、候補が漏斗を通らない限り **この 2 本が最終**。
+差し替えはボードの Final Submissions 画面で **Unset Sim Final / Unset Real Final** → 別 ID を Set（実機用 9/14 18:00・SIM 用 9/18 18:00 まで・利用者確認 09-12）。候補が漏斗を通らない限り **この 2 本が最終**。
 
 ⚠️ **これらは launch の既定値**で、提出 tar に含まれる。`docker-compose.yml` は tar に入らないので、
 **launch の既定がそのまま本番の挙動を決める**。
