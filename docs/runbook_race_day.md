@@ -170,6 +170,15 @@ MPPI_WEDGE_CLASSIFY  0.0         楔の型の判定（計器・既定 OFF）
 ESCAPE_REAR_GUARD    0.0         後退の後方確認（実装済み・未測定＝**未採用**。09-10 の全 knob 監査で確認。実機 F1 では 4.0 → §6 の差分表）
 ```
 
+**★09-12 09:45 に焼いた提出 tar（§123・両方 9/13 提出）** — commit 52c170d・tag `F2_sim_0912` / `F1_real_0912`（ブランチ `release/F1_real_0912`）
+
+| tar | 中身 | md5 | まっさら build | env なし eval |
+|---|---|---|---|---|
+| `submit/F2_sim_0912.tar.gz` | SIM 用・launch 既定（rear_guard 0.0 / wall_cut_push 0.0） | `97c152394b70ccf80aa9d66f0e65c1c5` | ✅ 09:51 | ✅ **6 周 241.1 s・罰 0**（40.0/40.0/40.1/40.3/40.1/40.7） |
+| `submit/F1_real_0912.tar.gz` | 実機用・launch 2 行を 4.0 / 1.0（展開して目視） | `fae55b98c568568946da5246ee7888be` | （10:01 開始） | （build 後） |
+
+905 エントリ・生成物混入なし。Submission ID は提出後にここへ追記する。
+
 ⚠️ **これらは launch の既定値**で、提出 tar に含まれる。`docker-compose.yml` は tar に入らないので、
 **launch の既定がそのまま本番の挙動を決める**。
 
