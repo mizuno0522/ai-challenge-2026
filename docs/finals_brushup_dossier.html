@@ -199,22 +199,23 @@
 
 <header class="hero">
   <div class="wrap">
-    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20</p>
+    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20<br><span style="color:#6ED3A0">最終更新 2026-09-12（SIM決勝まで7日）</span> ・ 初めて読む方は「はじめに」タブから</p>
     <h1>決勝ブラッシュアップ台帳</h1>
-    <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。<br><span style="opacity:.85">09-08時点：連鎖切りパッケージ（N1＋BLOCK退避）採用・<b>F0b が回帰122レースで後退なし</b>＝退路確保。<b>G（壁アクセル抜き）は陽性/陰性の対照まで完了</b>。<b>安全ゲートはクラウドで6/6全PASS</b>（3/6→5/6→6/6）。残るは統合検証（9/12-13）と、新しく見つけた的<b>D4＝MPPIの低速縮退</b>だけ。</span></p>
+    <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。<br><span style="opacity:.85">★09-12：追い越しの「隙間」を広げる路線は<b>7件すべて不採用</b>で閉じ、提出物は09-10の構成に確定（F1・F2を<b>9/13に両方提出</b>）。同日、原典の目次から<b>当日手順のページを1枚読み落としていた</b>ことが分かり（会場では自分のPCでAWSIMは動かない・自己位置がずれ得る）、当日の手順（「当日運用」タブ）を全面改訂した。<br>09-08時点：連鎖切りパッケージ（N1＋BLOCK退避）採用・<b>F0b が回帰122レースで後退なし</b>＝退路確保。<b>G（壁アクセル抜き）は陽性/陰性の対照まで完了</b>。<b>安全ゲートはクラウドで6/6全PASS</b>（3/6→5/6→6/6）。残るは統合検証（9/12-13）と、新しく見つけた的<b>D4＝MPPIの低速縮退</b>だけ。</span></p>
     <div class="facts">
       <div class="fact"><div class="v">6.61<em>秒</em></div><div class="k">進出の境目（3位−2位の中央）</div></div>
       <div class="fact"><div class="v">0.45<em>件/台</em></div><div class="k">追突（旧比5倍）＝期待4.5秒</div></div>
       <div class="fact"><div class="v">20<em>秒</em></div><div class="k">BLOCK（壁の4倍）</div></div>
       <div class="fact"><div class="v">150<em>ms</em></div><div class="k">V2X遅延（全車同条件・誰も直せない）</div></div>
-      <div class="fact"><div class="v">2<em>本</em></div><div class="k">提出：9/14実機・9/18 SIM</div></div>
+      <div class="fact"><div class="v done">9/13<em>提出</em></div><div class="k">F1（実機）・F2（SIM）を同日に2本</div></div>
     </div>
   </div>
 </header>
 
 <nav class="tabbar">
   <div class="tablist" role="tablist" aria-label="台帳のセクション">
-    <button role="tab" id="tab-now"   aria-controls="p-now"   aria-selected="true">現在地</button>
+    <button role="tab" id="tab-intro" aria-controls="p-intro" aria-selected="true">はじめに</button>
+    <button role="tab" id="tab-now"   aria-controls="p-now"   aria-selected="false">現在地</button>
     <button role="tab" id="tab-rules" aria-controls="p-rules" aria-selected="false">決勝の条件</button>
     <button role="tab" id="tab-plan"  aria-controls="p-plan"  aria-selected="false">作戦 N・R</button>
     <button role="tab" id="tab-sched" aria-controls="p-sched" aria-selected="false">日程と締切</button>
@@ -228,8 +229,482 @@
 <main>
 
 <!-- ============ 現在地 ============ -->
-<div class="panel" id="p-now" role="tabpanel" aria-labelledby="tab-now">
+<!-- ============ はじめに ============ -->
+<div class="panel" id="p-intro" role="tabpanel" aria-labelledby="tab-intro">
   <div class="wrap">
+
+    <div class="block">
+      <h2 class="sec">この台帳は何か — 30秒の要約</h2>
+      <p class="lede"><b>自動運転AIチャレンジ2026 Sim to Real部門</b>に出ているチームの、<b>予選通過（一般クラス11位）から決勝までの19日間</b>の作業記録です。何を試し、<b>何がダメだったか</b>、なぜそう判断したかを、数字と本数つきで残しています。採用した処置より<b>不採用にした処置のほうが多い</b>のが特徴で、それがこの文書の中身です。</p>
+      <div class="gap">
+        <h4>初めて読む人の道順</h4>
+        <p>このタブ（<b>はじめに</b>）で①大会のルール ②我々のクルマの中身（考え方の4層、<b>ノード・トピック・設定の効き方</b>、そして<b>中核の追従器 MPPI の詳細</b>）③台帳で使う言葉、を押さえてください。そのあと<b>現在地</b>タブへ行けば、そこに並ぶ「§118」「duel4 32レース」「帰無ペア」といった表記がそのまま読めます。<b>当日運用</b>タブは会場で使う手順書、<b>検証の規律</b>タブはこのチームの作法です。</p>
+      </div>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">① 大会のしくみ — 「速い」より「順位」、順位より「罰」</h2>
+      <p class="lede">シミュレータ（AWSIM）上で<b>実在のコース（シティサーキット東京ベイ）を模した環境</b>を走ります。従来のタイムアタックではなく、<b>複数台が同時に走るレース形式</b>です。予選はオンライン、決勝は会場のPCで、最終日は<b>本物のレーシングカート</b>が同じコードで走ります。</p>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:16%">段階</th><th style="width:14%">日程</th><th>形式</th><th style="width:22%">通過条件</th></tr></thead>
+        <tbody>
+          <tr><td>SIM予選</td><td>7/1–9/1</td><td>オンラインで自動採点。自車＋同ランク帯の他チーム＋NPCの<b>3台</b>・6周。レートが増減する</td><td>上位32チーム<br><span class="st st-ok">✅ 一般クラス11位で通過</span></td></tr>
+          <tr class="hi"><td><b>SIM決勝</b></td><td><b>9/19</b></td><td><b>4台同時・6周・走行8分</b>。会場のPC5台（AWSIM用1＋各チーム用4）をLANで繋いで実時間対戦</td><td><b>各試合の上位2チーム</b></td></tr>
+          <tr><td>実機決勝</td><td>9/20</td><td>CCTBで実車4台・<b>7分間の自由走行</b>（周回数の上限なし）</td><td>—</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gap hot">
+        <h4>順位の付き方（ここが作戦の全部を決めている）</h4>
+        <p><b>各試合の順位＝完走順。</b>タイムアウトなら<b>周回数＋セクション数</b>、それも同じなら罰回数、最後にSIM予選順位。<br>
+        <b>大会としての順位</b>は各試合の着順でグループ分けしてから（各試合1位の4チームが1〜4位…）、グループ内を罰回数で並べます。<b>つまり着順が絶対優先で、罰回数は同着どうしの並べ替えにしか効きません。</b>その順位も実機決勝の<b>走行位置を決めるため</b>だけに使われ、表彰はありません。<br>
+        ⇒ <b>目標は「4台中2位以内」。1位である必要はない。</b>これが台帳全体の目的関数です。</p>
+      </div>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:14%">罰の種別</th><th>発火条件</th><th style="width:14%">速度制限</th></tr></thead>
+        <tbody>
+          <tr><td><code>CRASH</code></td><td>自車の前バンパーが他車の後バンパーに接触。<b>後退中は自車の後バンパーと他車の前バンパーでも発火</b>（＝バックしてぶつけた側も罰を受ける）。接触が続く限り制限時間は更新され続ける</td><td class="n"><b>10秒</b></td></tr>
+          <tr><td><code>WALL</code></td><td>壁に接触</td><td class="n">5秒</td></tr>
+          <tr><td><code>OVER</code></td><td>過加速。クランプ前の加速度入力が3 m/s²超、または入力周期が250 Hz以上</td><td class="n">2秒</td></tr>
+          <tr class="hi"><td><code>BLOCK</code></td><td><b>オーバーテイクレーン違反</b>（SIM決勝のみ）。路面の水色の矩形の中に27 km/h以上の車（＝アタッカー）がいる間、レーンに触れている遅い車は3秒以内に出ないと違反。<b>加速しても退出の義務は消えない</b></td><td class="n"><b>20秒</b></td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="prose">罰を受けると<b>一定時間5 km/hまで速度が落ちます</b>（＝その間ほぼ止まっている）。加速度の上限は約1.0 m/s²、レース内順位に応じて<b>先頭ほど遅くなるハンディキャップ</b>が付き、一時的に加速度を上げる<b>ブーストアイテム</b>があります。使えるセンサーはIMU・GNSS・舵角・車輪オドメトリ・ギア状態・<b>V2X（他車の位置情報）</b>で、カメラもLiDARも制御には使いません。</p>
+      <div class="gap hot">
+        <h4>★この大会の勝ち筋（実測から出た結論）</h4>
+        <p>予選の失点源は「這う車（周回遅れ）を抜けないこと」でしたが、決勝にその車はいません。決勝の失点源は<b>4台密度で崩れること</b>です。実測では<b>罰の92%（151件中139件）が壁</b>で、しかも<b>壁の罰の56%は「壁際で止まったまま積算された秒」</b>でした。<br>
+        ⇒ <b>勝ち筋は「速く走る」ではなく「崩れる本を無くす」。</b>4台デュエル106レースで、崩れない本は4台とも10秒以内に収まります。順位を決めるのは<b>崩れた本だけ</b>。しかも本番は1チーム1本しか走らないので、崩れ率5%は「20回に1回」ではなく<b>「5%の確率で全部を失う」</b>。だから期待値ではなく<b>最悪の本</b>を良くします。</p>
+      </div>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">② 我々のクルマの中身 — 4つの層</h2>
+      <p class="lede">提出するのは<b>Autoware（ROS 2）の中の自作ノード群</b>です。シミュレータ側は運営のもので触れません。会場では<b>AWSIMは運営のPCだけで動き</b>、我々のPCではAutowareだけが走ってLAN越しに繋がります。</p>
+
+      <svg viewBox="0 0 880 440" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block;margin:1.2rem 0;font-family:'Zen Kaku Gothic New',sans-serif">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#51636F"/>
+          </marker>
+        </defs>
+        <rect x="1" y="1" width="200" height="438" rx="6" fill="#DCE2E6" stroke="#8D9BA5"/>
+        <text x="101" y="30" text-anchor="middle" font-size="17" font-weight="700" fill="#14202A">AWSIM</text>
+        <text x="101" y="50" text-anchor="middle" font-size="12" fill="#51636F">（運営のPC・触れない）</text>
+        <rect x="18" y="70" width="166" height="112" rx="4" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="30" y="92" font-size="13" font-weight="700" fill="#14202A">センサー</text>
+        <text x="30" y="113" font-size="12" fill="#51636F">IMU / GNSS / 舵角</text>
+        <text x="30" y="133" font-size="12" fill="#51636F">車輪オドメトリ / ギア</text>
+        <text x="30" y="155" font-size="12" font-weight="700" fill="#17439B">V2X（他車の位置）</text>
+        <text x="30" y="173" font-size="11" fill="#A96C00">★150 ms遅れて届く</text>
+        <rect x="18" y="196" width="166" height="70" rx="4" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="30" y="218" font-size="13" font-weight="700" fill="#14202A">レース進行</text>
+        <text x="30" y="238" font-size="12" fill="#51636F">開始フラグ・順位</text>
+        <text x="30" y="257" font-size="12" fill="#51636F">ブースト残数・罰</text>
+        <rect x="18" y="280" width="166" height="62" rx="4" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="30" y="302" font-size="13" font-weight="700" fill="#14202A">物理・判定</text>
+        <text x="30" y="322" font-size="12" fill="#51636F">衝突・罰の自動検出</text>
+
+        <line x1="201" y1="126" x2="252" y2="126" stroke="#51636F" stroke-width="2" marker-end="url(#ah)"/>
+        <line x1="252" y1="392" x2="201" y2="392" stroke="#51636F" stroke-width="2" marker-end="url(#ah)"/>
+        <text x="226" y="118" text-anchor="middle" font-size="11" fill="#51636F">観測</text>
+        <text x="226" y="384" text-anchor="middle" font-size="11" fill="#51636F">指令</text>
+
+        <rect x="255" y="1" width="624" height="438" rx="6" fill="#F6F8F9" stroke="#17439B" stroke-width="2"/>
+        <text x="272" y="30" font-size="17" font-weight="700" fill="#17439B">Autoware（我々のPC）— 提出するのはこの中身</text>
+
+        <rect x="272" y="46" width="590" height="66" rx="4" fill="#fff" stroke="#C2CBD1"/>
+        <text x="286" y="68" font-size="14" font-weight="700" fill="#14202A">① 自己位置と参照線</text>
+        <text x="286" y="88" font-size="12" fill="#51636F">地図上のどこに居るかを推定し、コースを1本の線（参照線）に直す</text>
+        <text x="286" y="106" font-size="12" fill="#51636F">以後すべての座標は「線に沿った距離 s」と「線からの横ずれ lat」で考える</text>
+
+        <rect x="272" y="122" width="590" height="94" rx="4" fill="#fff" stroke="#17439B"/>
+        <text x="286" y="144" font-size="14" font-weight="700" fill="#17439B">② 判断層 — race_tactics（何をするか決める）</text>
+        <text x="286" y="164" font-size="12" fill="#51636F">・幅ゲート：前の車の横を通れる「部屋」があるか測り、足りなければ<tspan font-weight="700">着手しない</tspan></text>
+        <text x="286" y="184" font-size="12" fill="#51636F">・追い越しの着手と打ち切り／BLOCK退避（既定OFF）／ブーストを撃つ判断</text>
+        <text x="286" y="204" font-size="12" fill="#51636F">・N1＝後退する前にV2Xで後方を確認する（公式が推奨し、明示的に許可した唯一のV2X後方利用）</text>
+
+        <rect x="272" y="228" width="590" height="96" rx="4" fill="#fff" stroke="#0E7048"/>
+        <text x="286" y="250" font-size="14" font-weight="700" fill="#0E7048">③ 実行層 — MPPI（どう動かすか決める・30 Hz）</text>
+        <text x="286" y="272" font-size="12" fill="#51636F">舵と加速の候補を多数サンプリングし、コストが最小の1本を選ぶ確率的な最適制御。約2.6秒先まで読む</text>
+        <text x="286" y="292" font-size="12" fill="#51636F">コスト＝壁までの距離（地図の壁点群から作った0.1 m格子のSDF）＋他車との余裕＋追従誤差＋速度</text>
+        <text x="286" y="312" font-size="12" fill="#51636F">a_max 2.0／v_max 10.0／壁の余裕 sdf_margin 1.3 m・track_bound_clearance 0.85 m</text>
+
+        <rect x="272" y="336" width="288" height="88" rx="4" fill="#fff" stroke="#A96C00"/>
+        <text x="286" y="358" font-size="14" font-weight="700" fill="#A96C00">④ 見張りと復帰（BT）</text>
+        <text x="286" y="378" font-size="12" fill="#51636F">v&lt;0.3が1.5秒続いたらスタック判定</text>
+        <text x="286" y="396" font-size="12" fill="#51636F">→ 脱出（後退 最長3.5秒／前進 最長4.0秒）</text>
+        <text x="286" y="414" font-size="12" fill="#51636F">G＝壁に押し付けたままのアクセルを切る</text>
+
+        <rect x="574" y="336" width="288" height="88" rx="4" fill="#fff" stroke="#C2CBD1"/>
+        <text x="588" y="358" font-size="14" font-weight="700" fill="#14202A">車両インターフェース</text>
+        <text x="588" y="378" font-size="12" fill="#51636F">/control/command/control_cmd</text>
+        <text x="588" y="396" font-size="12" fill="#51636F">舵角・加速度を30 Hzで出し続ける</text>
+        <text x="588" y="414" font-size="12" fill="#51636F">同じ出口が実機のカートにも繋がる</text>
+      </svg>
+
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:18%">層</th><th style="width:30%">受け持ち</th><th>この台帳での呼び方・ハマりどころ</th></tr></thead>
+        <tbody>
+          <tr><td><b>① 自己位置・参照線</b></td><td>どこに居るか／コースをどう表すか</td><td>「<b>s</b>」はスタートからの走行距離（1周344 m）、「<b>lat</b>」は参照線からの横ずれ。台帳の「s=246」「lat −3.5」はこの座標。<b>自己位置がずれると全部ずれる</b>——会場でのリセット手順は当日運用タブへ</td></tr>
+          <tr class="hi"><td><b>② 判断層</b></td><td><b>やるかどうか</b>を決める（着手・見送り・退避）</td><td>「<b>門</b>／<b>幅ゲート</b>」＝前の車の横を通るのに必要な幅と、実際に空いている幅（＝<b>部屋</b>）の比較。<b>この層のつまみを動かす試みは7件すべて不採用になった</b>（現在地タブ）</td></tr>
+          <tr><td><b>③ 実行層（MPPI）</b></td><td><b>どう動かすか</b>を決める（舵・加速）</td><td>判断層が「行け」と言っても、MPPIが安全コストで寄らなければ通らない。<b>逆に、判断層が「行くな」と言えばMPPIは何もしない</b>。この2層の権限の切り分けが台帳の中心的な論点</td></tr>
+          <tr><td><b>④ 見張り（BT）</b></td><td>止まった・詰まったときの復帰</td><td>行動木（Behavior Tree）。「<b>脱出</b>」＝後退して向きを変えて出直すこと。「<b>楔（くさび）</b>」＝壁と車に挟まって脱出が往復するだけになる最悪形</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gap">
+        <h4>提出物は2本ある — F1（実機用）とF2（SIM用）</h4>
+        <p>同じコードベースから<b>設定だけ変えた2本</b>を出します。<b>F1＝実機決勝（9/20）用</b>で、後退前の後方確認（N1）と壁アクセル抜き（G）をONにしたもの。<b>F2＝SIM決勝（9/19）用</b>で、それらは既定のまま。分けている理由は、<b>SIMで有害な機能が実機で必要になる（逆も然り）</b>から——たとえばBLOCK退避はオーバーテイクレーンがSIM決勝にしか無いので実機では無意味な横移動になり、かえって反則を招きかねません。<b>「F0」</b>は分岐前の基準版、<b>「T15」「P4gates_v2」</b>などは過去の版の名前です。</p>
+      </div>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">②-2 ソフトウェアの実体 — ノード・トピック・設定の効き方</h2>
+      <p class="lede">上の4層は考え方の区分で、実体は <b>ROS 2 のノードとトピック</b>です。提出するのは <code>aichallenge_submit</code> の中身だけで、シミュレータ側と起動制御は運営が用意します（＝<b>触れないし、提出物にも入らない</b>）。</p>
+
+      <svg viewBox="0 0 880 566" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block;margin:1.2rem 0;font-family:'Zen Kaku Gothic New',sans-serif">
+        <defs>
+          <marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#51636F"/>
+          </marker>
+        </defs>
+
+        <!-- AWSIM -->
+        <rect x="1" y="1" width="878" height="96" rx="6" fill="#DCE2E6" stroke="#8D9BA5"/>
+        <text x="18" y="26" font-size="15" font-weight="700" fill="#14202A">AWSIM（運営のPC・我々は触れない）</text>
+        <text x="18" y="48" font-size="12" fill="#51636F">物理・他車・罰の自動判定・レース進行。会場では別PCで動き、ROS 2 over LAN で繋がる（ROS_DOMAIN_ID＝出走位置）</text>
+        <rect x="18" y="58" width="200" height="26" rx="3" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="28" y="76" font-size="11" fill="#17439B">/sensing/** ・ /localization/**</text>
+        <rect x="228" y="58" width="196" height="26" rx="3" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="238" y="76" font-size="11.5" fill="#17439B">/v2x/vehicle_positions</text>
+        <rect x="434" y="58" width="150" height="26" rx="3" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="444" y="76" font-size="11.5" fill="#17439B">/awsim/status</text>
+        <rect x="594" y="58" width="130" height="26" rx="3" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="604" y="76" font-size="11.5" fill="#17439B">/awsim/state</text>
+        <rect x="734" y="58" width="128" height="26" rx="3" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="744" y="76" font-size="11.5" fill="#0E7048">/awsim/cmd ▲</text>
+
+        <line x1="120" y1="97" x2="120" y2="132" stroke="#51636F" stroke-width="1.6" marker-end="url(#ah2)"/>
+        <line x1="326" y1="97" x2="326" y2="132" stroke="#51636F" stroke-width="1.6" marker-end="url(#ah2)"/>
+        <line x1="509" y1="97" x2="509" y2="132" stroke="#51636F" stroke-width="1.6" marker-end="url(#ah2)"/>
+        <line x1="659" y1="97" x2="659" y2="132" stroke="#51636F" stroke-width="1.6" marker-end="url(#ah2)"/>
+
+        <!-- 運営提供 -->
+        <rect x="1" y="136" width="878" height="52" rx="6" fill="#F6F8F9" stroke="#A96C00" stroke-dasharray="5 3"/>
+        <text x="18" y="158" font-size="13.5" font-weight="700" fill="#A96C00">aichallenge_system（運営提供・提出対象外）</text>
+        <text x="18" y="178" font-size="11.5" fill="#51636F">autostart_orchestrator — レース開始を検知して <tspan font-family="monospace">/awsim/control_mode</tspan> へ publish（＝SIMの手動→自動の切替は人がやらない）</text>
+
+        <!-- 提出範囲 -->
+        <rect x="1" y="200" width="878" height="266" rx="6" fill="#F6F8F9" stroke="#17439B" stroke-width="2"/>
+        <text x="18" y="226" font-size="15" font-weight="700" fill="#17439B">aichallenge_submit（★これが提出物。tarに固めて出す）</text>
+
+        <rect x="18" y="240" width="418" height="146" rx="4" fill="#fff" stroke="#0E7048"/>
+        <text x="32" y="262" font-size="13.5" font-weight="700" fill="#0E7048">mpc_controller（MPPI・30 Hz）— 指令を出す唯一のノード</text>
+        <text x="32" y="284" font-size="11.5" fill="#51636F">core/mppi.py … ロールアウトとコスト（壁SDF・他車・追従・速度）</text>
+        <text x="32" y="304" font-size="11.5" fill="#51636F">core/race_tactics.py … 判断層（幅ゲート・着手/打切り・N1）</text>
+        <text x="32" y="326" font-size="11.5" fill="#51636F">パラメータは launch から declare_parameter で受ける</text>
+        <text x="32" y="350" font-size="11.5" fill="#A96C00">診断ログ <tspan font-family="monospace">[mppi] solve … 見送り[…]</tspan> ＝ 実際に効いている行</text>
+        <text x="32" y="370" font-size="11.5" fill="#51636F">stuck検知→脱出（後退3.5s／前進4.0s上限）もこのノード配下</text>
+
+        <rect x="448" y="240" width="414" height="68" rx="4" fill="#fff" stroke="#C2CBD1"/>
+        <text x="462" y="262" font-size="13" font-weight="700" fill="#14202A">bt_navigator（shadow レイヤ）</text>
+        <text x="462" y="283" font-size="11.5" fill="#AF2718">⚠️ ログは出るが指令には効かない。ここの行を「効いている」と</text>
+        <text x="462" y="300" font-size="11.5" fill="#AF2718">読み違えて2回ハマった（着手見送り・車間追従の行）</text>
+
+        <rect x="448" y="318" width="200" height="68" rx="4" fill="#fff" stroke="#C2CBD1"/>
+        <text x="462" y="340" font-size="13" font-weight="700" fill="#14202A">stuck_recovery</text>
+        <text x="462" y="360" font-size="11.5" fill="#51636F">実機では /awsim を購読せず</text>
+        <text x="462" y="377" font-size="11.5" fill="#51636F">速度で武装（運営の要請）</text>
+
+        <rect x="660" y="318" width="202" height="68" rx="4" fill="#fff" stroke="#C2CBD1"/>
+        <text x="674" y="340" font-size="13" font-weight="700" fill="#14202A">boost_supervisor</text>
+        <text x="674" y="360" font-size="11.5" fill="#51636F">/awsim/status を見て発火</text>
+        <text x="674" y="377" font-size="11.5" fill="#51636F">実機では自動で不活性</text>
+
+        <rect x="18" y="400" width="844" height="52" rx="4" fill="#DCE2E6" stroke="#8D9BA5"/>
+        <text x="32" y="422" font-size="13" font-weight="700" fill="#14202A">起動の設定 — mpc.launch.xml / reference.launch.xml</text>
+        <text x="32" y="442" font-size="11.5" fill="#AF2718">★ docker-compose.yml は tar に入らない＝本番の挙動は「launch に書いた既定値」がそのまま決める</text>
+
+        <line x1="240" y1="466" x2="240" y2="496" stroke="#51636F" stroke-width="2" marker-end="url(#ah2)"/>
+        <rect x="1" y="500" width="878" height="62" rx="6" fill="#DCE2E6" stroke="#8D9BA5"/>
+        <text x="18" y="522" font-size="12.5" font-weight="700" fill="#14202A">車両インターフェース（ここが実機のカートにも繋がる出口）</text>
+        <text x="18" y="546" font-size="11.5" fill="#17439B" font-family="'Barlow Semi Condensed',monospace">/control/command/control_cmd<tspan fill="#51636F" font-family="'Zen Kaku Gothic New',sans-serif">（舵角・加速度 30 Hz）</tspan>　/control/command/gear_cmd<tspan fill="#51636F" font-family="'Zen Kaku Gothic New',sans-serif">（前進2・後退20）</tspan>　/control/control_mode_request</text>
+      </svg>
+
+      <div class="gap hot">
+        <h4>★設定の優先順位 — ここを読み違えて「入れたつもりの値」が4.7倍ずれていた</h4>
+        <p>同じパラメータの既定値が<b>4か所</b>に書ける構造になっている。効く順は次のとおりで、<b>上が勝つ</b>：</p>
+        <p style="font-family:'Barlow Semi Condensed',ui-monospace,monospace;background:#DCE2E6;padding:.7rem .9rem;border-radius:3px;font-size:.95rem">環境変数（env）　＞　launch の &lt;param&gt;　＞　ノードの declare_parameter の既定　＞　core のデータクラス既定</p>
+        <p><b>落とし穴</b>：launch に <code>&lt;param&gt;</code> が書かれていないと、<b>coreの既定は一度も読まれず</b>ノード側の declare 既定が効く。実際 <code>block_slow_mps</code> は core が 7.5（＝公式の27 km/h）なのに declare 既定 1.6 が勝っていて、<b>公式値と4.7倍ずれた値が実効</b>だった（出荷挙動は不変——ゾーン設定が 0/0 でBLOCK自体が発火しないため、記録上の訂正で済んだ）。<br>
+        <b>もう1つ</b>：<code>docker-compose.yml</code> は提出tarに含まれない。<b>envで振れるのは手元の実験だけ</b>で、本番に効かせたい値は <b>launchの既定を書き換えて焼く</b>しかない。F1（実機用）が「launch 2行の書き換え」なのはこの理由。</p>
+      </div>
+
+      <div class="gap hot">
+        <h4>★shadow レイヤ — 「ログに出ている＝効いている」ではない</h4>
+        <p><code>bt_navigator</code> は判断のログ行を出すが、<b>指令には一切効いていない</b>。「着手を見送った」「車間追従で減速」といった行はここから出るため、<b>効いていない層の出力を根拠に原因を特定して2回外した</b>。効いているのは <code>[mppi] solve</code> 行だけ。<b>⇒ 規律「計器の出所を、指令に効く層まで辿ってから読む」はここから来ている。</b></p>
+      </div>
+
+      <h3>開発と本番で構成が変わる</h3>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:16%"></th><th style="width:28%">手元の開発（<code>make dev</code> 等）</th><th>会場のSIM決勝</th></tr></thead>
+        <tbody>
+          <tr><td><b>AWSIM</b></td><td>同じPCで一緒に起動する</td><td class="hi"><b>動かさない</b>。運営のAWSIM PCが <code>make simulator-s2r-final</code> 相当で起動</td></tr>
+          <tr><td><b>起動コマンド</b></td><td><code>make dev</code> / <code>make eval</code> / <code>s2r-final.sh</code></td><td><code>make download</code> → <code>make autoware-build</code> → <b><code>make autoware-simulator</code></b>（Autowareのみ）</td></tr>
+          <tr><td><b>通信</b></td><td>localhost</td><td>有線LAN <code>192.168.10.0/24</code>・<b><code>ROS_DOMAIN_ID</code>＝出走位置(1〜4)</b></td></tr>
+          <tr><td><b>画面</b></td><td>AWSIMとRVizの両方</td><td><b>RVizだけ</b>（AWSIMの映像は会場ディスプレイ）</td></tr>
+          <tr><td><b>設定の変更</b></td><td>envで自由に振れる</td><td><b>ソース変更は原則禁止</b>。挙動は提出tar内のlaunch既定で確定済み</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h3>ビルドと提出の経路</h3>
+      <div class="runbook">
+        <ol>
+          <li><b>焼く</b>：<code>make_submit_tar.sh</code> でtarを作る → <b>まっさらな環境で</b> <code>docker_build.sh eval --submit &lt;tar&gt;</code> が通ることを確認</li>
+          <li><b>確かめる</b>：tarを展開して <code>mpc.launch.xml</code> の書き換えた行を<b>目視</b> → 環境変数なしで <code>make eval</code> を6周・罰0で通す</li>
+          <li><b>控える</b>：tarの<b>md5とcommit</b>を紙に記録（会場で「自分のコードか」を照合するため）</li>
+          <li><b>出す</b>：F1（実機用）とF2（SIM用）の2本を提出。運営が<b>9/18 18:00時点の最新</b>を事前ダウンロードする</li>
+          <li><b>会場</b>：運営PCの <code>~/aichallenge-racingkart</code> に配置済みのソースを <code>make download</code> で自チームのものに切り替え、ビルドして起動</li>
+        </ol>
+      </div>
+
+      <h3>検証のための土俵（これも自作のハーネス）</h3>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:22%">道具</th><th>何をするか</th><th style="width:16%">1本の所要</th></tr></thead>
+        <tbody>
+          <tr><td><code>duel4.sh</code></td><td>4台とも我々のコードで32レース。腕（env）を4つ割り当てて一晩で回す。<b>帰無ペアを必ず同梱する</b></td><td class="n">4〜5時間</td></tr>
+          <tr><td><code>eval.sh</code> / <code>make eval</code></td><td>1台で6周。清走の速さを低雑音（±1秒）で測る</td><td class="n">25分</td></tr>
+          <tr><td><code>clean_ab.sh</code></td><td>清走のA/B。各腕8本で1.4秒の差まで見える</td><td class="n">1.3時間</td></tr>
+          <tr><td><code>gate.sh</code></td><td>安全ゲート6シーンの実行（<b>単独PASSは一括PASSを保証しない</b>ので必ず一括で判定）</td><td class="n">数十分</td></tr>
+          <tr><td>サロゲート</td><td>AWSIMを起動せず幾何と簡易物理で追い越しだけ再現。数百本を数分で</td><td class="n">数分</td></tr>
+          <tr><td>解析器（<code>strict_report.py</code> ほか）</td><td>bagとログから総秒・罰・接触・Hz・壁の内訳を出す。<b>走行ゼロで枝を落とすのが最も安い</b></td><td class="n">—</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="prose" style="font-size:.92rem">⚠️ 実験に使うGPUは1台しかなく、<b>duel4は1日1〜2本しか入らない</b>。日程（「日程と締切」タブ）が走行枠の取り合いで書かれているのはこのため。</p>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">②-3 追従器 MPPI — 今回の中核</h2>
+      <p class="lede">我々のクルマは <b>MPPI（Model Predictive Path Integral control）</b>を唯一の追従器にしています（<code>CONTROL_STACK=mppi</code>）。一般的な Pure Pursuit や MPC と違い、<b>方程式を解いて最適解を出すのではなく、ランダムに振った操作の候補を大量に前向きシミュレーションして、コストの低い候補ほど重く平均する</b>やり方です。微分できないコスト（壁までの距離、他車との当たり判定）をそのまま扱えるのが採用理由です。</p>
+
+      <div class="runbook">
+        <h4>1周期（33 ms）でやっていること</h4>
+        <ol>
+          <li><b>振る</b>：前周期の操作列を種に、舵へガウス雑音（σ = 0.15 rad）を載せて <b>K 本のロールアウト</b>を作る</li>
+          <li><b>転がす</b>：各ロールアウトを車両モデルで <b>33ステップ × 0.08秒 ＝ 2.64秒先</b>まで前進させる</li>
+          <li><b>採点する</b>：壁SDF・他車カプセル・追従誤差・速度の各コストを積算する</li>
+          <li><b>混ぜる</b>：コストの指数重みで全ロールアウトを加重平均し、<b>先頭の1手だけ</b>を指令にする（残りは次周期の種）</li>
+        </ol>
+      </div>
+
+      <svg viewBox="0 0 880 312" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:auto;display:block;margin:1.2rem 0;font-family:'Zen Kaku Gothic New',sans-serif">
+        <!-- Panel A -->
+        <rect x="1" y="1" width="432" height="310" rx="6" fill="#F6F8F9" stroke="#C2CBD1"/>
+        <text x="16" y="26" font-size="13.5" font-weight="700" fill="#0E7048">通常（v = 8 m/s）— 先読みの弧長 21.1 m</text>
+        <!-- track -->
+        <path d="M20 60 L416 60" stroke="#8D9BA5" stroke-width="3" fill="none"/>
+        <path d="M20 246 L416 246" stroke="#8D9BA5" stroke-width="3" fill="none"/>
+        <path d="M20 153 L416 153" stroke="#C2CBD1" stroke-width="1" stroke-dasharray="7 6" fill="none"/>
+        <text x="24" y="76" font-size="11" fill="#51636F">壁（SDFで距離を持つ）</text>
+        <text x="24" y="240" font-size="11" fill="#51636F">壁</text>
+        <text x="330" y="148" font-size="11" fill="#51636F">参照線</text>
+        <!-- rollouts -->
+        <path d="M56 178 Q200 178 350 96" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 176 350 120" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 174 350 140" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 180 350 186" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 184 350 212" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 188 350 234" stroke="#8D9BA5" stroke-width="1.2" fill="none" opacity=".7"/>
+        <path d="M56 178 Q200 175 350 130" stroke="#17439B" stroke-width="3" fill="none"/>
+        <text x="356" y="128" font-size="11" font-weight="700" fill="#17439B">採用</text>
+        <!-- ego -->
+        <rect x="34" y="168" width="26" height="20" rx="3" fill="#14202A"/>
+        <text x="22" y="204" font-size="11" fill="#14202A">自車</text>
+        <!-- rival capsule -->
+        <rect x="286" y="158" width="54" height="26" rx="13" fill="#AF2718" opacity=".18" stroke="#AF2718"/>
+        <rect x="298" y="164" width="26" height="14" rx="3" fill="#AF2718"/>
+        <text x="238" y="204" font-size="11" fill="#AF2718">他車＝カプセル（幅1.12＋半径0.56）</text>
+        <text x="16" y="272" font-size="11.5" fill="#51636F">候補ごとにコストが違う → 重みに差が出る → 舵が決まる</text>
+        <text x="16" y="292" font-size="11.5" fill="#51636F">弧長が車体長（2.06 m）より十分長いので、終端が散らばる</text>
+
+        <!-- Panel B -->
+        <rect x="447" y="1" width="432" height="310" rx="6" fill="#F6F8F9" stroke="#AF2718"/>
+        <text x="462" y="26" font-size="13.5" font-weight="700" fill="#AF2718">★低速縮退（v = 0.2 m/s）— 弧長 0.53 m</text>
+        <path d="M466 60 L862 60" stroke="#8D9BA5" stroke-width="3" fill="none"/>
+        <path d="M466 246 L862 246" stroke="#8D9BA5" stroke-width="3" fill="none"/>
+        <path d="M466 153 L862 153" stroke="#C2CBD1" stroke-width="1" stroke-dasharray="7 6" fill="none"/>
+        <path d="M502 178 Q510 177 520 172" stroke="#8D9BA5" stroke-width="1.2" fill="none"/>
+        <path d="M502 178 Q510 178 520 176" stroke="#8D9BA5" stroke-width="1.2" fill="none"/>
+        <path d="M502 178 Q510 179 520 180" stroke="#8D9BA5" stroke-width="1.2" fill="none"/>
+        <path d="M502 178 Q510 180 520 184" stroke="#8D9BA5" stroke-width="1.2" fill="none"/>
+        <circle cx="522" cy="178" r="16" fill="none" stroke="#AF2718" stroke-dasharray="4 3"/>
+        <rect x="480" y="168" width="26" height="20" rx="3" fill="#14202A"/>
+        <text x="546" y="176" font-size="11.5" font-weight="700" fill="#AF2718">全候補が同じ場所で終わる</text>
+        <text x="546" y="194" font-size="11.5" fill="#51636F">＝ コスト差が消える → 舵が 0 に潰れる</text>
+        <text x="462" y="272" font-size="11.5" fill="#51636F">遅い → 先が見えない → 舵が出ない → もっと遅い</text>
+        <text x="462" y="292" font-size="11.5" font-weight="700" fill="#AF2718">正のフィードバック。v &lt; 0.78 m/s で必ず起きる</text>
+      </svg>
+
+      <h3>諸元（launch の出荷値）</h3>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:26%">項目</th><th style="width:20%">値</th><th>意味・出所</th></tr></thead>
+        <tbody>
+          <tr><td>制御周期</td><td class="n"><b>30 Hz</b></td><td>起動ログ <code>MPPI controller ready (K=…, N=…, rate=30.0Hz)</code>。走行中は <code>[mppi] Ave:</code> が<b>29.5 Hz を割らない</b>ことを当日も確認する</td></tr>
+          <tr class="hi"><td>先読み（ホライズン）</td><td class="n"><b>33 × 0.08 s<br>＝ 2.64 s</b></td><td><b>時間で固定</b>している（<code>core/mppi.py</code>）。＝ 見える距離は速度次第で <b>2.64 × v</b>：8 m/s で 21.1 m、1.2 m/s で 3.2 m、<b>0.2 m/s で 0.53 m</b></td></tr>
+          <tr><td>舵のサンプリング幅</td><td class="n">σ = 0.15 rad</td><td><code>MPPI_SIGMA_STEER</code>。ピット誘導路だけ 0.055 に絞る</td></tr>
+          <tr><td>舵の上限</td><td class="n">36.7°（0.64 rad）<br>本線既定 32°</td><td><code>vehicle_info</code> の <code>max_steer_angle</code>。<code>MPPI_DELTA_MAX_DEG</code> で可変</td></tr>
+          <tr><td>加速度・速度</td><td class="n">a_max 2.0／v_max 10.0<br>v_cmd_max 12.5</td><td>指令側の上限。<b>実際に出る加速度はプラント側が約1.0 m/s²で頭打ち</b>なので、指令2.0でも公式の過加速罰（<code>OVER</code>）は出ない（ローカル424本で0件）</td></tr>
+          <tr><td>予測内の加速度</td><td class="n">rollout_a_max 0.50</td><td>ロールアウトの中で自車が加速しすぎると、他車に追いつく予測になって<b>コスト差が消える</b>。ここを実効値にしたら単体試験が正しく落ちるようになった</td></tr>
+          <tr><td>舵の実現モデル</td><td class="n">ゲイン 0.515×1.639<br>一次遅れ τ = 0.25 s</td><td>指令した舵がそのままは出ない分の較正。<b>ロールアウトの舵がずれると全部ずれる</b>ので、実機では bag を見て決め直す</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <h3>コスト関数の中身</h3>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:22%">項</th><th style="width:22%">パラメータ</th><th>設計</th></tr></thead>
+        <tbody>
+          <tr><td><b>壁</b></td><td><code>sdf_margin</code> 1.3<br><code>track_bound_clearance</code> 0.85</td><td>地図の壁メッシュを点群（<b>49,884点</b>）に落とし、<b>0.1 m 格子の SDF</b>（符号付き距離場）に前処理してある。机上でKD木と±0.05 m一致。毎周期の最近傍探索が要らないのでこの周期が出せる</td></tr>
+          <tr class="hi"><td><b>他車</b></td><td><code>r_safe_lat</code> 1.8<br><code>obs_clearance</code> 0.35<br><code>obs_lat_margin</code> 0.35</td><td>他車は<b>カプセル</b>（幅1.12＋半径0.56）で表す。実効の安全距離は <code>0.5×1.12 + 0.56 + lat_margin + obs_clearance ＝ <b>1.82 m</b></code>（中心間）。実測の接触は<b>中心間1.85 m</b>なので、この値は接触の直前に置いてある</td></tr>
+          <tr><td><b>追従</b></td><td>参照線からの横ずれ・向き</td><td>参照線は最小曲率で最適化した1本。判断層が「追い越す」と決めると、この目標が横へオフセットする</td></tr>
+          <tr><td><b>速度</b></td><td>目標速度との差</td><td>コーナーは横加速度の上限から目標速度を作る</td></tr>
+        </tbody>
+      </table>
+      </div>
+
+      <div class="gap hot">
+        <h4>★幾何の下限 — 「安全余裕を削る」枝を恒久的に閉じた根拠</h4>
+        <p>処置を設計する前に<b>動かしてよい範囲</b>を先に出す、という規律の元になった表です。<b>自車の半幅0.650 m</b>＋<b>ヨーの張り出しp90 0.121 m</b>＝<b>0.771 m</b>が壁余裕の物理的な下限。かつて <code>sdf_room</code> を1.0→0.7に緩めたことがありますが、これは<b>自車が入らない値</b>で、接触が6.5→18.2秒（2.8倍）になりました。<br>
+        同様に、追い越しに要る幅は<b>2.50 m</b>（接触1.85＋半幅0.65）で、これは<b>コース全周の64%でしか確保できません</b>。<b>⇒「効くか」ではなく「壊れるか」を先に計算する。</b>この表が無かったころの失敗が、規律の第1条になっています。</p>
+      </div>
+
+      <div class="gap hot">
+        <h4>★MPPIの構造的な弱点 ＝ 低速縮退（上の図の右）</h4>
+        <p>先読みが<b>時間で固定</b>されているので、遅いほど見える距離が短くなります。<b>弧長が車体長2.06 mを下回る v &lt; 0.78 m/s では、全ロールアウトが実質同じ場所で終わり、コストに差が出ません。</b>差が無ければ加重平均は中央に戻り、<b>舵が0に潰れる</b>。舵が出なければ抜け出せず、さらに遅くなる——<b>正のフィードバック</b>です。</p>
+        <p>走行ゼロの解析で、この縮退域に居る時間は<b>1台1レースあたり41.9秒</b>ありました。壁際で止まったまま積算される罰（＝壁の罰の56%）の正体の一つがこれです。対策は3つ考えて、結論はこうなりました：</p>
+        <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th style="width:16%">案</th><th style="width:32%">中身</th><th>判定</th></tr></thead>
+          <tbody>
+            <tr><td><b>D4a</b></td><td>低速域だけ追従器を Pure Pursuit に替える</td><td><span class="st st-ok">✅ 安全ゲートでは採用</span>（ピット出口は位置が固定なので誘導路を引ける）。<b>レースの密集には汎用化できない</b></td></tr>
+            <tr><td><b>D4b</b></td><td>ロールアウトを時間でなく<b>弧長</b>で刻む（dt ∝ 1/v）</td><td><span class="st st-wip">未実施</span>。筋は良いが<b>共有ソルバの変更</b>＝提出物全体に risk。必要本数46レースも算出済み</td></tr>
+            <tr><td><b>D4c</b></td><td>近接時だけ刻みを伸ばす（<code>MPPI_CLOSE_DT</code>）</td><td><span class="st st-ng">❌ 不採用</span>。32レース128台で平均順位2.39対2.61（差−0.22＝判定線0.45に届かず）・符号検定 p=0.557。<b>4指標とも方向は良いが「測れない」</b>ので既定0のまま</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </div>
+
+      <div class="gap">
+        <h4>実装の欠陥を3件見つけて直した（09-09）</h4>
+        <p><b>①他車予測の座標の取り違え</b>——予測の中で他車を進める向きが world 座標の縦横で入れ替わっていた。参照線座標で扱う形に直した（<code>MPPI_OBS_PRED_BODY</code>）。<b>②周長の継ぎ目</b>——コースを1周として閉じるとき、終端と始端の間が線分で繋がっていなかった（<code>MPPI_SEAM_FIX</code>）。<b>③参照線の末尾の重複点</b>（<code>MPPI_CLOSED_LINE_FIX</code>）。<br>
+        ①は<b>不変量で見つけました</b>——「コースの向きを回転させても、同じ相対位置の他車には同じコストが出るはず」という性質を試験にしたところ破れた。<b>自分の式が正しいと信じずに、破れたら欠陥だと言える性質を書く</b>やり方です。</p>
+      </div>
+
+      <div class="gap">
+        <h4>判断層との境界、そして触っていないつまみ</h4>
+        <p>MPPIは<b>「どう動かすか」だけ</b>を決めます。「前の車を抜きにいくか」は判断層（<code>core/race_tactics.py</code>）の幅ゲートが決め、その結果はMPPIの<b>横方向の目標オフセット</b>として入ってきます。実際に効いている診断行は <code>[mppi] solve … 見送り[…]</code> だけで、同じ文言を出す BT 側の行は shadow です。</p>
+        <p>⚠️ <b>近接系の閾値（<code>pass_gate_need</code> 1.9・<code>pass_clearance</code> 1.7・<code>r_safe_lat</code> 1.8・<code>sdf_margin</code> 1.3 ほか）は 08-23〜08-30 に決めた値のまま</b>で、最適化は一度も完了していません。CMA-ESで8次元を探索する構えはありますが、<b>手で動かす試みは09-12までに全敗</b>（狭める側は接触が2.1倍）。<b>残りの6値は未掃引のまま決勝を迎えます</b>——これは意図的な保留で、リスクの節に書いてあります。</p>
+      </div>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">③ 台帳で使う言葉</h2>
+      <p class="lede">この台帳は<b>「どの土俵で何本走らせて判定したか」</b>を必ず書きます。同じ処置でも土俵が違えば結論が変わるからです。</p>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:22%">言葉</th><th>意味</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>duel4</b></td><td><b>4台とも我々のコードで走らせる</b>実験用のレース。腕（＝比較する設定）を割り当てて32レース＝128台ぶんを一晩で回す。⚠️ 全員が我々なので<b>ゼロサム</b>＝「他チームに対する差」は測れない、という限界がある</td></tr>
+          <tr><td><b>清走（せいそう）</b></td><td>1台だけで6周走らせること。交通が無いので雑音が小さく（±1秒）、<b>純粋な速さ</b>だけを測れる。清走の実測は6周240.8秒</td></tr>
+          <tr><td><b>荒らし土俵</b></td><td>わざと低速の車（這う車）を混ぜた4台レース。<b>本番で起きる「崩れ」に近い</b>状況を作るための土俵</td></tr>
+          <tr><td><b>サロゲート</b></td><td>AWSIMを起動せずに幾何と簡易物理だけで追い越しを再現する<b>軽い代用ベンチ</b>。数分で数百本回せるが、<b>接触の予測はAWSIMと一致しなかった</b>ので、いまは「着手するか・どこで畳むか」の判断層の再現にだけ使う</td></tr>
+          <tr class="hi"><td><b>帰無（きむ）ペア</b></td><td>★この台帳の要。<b>まったく同じ設定の腕を2つ</b>同じ実験に混ぜて走らせること。処置なしの2腕の差＝<b>純粋な雑音の大きさ</b>なので、処置の差がそれより小さければ「効いた」とは言えない。<b>これを付けない判定はしない</b></td></tr>
+          <tr><td><b>陽性対照／陰性対照</b></td><td>「効くはずの場面で意図した機構が本当に発火したか」（陽性）と「効いてはいけない場面で発火していないか」（陰性）をログ行で確認すること。<b>発火を確認していない処置は、良い結果が出ても採らない</b></td></tr>
+          <tr class="hi"><td><b>事前登録</b></td><td>★<b>走らせる前に</b>「何を測り、どの数字を超えたら採用するか」を文書に書くこと。走ってから線を動かさない。台帳の「§118 事前登録」といった節はこれ</td></tr>
+          <tr><td><b>d1〜d4 / グリッド</b></td><td>スタート位置。2列×2段で、<b>d4がポール</b>（最前）、d1が最後尾。実測では<b>スタート位置が順位の半分を決める</b>（綺麗な4台ではη²=0.53〜0.65）。ただし遅い車が混じるとその効きは0.10〜0.20まで落ちる</td></tr>
+          <tr><td><b>OT秒 / FOLLOW秒</b></td><td>追い越しを試みている時間／前の車の後ろに付いている時間。<b>総秒</b>＝6周の所要時間</td></tr>
+          <tr><td><b>η²（イータ2乗）</b></td><td>結果のばらつきのうち、ある要因（例：スタート位置）で説明できる割合。0.65なら「順位の65%はスタート位置で決まっていた」</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gap">
+        <h4>検証を速くするための「3段の漏斗」</h4>
+        <p>候補を<b>①サロゲート（数分・数百本）→ ②マイクロ土俵（数十分・数十本）→ ③AWSIMのduel4（4〜5時間・32レース）</b>の順に通し、上の段で落ちたものは下に流しません。GPUで走らせられるのは<b>1日1〜2本だけ</b>なので、走行枠は最も確からしい候補にしか使えないからです。⚠️ ただし09-12に<b>サロゲートの接触予測はAWSIMと順序すら一致しない</b>ことが分かり、①の使いどころは判断層の再現に限定されました。</p>
+      </div>
+    </div>
+
+    <div class="block">
+      <h2 class="sec">④ この1枚で完結しています</h2>
+      <p class="lede">このページは<b>単一のHTMLファイル</b>で、読むために他のファイルは要りません。大会のルール、我々の設計、実験の結果と本数、当日の手順、会場で打つコマンドまで、必要なものはすべてこの中に入れてあります。<b>保存してオフラインで開いても読めます</b>（書体だけWeb上から取りに行きますが、無くても本文は崩れません）。</p>
+      <div class="gap">
+        <h4>「§118」「§102.29」という番号について</h4>
+        <p>本文に出てくる <b>§</b> 付きの番号は、<b>作業中に書き溜めた計画書と分析ノートの節番号</b>です。いつ・どの順番でその判断をしたかを辿るための<b>出典ラベル</b>で、読むのに必要な内容はこのページ側に書いてあります。番号が近いものは同じ日の作業だと思ってください（§118は09-11〜12、§125は09-12）。同様に、本文の <code>コード表記</code> はソース中のパラメータ名やスクリプト名で、値と意味は必ずその場に添えています。</p>
+      </div>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:22%">タブ</th><th>中身</th></tr></thead>
+        <tbody>
+          <tr><td><b>はじめに</b></td><td>いま読んでいる面。大会のルール・クルマの構成・用語</td></tr>
+          <tr class="hi"><td><b>現在地</b></td><td><b>最新の到達点</b>。何が決まり、何が不採用になったか</td></tr>
+          <tr><td><b>決勝の条件</b></td><td>公式ルールの読み解きと、更新版AWSIMの実測（追突5倍・BLOCKの判定式・V2X遅延）</td></tr>
+          <tr><td><b>作戦 N・R</b></td><td>ロジックツリー。打ち手の一覧と、それぞれの採否と根拠</td></tr>
+          <tr><td><b>日程と締切</b></td><td>決勝までの計画と、間違えると全部を失う締切</td></tr>
+          <tr><td><b>実験ログ</b></td><td>1件ごとの記録。仮説・本数・結果・そこから決めたこと</td></tr>
+          <tr><td><b>検証の規律</b></td><td>このチームの作法24カ条。失敗から1条ずつ増えた</td></tr>
+          <tr class="hi"><td><b>当日運用</b></td><td><b>会場で使う手順書</b>。印刷して持つ前提。コマンドと判定条件だけを書く</td></tr>
+          <tr><td><b>リスク</b></td><td>未解決のまま持ち越すものと、その対処</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="prose" style="font-size:.92rem">⚠️ このページは<b>公開リンクでチームに共有している</b>。採用パラメータや戦術が載っているので、<b>リンクはチーム内に留める</b>。</p>
+    </div>
+
+  </div>
+</div>
+
+<div class="panel" id="p-now" role="tabpanel" aria-labelledby="tab-now" hidden>
+  <div class="wrap">
+    <div class="block">
+      <h2 class="sec">★09-12 夕 — <b>当日手順のページを1枚読み落としていた</b>（会場ではAWSIMは自分のPCで動かない）</h2>
+      <p class="lede">原典を読み直したところ、目次から3枚目のページに行き当たった——<b>「SIM決勝 PC環境説明」</b>（<code>competition/sim-finals-pc.html</code>・WIP）。台帳4文書1.0 MBを全文検索した結果、<b>このページへの言及は1件も無かった</b>（<code>sim-finals-pc</code> 0件・<code>autoware-simulator</code> 0件・<code>192.168</code> 0件・<code>make download</code> 0件・<code>Initial Pose</code> 0件）。<b>当日打つコマンドがそこにあった。</b></p>
+      <div class="gap hot">
+        <h4>⚠️ 規律の穴 — 原典は「読んだページ」ではなく「目次の全ページ」で棚卸しする</h4>
+        <p>§90で「運営情報の出典の棚卸し」をやったとき、我々が数えたのは<b>手元に保存した原文ファイルが消えていないか</b>だった。<b>原典の目次に、まだ一度も開いていないページが無いか</b>は数えていない。同じ型（適用範囲・出典を確かめずに要約する）で3度目の取りこぼし。<b>9/15・9/18朝・9/19朝に3ページを再取得する手順を「当日運用」タブの末尾に入れた。</b></p>
+      </div>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:30%">公式の記述</th><th style="width:20%">台帳の状態</th><th>影響</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>Autoware PC上でAWSIMは実行されない</b>。AWSIM PC 1台＋Autoware PC 4台をLAN接続。実行は <code>make autoware-simulator</code></td><td><span class="st st-ng">手順が違った</span></td><td>手元の手順書には <code>make s2r-final</code>（AWSIMも上がる開発用）と書いていた。<b>「当日運用」タブを全面改訂</b>。自分の画面に出るのは<b>RVizだけ</b></td></tr>
+          <tr class="hi"><td><b>レース開始・リセットで自己位置がずれる可能性</b> → Autoware再起動か RViz <code>Initial Pose Set</code></td><td><span class="st st-ng">記載なし</span></td><td>★<b>最優先の当日リスク</b>。09-06のgate3報告で<b>初期位置が0.9 m動く</b>事象を実測済み。公式が対処を許可＝<b>使える札</b>。走行前にRVizで矢印がグリッドに載っているか目視する手順を入れた</td></tr>
+          <tr><td><code>ROS_DOMAIN_ID</code> = <b>出走位置</b>（1〜4）。IPは <code>192.168.10.1N</code>、AWSIM PCが <code>.1</code></td><td><span class="st st-wip">「0を渡すな」だけ</span></td><td>出走位置は<b>10:30の対戦表発表</b>で決まる＝その場で設定する項目。09-06に0を渡して自己位置推定が上がらなかった穴と同じ場所</td></tr>
+          <tr><td><code>make download</code>（★ID/PWを聞かれる）→ <code>code .</code> で自チーム確認 → <code>make autoware-build</code>。<b>その場でのソース変更は原則禁止</b></td><td><span class="st st-wip">粗い</span></td><td>セットアップ10分の中身が確定。<b>ID/PWを紙で2人が持つ</b>。「事前DL済みの展開に変更予定」とあるので<b>2通りを持つ</b></td></tr>
+          <tr><td>試合中の許可行為：自己位置リセット／ros2コマンド（<b>実行前に運営へ宣言</b>）。<b>ブースト <code>/awsim/cmd [1.0]</code></b>・ギア <code>gear_cmd 20/2</code> を公式が例示</td><td><span class="st st-ok">自動発火は実装済み</span></td><td>手撃ちブーストが<b>保険として成立</b>（自動が撃てていない時だけ）。ギア手動はスタック復帰用</td></tr>
+          <tr><td>役割は<b>オペレーター</b>と<b>説明員</b>。説明員は走行中の司会質問に答え、<b>試合後10分の振り返り</b>。観覧者向け<b>ステータス可視化アプリ</b>を随時更新</td><td><span class="st st-wip">「解説員を決める」だけ</span></td><td>想定問答を<b>走る前に</b>用意（「当日運用」タブに6件）。状態更新は説明員に持たせる（オペレーターは手が塞がる）</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gap hot">
+        <h4>★ルール側の新規1点 — タイムアウト時は「周回数＋セクション数」で順位が付く</h4>
+        <p>「完走する前にタイムアウトになった場合は<b>周回数+セクション数が多いほど上位</b>」（原典）。この規則は<b>台帳4文書とも0件＝記載が無かった</b>。我々は<code>420秒超</code>/<code>480秒超</code>を<b>二値</b>で数えてきたが、<b>間に合わなかった本でも「どこまで進んだか」で順位が付く</b>。雨想定では<b>これが順位そのもの</b>になる（1周344 m・6周2061 m。平均6.0 m/sなら344秒で完走できるが、5.0で412秒・4.5で458秒・<b>4.0では515秒＝4.9周しか走れない</b>。全員が5 m/s未満で走る雨なら誰も6周を切れない）。⇒ <code>strict_report.py</code>にタイムアウト時の<b>lap/section</b>を出す列を足す（走行ゼロ・9/15）。</p>
+      </div>
+      <div class="gap ok">
+        <h4>裏が取れたこと・強くなったこと</h4>
+        <p><b>オーバーテイクレーン</b>：attacker ≥27 km/h・slow ≤27 km/h・退避3秒・罰20秒は、§102.29でAWSIMのログから読んだ値と<b>原典の本文が一致</b>（独立な2情報源）。本文だけにある条件が2つ——アタッカーは「<b>車体全体</b>がレーン内」、そして<b>「加速しても退出の義務は消えない」</b>。方針（BLOCK退避は入れない）は変えない。<br>
+        <b>N1（後退時の後方確認）は原典で明示的に白</b>：禁止事項の「V2Xで得た後方車両の情報で妨害」には<b>「リバースでのコース復帰時など、安全確認のために後方情報を参照することは禁止しません」</b>と但し書きがあり、さらに罰の本文が<b>「バックする際は後方の車両が通過するのを待ってから動き出してください」</b>と同じ手順を指示している。<b>決勝以降はコードチェックがある</b>ので、V2Xの後方情報を読む箇所がN1だけであることをコメントで説明できる形にする（9/15）。<br>
+        <b>安全ゲート</b>：<code>sw-class.html</code>の本文が「<b>強く推奨・必須ではない</b>」に訂正済み＝09-08の運営回答がページに反映され、§90.1の「出典が古いまま」の宿題が1件解消。</p>
+      </div>
+    </div>
+
     <div class="block">
       <h2 class="sec">★09-12 の到達点 — 追い越しの「隙間」路線は閉じ、提出物は 09-10 の構成で確定（両方 9/13 に提出）</h2>
       <p class="lede">09-11〜12 朝の検証（duel4 5 本 160 レース・サロゲート 200 本超・マイクロ土俵 60 試行）で、追い越しを増やす処置は<b>判断層のつまみ 5 件＋門を狭める 2 件がすべて不採用</b>になった。残るのは「交通に捕まらない」側だけで、それは処置ではなく運。</p>
@@ -1951,7 +2426,7 @@
     <div class="block">
       <h2 class="sec">記録の運用</h2>
       <div class="prose">
-        <p>台帳は <code>docs/issue_tree_traffic_loss.md</code>（§45が土俵の発見、§50がゼロサム、§54-58が新ルール）、仕様は <code>docs/spec/mppi-controller.md</code>。共有用のこのページは <code>docs/finals_brushup_dossier.html</code> に複製し、実験のたびに実験ログへ1件ずつ追記する。</p>
+        <p>作業中は計画書・分析ノート・仕様書をリポジトリ内に置き、<b>実験のたびに結果を1件ずつ書き足す</b>運用にしている。<b>この共有ページはその合流点</b>で、読むのに必要な内容は全部こちらへ移してある（本文の <b>§</b> 番号は、いつどの順で判断したかを辿るための出典ラベル）。</p>
         <p>追記するときに必ず残すもの：<b>効かなかった施策と、その効果量</b>。つまみ8種の全滅、T8の p=0.851、P1の交通型72レース、B1-B4・Cの一斉閉鎖、S2のゼロサム、N3の完全互角——<b>閉じた枝の記録がそのまま「次に何をしないか」になっている</b>。閉じた枝が次の的を出すこともある（B4「罰ゼロ率はグリッド位置で決まる」がSの発見につながり、そのSは不採用になったが、その過程でゼロサムという構造が見えた）。</p>
         <p>⚠️ このページは<b>公開リンクでチームに共有している</b>。公開＝リンクを知っていれば誰でも読めるので、採用パラメータや戦術が載っている以上、<b>リンクはチーム内に留める</b>。</p>
       </div>
@@ -1962,6 +2437,65 @@
 <!-- ============ 当日運用 ============ -->
 <div class="panel" id="p-day" role="tabpanel" aria-labelledby="tab-day" hidden>
   <div class="wrap">
+    <div class="block">
+      <h2 class="sec">★会場のPC環境（09-12・公式 <code>sim-finals-pc.html</code>／WIP）— <b>自分のPCでAWSIMは動かない</b></h2>
+      <p class="lede">このページは台帳に一度も載っていなかった。当日の構成・ネットワーク・実行コマンド・許可行為がここにある。<b>ページ自体がWIPなので9/15・9/18朝・9/19朝に再取得する</b>（下の「出典の版管理」）。</p>
+      <pre style="overflow-x:auto;font-family:'Barlow Semi Condensed',ui-monospace,monospace;background:#DCE2E6;padding:.9rem;border-radius:3px;font-size:.9rem;line-height:1.6">AWSIM PC（運営・192.168.10.1）── スイッチングHub ──┬─ Autoware PC 1（192.168.10.11・出走位置 1）
+  ・AWSIMはここだけで動く                           ├─ Autoware PC 2（192.168.10.12・出走位置 2）
+  ・参加者はAWSIM画面を操作できない                  ├─ Autoware PC 3（192.168.10.13・出走位置 3）
+  ・インターネットはAWSIM PCのWiFi経由               └─ Autoware PC 4（192.168.10.14・出走位置 4）</pre>
+      <div class="runbook">
+        <h4>セットアップ10分の中身（運営PC・既定）</h4>
+        <ol>
+          <li><code>cd ~/aichallenge-racingkart</code> → <code>make download</code>（★<b>ユーザー名とパスワードを聞かれる</b>。紙で2人が持つ。最新は「1」）</li>
+          <li><code>code .</code> で<b>自チームのコード</b>か目視（<code>mpc.launch.xml</code>の <code>escape_rear_guard_m</code>／<code>wall_cut_push_sec</code> を見ればF1/F2も分かる）→ 負荷低減のため閉じる</li>
+          <li><code>make autoware-build</code>（エラー0・終了コード0。所要は問わない）</li>
+          <li><code>make autoware-simulator</code>（<b>Autowareのみ</b>。AWSIMはAWSIM PC側で運営が起動）</li>
+          <li><code>make autoware-bash</code> → <code>echo $ROS_DOMAIN_ID</code> が<b>出走位置と一致</b>／<code>ros2 topic list</code> に <code>/awsim/...</code> が見える／<code>[mppi] Ave:</code> が<b>29.5 Hz以上</b></li>
+          <li>RVizで<b>自車の矢印が実際のグリッドに載っているか</b>を目で見る。ずれていたら <code>Initial Pose Set</code>（→ダメなら <code>make down</code> → 再起動）</li>
+        </ol>
+        <p style="font-size:.9rem;margin:.6rem 0 0"><b>決まりごと：</b>その場でのソース変更は原則禁止／作業ファイルは <code>~/temp/&lt;チーム名&gt;/</code>／sudoは運営スタッフに声がけ／<b>自分の <code>ROS_DOMAIN_ID</code> 以外に影響する操作は禁止</b>。</p>
+      </div>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:22%">試合中に許可されている行為</th><th>操作</th><th style="width:28%">我々の使い方</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><b>自己位置のリセット</b></td><td>RVizの <code>Initial Pose Set</code></td><td>★開始・リセット直後に矢印を目視 → ずれていたら押す。<b>09-06に0.9 mのずれを実測している</b></td></tr>
+          <tr><td>ros2コマンド</td><td><code>make autoware-bash</code> の中で自分のDOMAIN_IDにだけ</td><td><b>実行前に必ず運営へ宣言</b></td></tr>
+          <tr><td>ブースト</td><td><code>ros2 topic pub --once /awsim/cmd std_msgs/msg/Float32MultiArray "{data: [1.0]}"</code>（戻すとき <code>[0.0]</code>）</td><td><code>boost_supervisor</code>が<b>自動発火</b>。これは<b>撃てていない時だけの保険</b></td></tr>
+          <tr><td>ギア切替</td><td><code>gear_cmd "{command: 20}"</code>（後退）／<code>"{command: 2}"</code>（前進）</td><td>スタック復帰用。<b>手動運転の多用は禁止</b></td></tr>
+          <tr><td>Autowareの再起動</td><td><code>make down</code> → <code>make autoware-simulator</code></td><td>最後の手段</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <div class="gap">
+        <h4>持参PCは使わない（既定は運営PC）</h4>
+        <p>各席に運営PCが用意される。持参PCは固定IP・CycloneDDSのIF追加・<code>.env</code>のDOMAIN_ID・USB-LANアダプタ・ホストのROS 2環境変数の除去が全部必要で、<b>10分のセットアップを圧迫する</b>。<b>折衷案</b>：走らせるのは運営PCのまま、<b>操作だけ持参PCからSSH</b>（運営PCの⑨ポートにLAN／自分を <code>192.168.50.2</code> に／<code>ssh ユーザー名@192.168.50.1</code>／GUIは <code>export DISPLAY=:1</code>）。<b>9/18に1回試して旨味が無ければ捨てる。</b></p>
+      </div>
+      <div class="gap hot">
+        <h4>出典の版管理 — 当日までに再取得するページを固定する</h4>
+        <p>09-12に、台帳が一度も参照していない公式ページが1枚見つかった（この会場PC環境説明）。同じ取りこぼしを繰り返さないため、<b>再取得するページと時刻を決めておく</b>。<code>sw-class.html</code>（共通ルール・罰・オーバーテイクレーン・順位決定・禁止事項）と <code>sim-finals.html</code>（会場・時刻・試合の流れ・役割）は<b>9/15と9/18朝</b>、<code>sim-finals-pc.html</code>（当日のPC・ネットワーク・実行コマンド・許可行為／<b>WIP</b>）は<b>9/15・9/18朝・9/19朝</b>、<code>submission.html</code>（提出手順）は<b>9/13の提出前</b>、<code>specifications/hardware.html</code>（会場PCのスペック）は<b>9/15</b>。ルールページとPC環境ページはどちらも本文に「WIP・今後更新される可能性」と明記されている。<b>差分が出たらこのタブの手順だけを直す</b>（他の節は動かさない）。</p>
+      </div>
+      <div class="gap">
+        <h4>説明員と振り返り（10分）— 想定問答を走る前に書く</h4>
+        <p>公式の役割は<b>オペレーター</b>（PCのセットアップ・操作）と<b>説明員</b>（走行中の司会質問への応答＋<b>試合後10分の振り返り</b>）の2つ。兼務可だが、観覧者向けの<b>ステータス可視化アプリ</b>（「走行中」「バグ対応中」をタップで更新）もあるので<b>説明員に持たせる</b>。公式の質問例は「最初のコーナーで失速していましたが、原因は何だったのでしょうか？」＝<b>画面で見えた挙動の理由</b>を聞かれる。走る前に答えを用意しておく。</p>
+        <div class="scroll">
+        <table class="tbl">
+          <thead><tr><th style="width:26%">聞かれそうなこと</th><th>答えの骨子（実測つき）</th></tr></thead>
+          <tbody>
+            <tr><td>コーナーで失速した</td><td>罰の速度制限（<b>5 km/h</b>）が乗っている可能性。HUDに種別が赤字で出る。CRASH 10秒／WALL 5秒／OVER 2秒／BLOCK 20秒</td></tr>
+            <tr><td>前の車を抜かない</td><td>幅ゲートが「通れない」と判定して着手を見送っている。<b>狭める側は09-12に不採用</b>（荒らし4台32レースで接触が0.44→0.94件/台＝2.1倍になった）</td></tr>
+            <tr><td>壁際で止まっている</td><td>スタック検知（v&lt;0.3が1.5秒）→脱出（後退→前進）。壁に当たったままアクセルを踏み続けない機構（G）を入れている</td></tr>
+            <tr><td>後ろに下がった</td><td>脱出の後退相。<b>後方に車が居るときは後退を切り詰める</b>（N1）。後退中の追突は<b>後退側も罰</b>を受けるので</td></tr>
+            <tr><td>何を一番作り込んだか</td><td>「速く走る」ではなく<b>「崩れる本を無くす」</b>。罰の92%が壁で、その56%が「壁際で止まったまま積算された秒」だった</td></tr>
+            <tr><td>苦労した点</td><td>判定を<b>走る前に紙に書く</b>規律。途中経過で判断しない。不採用にした処置が7件ある（それが成果）</td></tr>
+          </tbody>
+        </table>
+        </div>
+        <p style="font-size:.93rem;margin:.7rem 0 0"><b>⚠️ 言わないこと</b>：他チームの走りの評価、運営の不具合の断定。事実と自分たちの設計意図だけ話す。</p>
+      </div>
+    </div>
+
     <div class="block">
       <h2 class="sec">0番 — 手動→自動の切替は<b>実機（9/20）だけ</b>の作業</h2>
       <p class="lede"><span style="color:var(--red);font-weight:700">★09-08 訂正：</span>これまでこの項目を「SIM選抜戦の最重要項目・忘れると0周」として置いていたが、<b>誤りだった</b>。切替が人の手作業になるのは<b>実機決勝（9/20）</b>で、<b>SIM（9/19）は我々のコードが自動で行う</b>。</p>
@@ -1998,13 +2532,15 @@
 
     <div class="block">
       <h2 class="sec">9/18（金）事前練習 — 検証ではなく確認</h2>
-      <p class="lede">13:00からS2R部門の受付開始。<b>「リハーサル後は原則変更しない」ため、ここで出た問題を直す余地は無い前提で組む。</b>F2は9/18朝の時点で完成していること。</p>
+      <p class="lede"><b>13:00–17:00がS2R部門の練習走行枠</b>（09-12に公式で確定）。<b>「リハーサル後は原則変更しない」ため、ここで出た問題を直す余地は無い前提で組む。</b>F2は9/18朝の時点で完成していること。</p>
       <div class="runbook">
         <h4>ここで通しておくこと</h4>
         <ol>
-          <li>競技用PCでSubmission IDとパスワードを入力し、<b>ソース取得 → ビルド → Autoware起動</b>を通す。<b>所要をここで実測する</b>（会場PCなので手元の計測は当てにならない）</li>
+          <li>会場PCで <code>make download</code>（★ID/PWを聞かれる）→ <code>code .</code> で自チームのコードか目視 → <code>make autoware-build</code> → <code>make autoware-simulator</code> を通す。<b>所要をここで実測する</b>（会場PCなので手元の計測は当てにならない）</li>
           <li>走行を1本流し、RVizで見る画面の配置を決める（自己位置・速度・壁までの余裕）</li>
-          <li><b>A/Mボタンでの手動→自動</b>を実際にやってみる</li>
+          <li><b>RVizの <code>Initial Pose Set</code></b> を実際に押して、自己位置が置き直せることを確認する（★公式が「レース開始・リセットで自己位置がずれる可能性」と明記）</li>
+          <li><code>make autoware-bash</code> → <code>echo $ROS_DOMAIN_ID</code> が<b>出走位置と一致</b>するか。<code>ping 192.168.10.1</code> が通るか</li>
+          <li>持参PCからのSSH（<code>192.168.50.1</code>・<code>DISPLAY=:1</code>）を1回試し、旨味が無ければ捨てる</li>
           <li>スタック復帰手順を一度通す（申告 → ギア切替 → 手動で最小限 → 自動へ戻す）</li>
           <li>自己位置の再設定コマンドを打って、動くことを確認する</li>
         </ol>
@@ -2026,14 +2562,16 @@
       </table>
       </div>
       <div class="runbook">
-        <h4>ランブック 9/19</h4>
+        <h4>当日の手順 9/19</h4>
         <ol>
           <li><b>0番の切替は不要</b>——SIMは我々のコードが自動で切り替える（16/16成功・運営回答 09-08 08:20 で確認）。<b>人が切り替えるのは実機決勝 9/20 だけ</b>。当日は<code>control mode request: success=True</code>がログに出ることだけ確認する</li>
           <li>試合<b>40分前にリハーサルテーブル</b>（客席後方・試合と同じ構成のPCがある）→ <b>20分前に待機場所</b>（客席前方）。<b>⚠️ 20分前の移動タイミングから、ソースコードの変更は原則禁止</b></li>
-          <li>セットアップ10分は<b>操作する人と手順書を読む人を分ける</b>。持参PCなら<b>USB-LANアダプタ持参</b></li>
+          <li>セットアップ10分は<b>操作する人と手順書を読む人を分ける</b>。中身は <code>make download</code>（★ID/PW）→ <code>code .</code> で自チーム確認 → <code>make autoware-build</code> → <code>make autoware-simulator</code>（<b>AWSIMは上げない</b>）</li>
+          <li>★<b>対戦表で出走位置が分かったら <code>ROS_DOMAIN_ID</code> と IP を合わせる</b>（位置N → <code>ROS_DOMAIN_ID=N</code>・<code>192.168.10.1N</code>）。<code>echo $ROS_DOMAIN_ID</code> と <code>ping 192.168.10.1</code> で確認</li>
+          <li>★<b>走行前にRVizで自車の矢印がグリッドに載っているか目視</b>。ずれていたら <code>Initial Pose Set</code>（公式が許可）。09-06に0.9 mのずれを実測している</li>
           <li>走行中に見る画面を事前に決める</li>
           <li>スタックしたら<b>まず運営に申告</b>してから操作。「ギア切替 → 手動で最小限 → 自動へ戻す」を1回で</li>
-          <li>自己位置の再設定手順を、コマンドまで書いた紙で持つ</li>
+          <li>ros2コマンドを打つ前は<b>必ず運営へ宣言</b>する。打つコマンド（ブースト・ギア・自己位置）を紙に書いて持つ</li>
           <li>ブーストは<b>自動発火</b>（レース2回・直線入口）。保留され続けた場合に備えて手動発行コマンドも紙に</li>
           <li>試合後10分の振り返り：<b>解説員を事前に決めてエクセルに記入</b>。走行中の気づきをメモする担当を1人置く</li>
         </ol>
@@ -2071,7 +2609,7 @@
         </tbody>
       </table>
       </div>
-      <p class="prose" style="font-size:.92rem">順位は<b>①反則回数が少ない ②周回数が多い ③SIM決勝順位</b>。<b>時間内自由走行型</b>（規定時間の例：8分）で、SIM決勝の<b>上位16チーム</b>が進出する。走行間隔は安全のためSIMより長く取られる。</p>
+      <p class="prose" style="font-size:.92rem">順位は<b>①反則回数が少ない ②周回数＋セクション数が多い ③SIM決勝順位</b>。<b>時間内自由走行型</b>（規定時間<b>7分</b>・周回数の上限なし）で、SIM決勝の<b>上位16チーム</b>が進出する。走行間隔は安全のためSIMより長く取られる。</p>
       <div class="scroll">
       <table class="tbl">
         <thead><tr><th style="width:20%">役割</th><th style="width:24%">職掌</th><th>主な役割</th><th style="width:14%">担当者</th></tr></thead>
@@ -2175,7 +2713,7 @@
   });
 
   var start = (location.hash || '').slice(1);
-  show(tabs.some(function(t){ return t.id === 'tab-' + start; }) ? start : 'now', false);
+  show(tabs.some(function(t){ return t.id === 'tab-' + start; }) ? start : 'intro', false);
 
   document.getElementById('logcount').textContent = document.querySelectorAll('#p-log .log').length;
 })();
