@@ -175,7 +175,7 @@ ESCAPE_REAR_GUARD    0.0         後退の後方確認（実装済み・未測�
 | tar | 中身 | md5 | まっさら build | env なし eval |
 |---|---|---|---|---|
 | `submit/F2_sim_0912.tar.gz` | SIM 用・launch 既定（rear_guard 0.0 / wall_cut_push 0.0） | `97c152394b70ccf80aa9d66f0e65c1c5` | ✅ 09:51 | ✅ **6 周 241.1 s・罰 0**（40.0/40.0/40.1/40.3/40.1/40.7） |
-| `submit/F1_real_0912.tar.gz` | 実機用・launch 2 行を 4.0 / 1.0（展開して目視） | `fae55b98c568568946da5246ee7888be` | （10:01 開始） | （build 後） |
+| `submit/F1_real_0912.tar.gz` | 実機用・launch 2 行を 4.0 / 1.0（展開して目視） | `fae55b98c568568946da5246ee7888be` | ✅ 10:07 | ✅ **6 周 240.0 s・罰 0**（39.9/39.5/40.1/40.0/40.4/40.2）|
 
 905 エントリ・生成物混入なし。Submission ID は提出後にここへ追記する。
 
