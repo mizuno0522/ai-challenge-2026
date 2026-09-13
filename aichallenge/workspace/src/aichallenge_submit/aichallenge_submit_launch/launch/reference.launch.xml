@@ -259,6 +259,13 @@
              P3 グリッドで横 3.4m の別レーンの静止車が「前方 1.94m の低速車」と数えられ、
              発進ブーストが 5/5 で封じられていた（対 CUDA ベンチ実測）。 -->
         <param name="boost_front_lat_m" value="$(env BOOST_FRONT_LAT 0.0)"/>
+        <!-- ★発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
+             09-14 §129.3-判定確定: BOOST_FRONT_LAT=1.5 は d1（後方）で発進 20 秒内の壁を 15 倍にした
+             （早期 wall 11 件中 9 件がブースト発火から 0-8 秒以内）。横へ 2.3m 出る最中に撃つのが原因。
+             ⚠️ **未検証**。C++ 側の門は applied_offset（指令）を見ており、走行 0.0m のまま指令だけ
+             -2.30m に達して素通りした実測（bt_navigator_node.cpp の註釈）がある。
+             使う前に「ブースト発火時刻が実際に後ろへ動く」ことをログで確かめること（陽性対照）。 -->
+        <param name="start_dash_boost_min_offset_m" value="$(env START_DASH_BOOST_MIN_OFFSET 0.0)"/>
         <param name="scrape_clearance" value="$(env BT_SCRAPE_CLEARANCE 0.0)"/>
         <param name="scrape_duration" value="$(env BT_SCRAPE_DURATION 1.5)"/>
         <param name="scrape_cooldown" value="$(env BT_SCRAPE_COOLDOWN 10.0)"/>
