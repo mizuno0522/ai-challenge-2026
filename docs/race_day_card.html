@@ -1,0 +1,269 @@
+<title>決勝当日 読み上げカード</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700;900&family=Barlow+Semi+Condensed:wght@500;600;700&family=JetBrains+Mono:wght@400;700&display=swap">
+<style>
+  :root{
+    --paper:#ffffff; --ground:#F7F7F6;
+    --ink:#11161B; --ink2:#4A555E; --rule:#C7CFD4; --rule2:#E3E8EB;
+    --fill:#EFF2F4; --danger:#9E2318; --danger-bg:#F7E9E7; --ok:#12604A;
+  }
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){
+      --paper:#15191D; --ground:#101418;
+      --ink:#E9EEF2; --ink2:#9CA9B3; --rule:#333C44; --rule2:#242C33;
+      --fill:#1C2228; --danger:#FF8F7F; --danger-bg:#2B1E1C; --ok:#6FD2A7;
+    }
+  }
+  :root[data-theme="dark"]{
+    --paper:#15191D; --ground:#101418;
+    --ink:#E9EEF2; --ink2:#9CA9B3; --rule:#333C44; --rule2:#242C33;
+    --fill:#1C2228; --danger:#FF8F7F; --danger-bg:#2B1E1C; --ok:#6FD2A7;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--ground); color:var(--ink);
+    font-family:"Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+    font-size:15px; line-height:1.6; font-feature-settings:"palt" 1;
+  }
+  .sheet{
+    background:var(--paper); max-width:210mm; margin:0 auto; padding:13mm 14mm 15mm;
+    border-left:1px solid var(--rule2); border-right:1px solid var(--rule2);
+  }
+  .sheet + .sheet{margin-top:8mm; border-top:1px solid var(--rule2)}
+
+  .masthead{display:flex; align-items:flex-end; gap:1rem; flex-wrap:wrap;
+    border-bottom:2.5px solid var(--ink); padding-bottom:.5rem; margin-bottom:.9rem}
+  h1{font-size:1.45rem; font-weight:900; margin:0; letter-spacing:.01em; line-height:1.2}
+  .mast-meta{margin-left:auto; text-align:right; font-family:"Barlow Semi Condensed",sans-serif;
+    font-size:.82rem; color:var(--ink2); line-height:1.45; letter-spacing:.02em}
+  .mast-meta b{color:var(--ink); font-weight:700}
+  .roles{font-size:.8rem; color:var(--ink2); margin:0 0 1.1rem}
+  .roles b{color:var(--ink)}
+
+  h2{font-size:.86rem; font-weight:700; letter-spacing:.1em; margin:1.35rem 0 .5rem;
+    padding-bottom:.22rem; border-bottom:1px solid var(--rule); display:flex; align-items:baseline; gap:.6rem}
+  h2 .sub{font-weight:400; letter-spacing:0; color:var(--ink2); font-size:.8rem; margin-left:auto}
+  h2:first-of-type{margin-top:0}
+  h3{font-size:.83rem; font-weight:700; margin:.9rem 0 .3rem; letter-spacing:.04em}
+
+  code,.mono{font-family:"JetBrains Mono",ui-monospace,monospace; font-size:.84em}
+  code{background:var(--fill); padding:.06em .3em; border-radius:2px; word-break:break-word}
+  pre{font-family:"JetBrains Mono",ui-monospace,monospace; font-size:.8rem; line-height:1.5;
+    background:var(--fill); border-left:2px solid var(--rule); margin:.35rem 0;
+    padding:.45rem .6rem; overflow-x:auto; white-space:pre-wrap; word-break:break-all}
+
+  /* 順番が意味を持つ手順だけ番号を振る */
+  ol.steps{list-style:none; margin:0; padding:0; counter-reset:s}
+  ol.steps li{counter-increment:s; display:grid; grid-template-columns:1.5rem 1.15rem 1fr;
+    gap:0 .5rem; align-items:start; padding:.28rem 0; border-top:1px solid var(--rule2)}
+  ol.steps li:first-child{border-top:0}
+  ol.steps li::before{content:counter(s); font-family:"Barlow Semi Condensed",sans-serif;
+    font-weight:700; font-size:1rem; color:var(--ink2); text-align:right; line-height:1.45}
+  .box{width:.95em; height:.95em; border:1.3px solid var(--ink); display:block; margin-top:.3em}
+  .hit{color:var(--danger); font-weight:700}
+  ol.steps li.crit{background:var(--danger-bg); margin:0 -.45rem; padding-left:.45rem; padding-right:.45rem}
+  ol.steps li.crit::before{color:var(--danger)}
+
+  ul.checks{list-style:none; margin:.2rem 0; padding:0}
+  ul.checks li{display:grid; grid-template-columns:1.15rem 1fr; gap:.5rem; align-items:start;
+    padding:.22rem 0; border-top:1px solid var(--rule2)}
+  ul.checks li:first-child{border-top:0}
+
+  table{width:100%; border-collapse:collapse; font-size:.85rem; margin:.3rem 0}
+  th,td{text-align:left; padding:.28rem .45rem; border-bottom:1px solid var(--rule2); vertical-align:top}
+  th{font-size:.76rem; letter-spacing:.05em; color:var(--ink2); border-bottom:1px solid var(--rule); font-weight:700}
+  td.n,th.n{font-family:"Barlow Semi Condensed",sans-serif; font-variant-numeric:tabular-nums; white-space:nowrap}
+  tr.crit td{background:var(--danger-bg)}
+
+  .cols{display:grid; grid-template-columns:1fr 1fr; gap:0 1.6rem}
+  .warn{border-left:3px solid var(--danger); background:var(--danger-bg); padding:.45rem .7rem; margin:.45rem 0; font-size:.86rem}
+  .warn b{color:var(--danger)}
+  .note{font-size:.8rem; color:var(--ink2); margin:.3rem 0}
+  .ids{font-family:"JetBrains Mono",ui-monospace,monospace; font-size:.78rem; word-break:break-all}
+  .blank{display:inline-block; min-width:9rem; border-bottom:1px solid var(--rule); height:1.05em}
+  .foot{margin-top:1.2rem; padding-top:.5rem; border-top:1px solid var(--rule);
+    font-size:.76rem; color:var(--ink2); display:flex; gap:1rem; flex-wrap:wrap}
+
+  @media (max-width:680px){ .cols{grid-template-columns:1fr} .sheet{padding:8mm 6mm} }
+  @page{size:A4 portrait; margin:11mm}
+  @media print{
+    :root{--paper:#fff; --ground:#fff; --ink:#000; --ink2:#333; --rule:#999; --rule2:#ccc;
+          --fill:#f0f0f0; --danger:#000; --danger-bg:#eee;}
+    body{font-size:9.6pt; background:#fff}
+    .sheet{max-width:none; margin:0; padding:0; border:0; break-after:page}
+    .sheet:last-child{break-after:auto}
+    h2,h3,table,pre,.warn{break-inside:avoid}
+    ol.steps li,ul.checks li,tr{break-inside:avoid}
+    .hit,.warn b{text-decoration:underline}
+  }
+</style>
+
+<div class="sheet">
+  <div class="masthead">
+    <h1>決勝当日 読み上げカード</h1>
+    <div class="mast-meta">
+      自動運転AIチャレンジ2026 Sim to Real<br>
+      <b>9/19 SIM決勝 ・ 9/20 実機決勝</b><br>
+      2026-09-13 版 ・ 1/2
+    </div>
+  </div>
+  <p class="roles">
+    <b>オペレーター</b>＝打鍵と操作。<b>説明員</b>＝読み上げと突き合わせ、司会質問、試合後の振り返り。
+    チェックは<b>読み上げた人が付ける</b>。ひとりで両方やらない。
+  </p>
+
+  <h2>9/19 の時刻<span class="sub">時刻は 9/18 朝に公式ページで再確認する</span></h2>
+  <table>
+    <tr class="crit"><td class="n">10:00</td><td><span class="hit">受付。遅刻は不戦敗。</span></td></tr>
+    <tr><td class="n">10:30</td><td>対戦表の発表。<b>ここで出走位置が決まる</b> → <code>ROS_DOMAIN_ID</code> をその場で設定する。</td></tr>
+    <tr><td class="n">—</td><td>セットアップ 10 分（超過しても走行は始まる）。走行は 4 台同時・6 周・8 分。</td></tr>
+    <tr><td class="n">17:40</td><td>結果発表。Slack で通知が来る（通知を ON にしておく）。</td></tr>
+  </table>
+
+  <h2>セットアップ 10 分<span class="sub">この順番で読み上げる。飛ばさない</span></h2>
+  <ol class="steps">
+    <li><span class="box"></span><span>有線 LAN がつながっている。<code>ping 192.168.10.1</code> が返る（AWSIM は運営 PC で動く。自分の画面に出るのは RViz だけ）。</span></li>
+    <li class="crit"><span class="box"></span><span><span class="hit"><code>echo $ROS_DOMAIN_ID</code> をオペレーターが声に出し、説明員が対戦表と突き合わせる。</span>出走位置 1〜4 と同じ数字。自分の IP は <code>192.168.10.1N</code>。<b>0 を渡すと自己位置推定が上がらない</b>（09-06 に実際に踏んだ）。</span></li>
+    <li><span class="box"></span><span><code>cd ~/aichallenge-racingkart</code> → <code>make download</code>。提出 ID とパスワードを聞かれる（下の控えと別紙）。</span></li>
+    <li><span class="box"></span><span><code>code .</code> で自チームのコードか目視。<code>mpc.launch.xml</code> の <code>escape_rear_guard_m</code> と <code>wall_cut_push_sec</code> が <b>0.0 / 0.0 なら F2（SIM 用）</b>、4.0 / 1.0 なら F1（実機用）。</span></li>
+    <li><span class="box"></span><span><code>make autoware-build</code>。最後まで進み、終了コードが 0。</span></li>
+    <li><span class="box"></span><span><code>make autoware-simulator</code>。<b>Autoware だけ</b>を起動する。<code>make dev</code> や <code>make eval</code> は打たない。</span></li>
+    <li><span class="box"></span><span><code>make autoware-bash</code> → <code>ros2 topic list | grep awsim</code> に <code>/awsim/status</code>・<code>/awsim/state</code>・<code>/v2x/vehicle_positions</code> が出る。</span></li>
+    <li><span class="box"></span><span>RViz で、自車の矢印がグリッドに載っている／向きが参照線と同じ／参照線が描かれている。</span></li>
+    <li><span class="box"></span><span>ずれていれば <b>Initial Pose Set</b>（基準は下）。設定後、矢印が 3 秒以上動かないことを再確認。</span></li>
+    <li><span class="box"></span><span>ログに <code>[mppi] Ave: 29.5 Hz</code> 以上。ギアは前進。状態可視化を「準備中 → 走行中」へ。</span></li>
+  </ol>
+
+  <div class="warn"><b>スタートは叩かない。</b>SIM 決勝の開始は運営が一斉に publish する。我々は起動して待つだけ。</div>
+
+  <h2>起動が正常かは 3 行だけ見る</h2>
+  <table>
+    <tr><td><code>control mode request: success=True</code></td><td>出る（手動→自動の切替は SIM では不要）</td></tr>
+    <tr><td><code>MPPI controller ready (rate=30.0Hz)</code></td><td>出る</td></tr>
+    <tr class="crit"><td><code>[mppi] Ave: XX.XX Hz</code></td><td><span class="hit">29.5 以上</span>。割っていたら他のプロセス（ビルド・解析）を止める</td></tr>
+  </table>
+  <p class="note">⚠️ 結果 json は AWSIM の起動時にも書かれる。<b>「json が出た＝走った」ではない</b>。正味の変位を見る。</p>
+
+  <h2>Initial Pose Set をいつ使うか<span class="sub">迷ったら使う。遠慮して失う方が危険</span></h2>
+  <p class="note">公式がリセット時の自己位置ずれと <code>Initial Pose Set</code> の使用を明記している。次のどれか 1 つで、迷わず実行する。</p>
+  <ul class="checks">
+    <li><span class="box"></span><span>自車の中心が想定グリッド中心から <b>0.5 m 以上</b>ずれている（RViz の格子 1 m で目視できる。09-06 に 0.9 m を実測）</span></li>
+    <li><span class="box"></span><span>方位が進行方向と <b>10° 以上</b>食い違う</span></li>
+    <li><span class="box"></span><span>参照線に対して自車が縁石より外に出ている</span></li>
+    <li><span class="box"></span><span>自己位置推定が落ち着く前にカウントダウンが始まりそう</span></li>
+  </ul>
+  <p class="note">※ この数値は 9/18 の練習走行（13:00–17:00）で確定させる。</p>
+
+  <div class="foot">
+    <span>読み上げカード 1/2</span>
+    <span>正本: <code>docs/runbook_race_day.md</code> §7・§8</span>
+    <span>台帳: 決勝ブラッシュアップ台帳「当日運用」タブ</span>
+  </div>
+</div>
+
+<div class="sheet">
+  <div class="masthead">
+    <h1>試合中・実機・控え</h1>
+    <div class="mast-meta">
+      自動運転AIチャレンジ2026 Sim to Real<br>
+      <b>9/19 SIM決勝 ・ 9/20 実機決勝</b><br>
+      2026-09-13 版 ・ 2/2
+    </div>
+  </div>
+
+  <h2>試合中にしてよいこと／申告が要るもの</h2>
+  <table>
+    <thead><tr><th>操作</th><th class="n">運営への申告</th><th>誰が</th></tr></thead>
+    <tbody>
+      <tr><td>自己位置の再設定（Initial Pose Set）</td><td class="n">不要</td><td>オペレーター</td></tr>
+      <tr><td>ギア操作・ブーストの手撃ち（<code>ros2 topic</code>）</td><td class="n">不要（事前宣言済みなら）</td><td>オペレーター</td></tr>
+      <tr class="crit"><td>パラメータ変更（dynamic reconfigure を含む）</td><td class="n"><span class="hit">要</span></td><td>オペレーターが宣言・説明員が記録</td></tr>
+      <tr class="crit"><td>手動への切替（復帰のため）</td><td class="n"><span class="hit">要</span></td><td>オペレーターが宣言</td></tr>
+    </tbody>
+  </table>
+  <p class="note"><code>ros2</code> コマンドは<b>自分の <code>ROS_DOMAIN_ID</code> に対してだけ</b>打つ。その場でのソース変更は原則禁止。</p>
+  <pre>ブースト手撃ち（自動が撃てていない時だけの保険）
+ros2 topic pub --once /awsim/cmd std_msgs/msg/Float32MultiArray "{data: [1.0]}"
+ギア  後退 20 / 前進 2  →  /control/command/gear_cmd</pre>
+
+  <h2>手動は「復帰専用」<span class="sub">多用は禁止。復帰以外では触らない</span></h2>
+  <ol class="steps">
+    <li><span class="box"></span><span><b>入る条件</b>：自動のまま 20 秒以上動けていない（脱出が 3 回続けて諦めている／壁に押し付けたまま）。</span></li>
+    <li><span class="box"></span><span>運営へ「手動で復帰します」と宣言する。</span></li>
+    <li><span class="box"></span><span>手動へ切替。<span class="hit">後退する前に V2X と目視で後方を確認する</span>（後退中の接触は後退側にも罰が付く）。</span></li>
+    <li><span class="box"></span><span>走路へ戻す。<b>戻す条件</b>：前方 5 m が空き、向きが参照線 ±30° 以内。</span></li>
+    <li><span class="box"></span><span>自動へ戻し、運営へ「自動に戻しました」と宣言する。</span></li>
+  </ol>
+  <pre>自動へ  ros2 service call /control/control_mode_request \
+          autoware_auto_vehicle_msgs/srv/ControlModeCommand "{mode: 1}"
+手動へ  同上 "{mode: 4}"        確認  ros2 topic echo /vehicle/status/control_mode --once
+⚠️ 定数は当日確認  ros2 interface show autoware_auto_vehicle_msgs/srv/ControlModeCommand</pre>
+
+  <div class="cols">
+    <div>
+      <h2>詰まったとき</h2>
+      <h3>ビルドが通らない</h3>
+      <p class="note">① ネットワーク（ログの<b>最初の</b>エラーを見る）② <code>df -h</code> で空き 20 G 未満なら危険 ③ <code>tar tzf</code> の数と md5 を控えと照合 ④ どうしても通らなければ前回の提出 tar へ。</p>
+      <h3>起動したが動かない</h3>
+      <p class="note">① <code>ROS_DOMAIN_ID</code> の不一致 ② スタートフラグ待ち（SIM では動かないのが正常） ③ <code>Ave:</code> が 29.5 未満 ④ <code>docker logs</code> に Traceback / process has died。</p>
+      <h3>走るが遅い・止まる</h3>
+      <p class="note">① 罰の速度制限（1.39 m/s に張り付く。種別をログで見る） ② 脱出の連発（基準は 0.84 回/台/レース） ③ 制御周期。</p>
+    </div>
+    <div>
+      <h2>9/20 実機だけの注意</h2>
+      <div class="warn"><b>壁に当てたままアクセルを踏み続けない。</b>モーターの保護が働いて止まり、人が物理スイッチを押すまで戻らない＝最下位が確定する。SIM と違って救済がない。</div>
+      <ul class="checks">
+        <li><span class="box"></span><span>Autoware の<b>再ビルドは不可</b>。当日できるのはパラメータの修正だけ。</span></li>
+        <li><span class="box"></span><span>著しい低速走行・理由のない停止・コース端以外での停車は反則。</span></li>
+        <li><span class="box"></span><span>今年は <b>Safety Driver も我々</b>。一斉停止フラグ → 自動へ切替 → 走行開始フラグ、の順。</span></li>
+        <li><span class="box"></span><span>後退時の車輪速が実機では正（AWSIM は負）。</span></li>
+        <li><span class="box"></span><span>走行 7 分。周回数の上限はない。</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>提出の控え<span class="sub">差し替えたら必ずこの枠を書き換える</span></h2>
+  <table>
+    <thead><tr><th>用途</th><th>Submission ID</th><th>tar の md5</th></tr></thead>
+    <tbody>
+      <tr><td>F1 実機用<br><span class="note">launch 2 行が 4.0 / 1.0</span></td>
+          <td class="ids">44ce0ca6-de6f-4076-9106-5cc8b804083e</td>
+          <td class="ids">fae55b98c568568946da5246ee7888be</td></tr>
+      <tr><td>F2 SIM 用<br><span class="note">launch 既定 0.0 / 0.0</span></td>
+          <td class="ids">0dca9922-ed55-4edc-8370-a7c66b45c71c</td>
+          <td class="ids">97c152394b70ccf80aa9d66f0e65c1c5</td></tr>
+    </tbody>
+  </table>
+  <p class="note">パスワードは<b>別紙</b>。このシートには書かない。<code>make download</code> で使う。</p>
+  <table>
+    <thead><tr><th>差し替えの期限</th><th class="n">締切</th><th>やり方</th></tr></thead>
+    <tbody>
+      <tr><td>実機用（F1）</td><td class="n">9/14 18:00</td>
+          <td rowspan="2">ボードの Final Submissions で <b>Unset Sim Final / Unset Real Final</b> → 別の ID を Set</td></tr>
+      <tr><td>SIM 用（F2）</td><td class="n">9/18 18:00</td></tr>
+    </tbody>
+  </table>
+  <p class="note">運営は <b>9/18 18:00 時点の提出物</b>を事前にダウンロードする。会場で USB からコードを入れ替えることはできない。</p>
+
+  <h2>説明員の手もと</h2>
+  <div class="cols">
+    <div>
+      <p class="note"><b>構成</b>：判断層 race_tactics が「抜くかどうか」を幅で決め、MPPI（30 Hz）が「どう動かすか」を決め、行動木が詰まりを検知して復帰する。</p>
+      <p class="note"><b>順位の付き方</b>：完走順 → タイムアウトなら周回数＋セクション数 → 罰回数 → 予選順位。着順が絶対優先。</p>
+      <p class="note"><b>罰</b>：CRASH 10 秒 / WALL 5 秒 / OVER 2 秒 / BLOCK 20 秒（SIM 決勝のみ）。受けると一定時間 5 km/h に落ちる。</p>
+    </div>
+    <div>
+      <p class="note"><b>主要な知見</b>：罰の 92 % は壁、その 56 % は<b>壁際で止まったまま積算された秒</b>。低速では先読みの弧長が車体長を下回り舵が出にくくなる。安全余裕を削る変更は 7 件すべて接触増で不採用。</p>
+      <p class="note"><b>失敗したときの説明</b>：「○周目の低速・壁際状態で進行が失われ、復帰処理に移ったためです。安全余裕を削る変更は事前検証で接触増につながったため採用していません。」</p>
+    </div>
+  </div>
+
+  <p class="note">記入欄 — 出走位置 <span class="blank"></span> ／ ROS_DOMAIN_ID <span class="blank"></span> ／ 起動時刻 <span class="blank"></span> ／ Ave Hz <span class="blank"></span></p>
+
+  <div class="foot">
+    <span>読み上げカード 2/2</span>
+    <span>正本: <code>docs/runbook_race_day.md</code> §7・§8</span>
+    <span>2026-09-13 版</span>
+  </div>
+</div>
