@@ -135,7 +135,10 @@ private:
   int grid_position_ = 0;
   int start_boost_max_grid_ = 2;
   // 発進ブーストを横オフセットが出切るまで待たせる閾値[m]。0 で待たない。
+  // ⚠️ 09-14 §129.4-A: この門は**素通し**（applied_offset は車が動く前に飽和する）。使わない。
   double start_dash_boost_min_offset_m_ = 0.0;
+  // 【案 R・09-14 §129.4-B】発進窓の中では grid 上限の「迂回」を認めない。false で従来。
+  bool boost_start_require_grid_ = false;
   // 現在ベース軌道へ適用している横オフセット量[m]（符号つき）。mpc_controller が
   // これを見て追従重み Q[e_psi] を一時的に下げる。オフセットを出しているのに車が
   // そこへ寄らないという不具合の対策で、詳細は publish_applied_offset() を参照。

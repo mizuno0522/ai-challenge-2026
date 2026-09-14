@@ -919,6 +919,11 @@ void BtNavigatorNode::init_behavior_tree()
   // 発進ブーストを「横に出切るまで」待たせる閾値[m]。0 で従来どおり待たない。
   start_dash_boost_min_offset_m_ =
     this->declare_parameter<double>("start_dash_boost_min_offset_m", 0.0);
+  // 【案 R・09-14 §129.4-B】発進窓では grid 上限の迂回（!front_valid / 15m 空き）を
+  // 認めず start_boost_ok を要求する。0.0 で従来どおり。double で受けるのは
+  // launch の $(env) が文字列を渡すため（bool だと "0.0" が真になる型の罠がある）。
+  boost_start_require_grid_ =
+    this->declare_parameter<double>("boost_start_require_grid", 0.0) > 0.5;
   blackboard_->set("param_escape_side_switch_margin_m",
                    this->declare_parameter<double>("escape_side_switch_margin_m", 1.0));
   blackboard_->set("param_escape_side_switch_hold_sec",
@@ -4176,9 +4181,27 @@ void BtNavigatorNode::publish_boost_permission(bool emergency_stop_active)
     }
   }
 
+  // 【★案 R: 発進窓では grid 上限の「迂回」を認めない・2026-09-14 §129.4-B】
+  // 上の第 2・第 3 項（!front_valid / 15m 空き）は**窓の中でも grid 上限を迂回する**。
+  // 実測（fl 48 レース）: d1 は P4 なので start_boost_ok は偽だが、BOOST_FRONT_LAT が
+  // 幻の前方車を消して front_valid=false になった瞬間に許可が出て、**発進 +1.2 秒**で
+  // 撃っていた（12/12）。横へ 2.3m 出ている最中なので壁側へ押し出され、発進 20 秒内の
+  // wall が 15 件/64 台 対 1 件/63 台（14.8 倍・p=0.0008）。一方 d3(P2) は
+  // start_boost_ok 側で撃っているので、迂回だけ塞げば利得（20m 到達 −3.2〜−3.8 秒）は残る。
+  // 窓の外（走行 60m 以降）は一切変えない。
+  const bool clear_bypass = (!front_valid || front_gap > boost_clearance_m_);
+  const bool bypass_blocked = boost_start_require_grid_ && in_start && !start_boost_ok &&
+                              clear_bypass;
+  if (bypass_blocked) {
+    static rclcpp::Clock rg_clock(RCL_STEADY_TIME);
+    RCLCPP_INFO_THROTTLE(this->get_logger(), rg_clock, 2000,
+                         "🚀 発進窓: grid 上限の迂回を封鎖（P%d > %d・走行%.0fm）",
+                         grid_position_, start_boost_max_grid_, start_distance_m_);
+  }
+
   std_msgs::msg::Bool msg;
   msg.data = !emergency_stop_active && !stuck_active && !start_dash_pending && !front_slow &&
-             (start_boost_ok || !front_valid || front_gap > boost_clearance_m_);
+             (start_boost_ok || (clear_bypass && !bypass_blocked));
   pub_boost_permitted_->publish(msg);
 }
 

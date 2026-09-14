@@ -112,6 +112,7 @@ x-autoware-base: &autoware-base
     # ★§63: ブースト判定の横フィルタ（0=従来）。奇数グリッドの発進ブースト封じの修正
     - BOOST_FRONT_LAT=${BOOST_FRONT_LAT:-0.0}
     - START_DASH_BOOST_MIN_OFFSET=${START_DASH_BOOST_MIN_OFFSET:-0.0}
+    - BOOST_START_REQUIRE_GRID=${BOOST_START_REQUIRE_GRID:-0.0}
     # ★ブーストの区間限定（§94）。既定 0 ＝ 従来どおり s=26-63/132-167 の 2 区間。
     # 1 で全周 1 区間 [0,340] ＝「限定なし」。⚠️ この行が無いと env はコンテナに届かない。
     - BOOST_WINDOWS_OFF=${BOOST_WINDOWS_OFF:-0}

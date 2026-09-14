@@ -266,6 +266,10 @@
              -2.30m に達して素通りした実測（bt_navigator_node.cpp の註釈）がある。
              使う前に「ブースト発火時刻が実際に後ろへ動く」ことをログで確かめること（陽性対照）。 -->
         <param name="start_dash_boost_min_offset_m" value="$(env START_DASH_BOOST_MIN_OFFSET 0.0)"/>
+        <!-- ★案 R（09-14 §129.4-B）: 発進窓（走行 60m）の中では grid 上限の迂回を認めず
+             start_boost_ok を要求する。0 で従来どおり。BOOST_FRONT_LAT と組で使う。
+             既定 0.0＝挙動不変。 -->
+        <param name="boost_start_require_grid" value="$(env BOOST_START_REQUIRE_GRID 0.0)" type="float"/>
         <param name="scrape_clearance" value="$(env BT_SCRAPE_CLEARANCE 0.0)"/>
         <param name="scrape_duration" value="$(env BT_SCRAPE_DURATION 1.5)"/>
         <param name="scrape_cooldown" value="$(env BT_SCRAPE_COOLDOWN 10.0)"/>
