@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>チーム紹介ポスター（A4）— 自動運転AIチャレンジ2026 Sim to Real</title>
+<style>
+  /* 提出仕様（提出先 Readme.txt・09-16 取得）: A4・様式自由。運営が印刷し 112×82cm のパネルに掲示する。
+     ⇒ 遠目に読まれるので、文字は大きく・要素は少なく。印刷は「背景グラフィックスを印刷する」を ON。 */
+  @page { size: A4 portrait; margin: 10mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Zen Kaku Gothic New","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+         color: #14202A; font-feature-settings: "palt" 1; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .sheet { width: 190mm; min-height: 277mm; margin: 0 auto; padding: 0; display: flex; flex-direction: column; gap: 4.5mm; }
+  h1 { font-size: 30pt; font-weight: 900; margin: 0; line-height: 1.15; letter-spacing: -.01em; }
+  .kicker { font-size: 10.5pt; color: #51636F; margin: 0 0 1mm; font-weight: 700; }
+  .rank { display: inline-block; background: #14202A; color: #fff; font-weight: 700; font-size: 10.5pt;
+          padding: 1mm 3mm; border-radius: 1mm; margin-left: 2mm; vertical-align: 3px; }
+  .thesis { font-size: 15pt; font-weight: 700; line-height: 1.5; margin: 0; padding: 3mm 4mm;
+            background: #14202A; color: #fff; }
+  .thesis em { font-style: normal; color: #6ED3A0; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5mm; }
+  .card { border: .4mm solid #C2CBD1; padding: 3mm 3.5mm; }
+  .card h2 { font-size: 11.5pt; font-weight: 900; margin: 0 0 2mm; color: #17439B; }
+  .card p, .card li { font-size: 9.5pt; line-height: 1.65; margin: 0 0 1.5mm; }
+  .card ul { margin: 0; padding-left: 4.5mm; }
+  .card b { font-weight: 700; }
+  .nums { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; border: .4mm solid #14202A; }
+  .num { padding: 2.5mm 2mm; border-right: .4mm solid #C2CBD1; text-align: center; }
+  .num:last-child { border-right: 0; }
+  .num .v { font-size: 19pt; font-weight: 900; line-height: 1; color: #17439B; }
+  .num .v small { font-size: 9pt; font-weight: 700; }
+  .num .k { font-size: 7.8pt; color: #51636F; margin-top: 1.2mm; line-height: 1.4; }
+  .watch { border-left: 1.2mm solid #A96C00; background: #F6F8F9; padding: 3mm 4mm; }
+  .watch h2 { font-size: 11.5pt; font-weight: 900; margin: 0 0 2mm; color: #A96C00; }
+  .watch ol { margin: 0; padding-left: 5mm; }
+  .watch li { font-size: 9.5pt; line-height: 1.6; margin-bottom: 1mm; }
+  footer { margin-top: auto; border-top: .4mm solid #C2CBD1; padding-top: 2.5mm;
+           display: flex; justify-content: space-between; align-items: flex-end; font-size: 9pt; color: #51636F; }
+  footer b { color: #14202A; }
+  svg { width: 100%; height: auto; display: block; }
+  .fill { background: #FFF6D8; padding: 0 1mm; border-bottom: .3mm dashed #A96C00; }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <div>
+    <p class="kicker">自動運転AIチャレンジ2026 ／ Sim to Real SW部門 一般クラス</p>
+    <h1><span class="fill">【チーム名】</span><span class="rank">オンライン予選 11位 通過</span></h1>
+  </div>
+
+  <p class="thesis">速く走るより、<em>崩れない</em>。<br>
+  順位を決めるのは「速さ」ではなく、<em>事故の連鎖に巻き込まれたかどうか</em>でした。</p>
+
+  <div class="cols">
+    <div class="card">
+      <h2>何を作ったか</h2>
+      <p>Autoware の中に、<b>判断層</b>と<b>実行層</b>を自作しました。</p>
+      <ul>
+        <li><b>判断層</b>…「前の車の横に、通れる幅があるか」を測り、<b>足りなければ抜きにいかない</b></li>
+        <li><b>実行層（MPPI・30 Hz）</b>…舵と加速の候補を大量に前向きシミュレーションし、コストの低い候補を重く平均して 1 手を決める</li>
+        <li>壁までの距離は地図から作った <b>0.1 m 格子の距離場</b>で持ち、<b>2.64 秒先</b>まで読む</li>
+      </ul>
+      <p>使えるのは IMU・GNSS・車輪オドメトリ・<b>V2X（他車の位置・150 ms 遅れ）</b>だけ。カメラも LiDAR も使いません。</p>
+    </div>
+
+    <div class="card">
+      <h2>なぜ「崩れない」を選んだか</h2>
+      <p>走行データを数え直したら、負け方が 1 つに偏っていました。</p>
+      <ul>
+        <li>罰の <b>92%</b> が壁。しかも壁の罰の <b>56%</b> は「<b>壁際で止まったまま</b>積算された秒」</li>
+        <li>崩れなかった本は、4 台とも <b>10 秒以内</b>に収まる<br>＝<b>順位を決めているのは崩れた本だけ</b></li>
+        <li>本番は 1 チーム <b>1 本勝負</b>。だから平均ではなく<b>いちばん悪い本</b>を良くする</li>
+      </ul>
+      <p>「速くする」改良は途中で捨て、<b>止まらない・巻き込まれない</b>へ全部振りました。</p>
+    </div>
+  </div>
+
+  <div class="nums">
+    <div class="num"><div class="v">240.1<small> 秒</small></div><div class="k">1台6周の実測<br>罰 0 件</div></div>
+    <div class="num"><div class="v">996<small> レース</small></div><div class="k">検証で走らせた<br>4台同時レース（約4,000台ぶん）</div></div>
+    <div class="num"><div class="v">70<small> 件</small></div><div class="k">実験ログ<br>その多くが「不採用」の記録</div></div>
+    <div class="num"><div class="v">6/6</div><div class="k">安全ゲート<br>全シーン通過</div></div>
+  </div>
+
+  <div class="card">
+    <h2>いちばん時間を使ったのは「採らない」と決めること</h2>
+    <p>思いついた改良の大半は、走らせてみると<b>雑音の内側</b>でした。そこで、同じ設定の腕を 2 つ混ぜて走らせ（＝<b>帰無ペア</b>）、
+    <b>「この本数でその差が見えるか」を走らせる前に計算</b>し、<b>合格線を先に文書へ書いてから</b>走らせる、という進め方に変えました。
+    直近では、発進を <b>3.8 秒</b>速くする改良が「綺麗なレースでは良いが、荒れたレースで崩れを 1 本作る」と分かり、<b>採用を見送りました</b>。</p>
+  </div>
+
+  <div class="watch">
+    <h2>観戦のポイント（コースのどこを見ると分かるか）</h2>
+    <ol>
+      <li><b>スタート直後</b>…横へ約 2.3 m ずれて、真正面の車を外してから加速します</li>
+      <li><b>直線の入口</b>…ブーストを使います。前が詰まっているときは、あえて撃ちません</li>
+      <li><b>抜かない判断</b>…追い越しには <b>2.5 m</b> の幅が要りますが、それを確保できるのは<b>コース全周の 64%</b> だけ。無理な場所では後ろで待ちます</li>
+      <li><b>止まってしまったら</b>…後退して向きを変え、出直します（後退の前に後方を確認します）</li>
+    </ol>
+  </div>
+
+  <footer>
+    <div>メンバー：<span class="fill">【氏名・氏名・氏名】</span></div>
+    <div><b>SIM決勝 9/19</b>（4台同時・6周）／<b>実機決勝 9/20</b></div>
+  </footer>
+
+</div>
+</body>
+</html>
