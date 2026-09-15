@@ -127,6 +127,7 @@
     <li class="crit"><span class="box"></span><span><span class="hit"><code>echo $ROS_DOMAIN_ID</code> をオペレーターが声に出し、説明員が対戦表と突き合わせる。</span>出走位置 1〜4 と同じ数字。自分の IP は <code>192.168.10.1N</code>。<b>0 を渡すと自己位置推定が上がらない</b>（09-06 に実際に踏んだ）。</span></li>
     <li><span class="box"></span><span><code>cd ~/aichallenge-racingkart</code> → <code>make download</code>。提出 ID とパスワードを聞かれる（下の控えと別紙）。</span></li>
     <li><span class="box"></span><span><code>code .</code> で自チームのコードか目視。<code>mpc.launch.xml</code> の <code>escape_rear_guard_m</code> と <code>wall_cut_push_sec</code> が <b>0.0 / 0.0 なら F2（SIM 用）</b>、4.0 / 1.0 なら F1（実機用）。</span></li>
+    <li class="crit"><span class="box"></span><span><span class="hit"><code>aichallenge/utils/race_day_check.sh &lt;出走位置&gt;</code> を流す。</span>DOMAIN_ID・<code>ping</code>・<b>自チームのコードか（F1/F2 の自動判定）</b>・トピック・Hz を一度に確認する。<b>❌ が出たらその項目だけ潰す</b>（何も変更しないスクリプト）。</span></li>
     <li><span class="box"></span><span><code>make autoware-build</code>。最後まで進み、終了コードが 0。</span></li>
     <li><span class="box"></span><span><code>make autoware-simulator</code>。<b>Autoware だけ</b>を起動する。<code>make dev</code> や <code>make eval</code> は打たない。</span></li>
     <li><span class="box"></span><span><code>make autoware-bash</code> → <code>ros2 topic list | grep awsim</code> に <code>/awsim/status</code>・<code>/awsim/state</code>・<code>/v2x/vehicle_positions</code> が出る。</span></li>
@@ -171,6 +172,8 @@
       2026-09-13 版 ・ 2/2
     </div>
   </div>
+
+  <div class="warn"><b>コードチェックを求められたら。</b>後方の V2X を読むのは <code>escape_executor._rear_gap</code> の <b>1 箇所だけ</b>で、用途は「後退の前に後方を確認して後退距離を切り詰める」（N1）。公式が「リバース復帰時などの安全確認のための後方参照は禁止しない」と明記している用途。<b>根拠の紙＝<code>docs/v2x_rear_usage_audit.md</code> を印刷して持つ</b>（提出 tar には入っていない）。なお <b>SIM 用 F2 ではこの機構自体が OFF</b>（<code>escape_rear_guard_m</code> 0.0）＝9/19 の走行中は 1 度も動かない。</div>
 
   <h2>試合中にしてよいこと／申告が要るもの</h2>
   <table>
@@ -224,6 +227,7 @@ ros2 topic pub --once /awsim/cmd std_msgs/msg/Float32MultiArray "{data: [1.0]}"
   </div>
 
   <h2>提出の控え<span class="sub">差し替えたら必ずこの枠を書き換える</span></h2>
+  <p class="note">チーム名 <b>HALX2158</b>（一般クラス・個人）。名札・ポスター掲示・解説員エクセルもこの名前。</p>
   <table>
     <thead><tr><th>用途</th><th>Submission ID</th><th>tar の md5</th></tr></thead>
     <tbody>

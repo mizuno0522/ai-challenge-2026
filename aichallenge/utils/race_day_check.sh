@@ -44,9 +44,15 @@ if command -v ros2 >/dev/null 2>&1; then
 else wr "ros2 が無い（make autoware-bash の中で実行すること）"; fi
 
 echo "⑤ 制御周期（29.5 Hz を割らないこと）"
-LOGD=$(ls -dt output/2026* 2>/dev/null | head -1)
-if [ -n "${LOGD:-}" ] && [ -f "$LOGD/autoware.log" ]; then
-  HZ=$(grep -oP '\[mppi\] Ave:\s*\K[0-9.]+' "$LOGD/autoware.log" 2>/dev/null | tail -1)
+# ログの置き場は土俵で違う: eval は output/<run>/d1/autoware.log・duel4 は output/<run>/d<slot>/autoware.log。
+# output/latest/d1/ の symlink が最も確実（09-16 に「別ディレクトリを見張って完了を見落とす」を踏んだ）。
+LOG=""
+for c in output/latest/d*/autoware.log; do [ -f "$c" ] && LOG="$c"; done
+[ -z "$LOG" ] && LOG=$(find output -maxdepth 3 -name autoware.log -newermt '-1 day' 2>/dev/null | head -1)
+[ -z "$LOG" ] && LOG=$(ls -t output/*/autoware.log output/*/*/autoware.log 2>/dev/null | head -1)
+if [ -n "$LOG" ] && [ -f "$LOG" ]; then
+  echo "     ログ: $LOG"
+  HZ=$(grep -oP '\[mppi\] Ave:\s*\K[0-9.]+' "$LOG" 2>/dev/null | tail -1)
   [ -n "$HZ" ] && { awk -v h="$HZ" 'BEGIN{exit !(h>=29.5)}' && ok "Ave $HZ Hz" || ng "Ave $HZ Hz ＝ 29.5 割れ。他の重い処理を止める"; } \
                 || wr "まだ Hz の行が出ていない"
 else wr "走行ログがまだ無い（1 周してから見る）"; fi
