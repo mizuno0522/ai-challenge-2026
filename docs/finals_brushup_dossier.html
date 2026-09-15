@@ -707,7 +707,7 @@
           <tr class="hi"><td><b>9/14</b></td><td>✅ 02:20 <code>BOOST_FRONT_LAT</code> 不採用（128 レース）→ 夜: 門は<b>走行ゼロで閉鎖</b> → <b>案 R</b> 実装 → 陽性対照 4（3/3 合格）→ <b>本判定 32 で線を通過</b></td><td><b>18:00 実機コード締切を通過＝F1 <code>44ce0ca6</code> 確定</b>（差し替え不可）</td></tr>
           <tr class="hi"><td><b>9/15</b></td><td>✅ 案 R の独立再現 32＝<b>通過</b>（05:30）→ サロゲートの符号出しで 8 閾値は<b>候補ゼロ</b>（GPU 15 h を節約）→ <b>荒らし 32 で線①に該当（11:32）＝案 R 不採用</b>。夜は帰無 4 つ組 64 を連結</td><td>✅ 原典 2 ページ再取得（変更なし）・<b>ポスターの対象と体裁を原典で訂正</b>・提出 tar の最終レビュー</td></tr>
           <tr><td><b>9/16</b></td><td>02:57 帰無 64 完了（合格線 8：新規コード 0/252 発火）→ 03:17 <b>最終検証 合格</b>（提出 tar から焼いて 6 周 240.08 s・罰 0・pytest 281）<b>以後は走らせない</b></td><td>✅ <b>ポスター提出</b>（HALX2158）・✅ 解説員エクセル提出・曜日誤記 12 件を一掃・<code>race_day_check.sh</code>（流してバグ 1 件修正）・読み上げカードと持ち物表・予選編の知識ベースを更新</td></tr>
-          <tr class="hi"><td><b>9/17</b></td><td>走行は朝で止める</td><td><b>12:00 ポスター締切</b>・F2 差し替えの最終判断（通ったものが無ければ 0dca9922 が最終）・当日手順の通し訓練</td></tr>
+          <tr class="hi"><td><b>9/17</b></td><td>走行は朝で止める</td><td><b style="color:#0E7048">✅ 12:00 ポスター締切（09-16 に前倒しで消化）</b>・F2 差し替えの最終判断（通ったものが無ければ 0dca9922 が最終）・当日手順の通し訓練</td></tr>
           <tr><td>9/18</td><td>—</td><td>13:00-17:00 会場練習で当日手順を実測。18:00 運営が事前DL</td></tr>
           <tr><td>9/19</td><td>—</td><td>09:30-10:30 練習走行 → 10:30 対戦表 → 本番</td></tr>
         </tbody>
@@ -1134,7 +1134,7 @@
             <li><span class="node">探索. CMA-ES</span> — 近接系。<b>duel4で測れない「他チームに対する差」を測れる唯一の土俵</b>。⚠️ 09-05夜に--workers 8で走行ベンチを13-17Hzへ落とし13レース汚染（自損）→ <b>workers 2＋最初の2レースでHz確認</b>の規律で再開</li>
             <li class="closed"><span class="node">S. 左列の不利（52レース・2位以内 53%→47%・ゼロサムだった）／時間の裾／B2・B3・B4・C／交通型つまみ①②／壁コスト3処置／脱出つまみ8種／T8差し替え／線の節点探索</span></li>
             <li><span class="node">F. 当日の運用</span>
-              <ul><li>締切：9/11 12:00 メール／<b>9/14 18:00 実機用</b>／9/17 12:00 ポスター／<b>9/18 18:00 SIM用</b>／9/19 受付10:00</li></ul>
+              <ul><li>締切：9/11 12:00 メール <b style="color:#0E7048">✅</b>／<b>9/14 18:00 実機用</b> <b style="color:#0E7048">✅</b>／9/17 12:00 ポスター <b style="color:#0E7048">✅</b>／<b>9/18 18:00 SIM用</b>（差し替えない＝実質消化）／9/19 受付10:00</li></ul>
             </li>
           </ul>
         </li>
@@ -1310,7 +1310,7 @@
           <tr><td>9/11</td><td>統合の下ごしらえ</td><td>—</td><td>✅ <b>メール提出 済</b>（09-08）</td></tr>
           <tr><td>9/12 – 9/13</td><td><b>統合検証40レース</b>（新AWSIM・帰無ペア）</td><td>文書・ランブック</td><td><b>9/13 21:00 凍結 → F1確定</b></td></tr>
           <tr class="hi"><td><b>9/14</b></td><td>—</td><td>tarのmd5・tag・Release <b style="color:#0E7048">✅ 記録済</b></td><td><b style="color:#0E7048">✅ 18:00 実機用コード提出 完了</b>（9/13 13:30 提出・9/14 は差し替えなしで通過）。<b>以降 F1 は差し替え不可</b></td></tr>
-          <tr><td>9/15 – 9/17</td><td>★<b>SIM専用の伸ばし枠</b></td><td>ポスター</td><td><b>9/17 12:00 ポスター</b>・<b>9/17夜 F2凍結（絶対）</b>。⚠️ 満たさなければ<b>F1をそのまま使う</b></td></tr>
+          <tr><td>9/15 – 9/17</td><td>★<b>SIM専用の伸ばし枠</b></td><td>ポスター <b style="color:#0E7048">✅</b></td><td><b style="color:#0E7048">✅ 9/17 12:00 ポスター 提出済（09-16）</b>・<b>9/17夜 F2凍結（絶対）</b>。⚠️ 満たさなければ<b>F1をそのまま使う</b></td></tr>
           <tr class="hi"><td><b>9/18</b></td><td>会場でF2をDL→build→走行</td><td>—</td><td>⚠️ <b>18:00 SIM用提出</b>（午前に出す）・13:00受付・<b>リハ後は原則変更しない</b></td></tr>
           <tr><td><b>9/19</b></td><td><b>SIM選抜戦</b></td><td>—</td><td>⚠️ 受付10:00厳守・各試合上位2が進出</td></tr>
           <tr><td><b>9/20</b></td><td>実機決勝</td><td>—</td><td>準決勝09:00-／決勝14:20-／走行7分</td></tr>
@@ -1329,7 +1329,7 @@
           <span style="font-size:.92rem">F1 <code>44ce0ca6</code>／tar <code>F1_real_0912.tar.gz</code>／md5 <code>fae55b98c568568946da5246ee7888be</code>（会場で「自分のコードか」を照合する控え）<br>
           参考：F2 <code>0dca9922</code>／tar <code>F2_sim_0912.tar.gz</code>／md5 <code>97c152394b70ccf80aa9d66f0e65c1c5</code>（★09-15 に凍結。9/18 18:00 まで差し替え可だが<b>差し替えない</b>）<br>
           ※日付の訂正：<b>9/14 は月曜</b>（案内PDF p.2）。台帳が「（日）」としていたのは誤記</span></li>
-          <li><b>9/17（木）12:00</b> — チーム紹介ポスター提出。<b>★09-15 訂正</b>：<b>S2R も対象</b>（原典 p.5 の「全員共通」欄。部門限定なのは E2E のプレゼン資料と持参 PC）／提出物は<b>運営が A4 で印刷</b>＝<b>作るのは A4 1 枚</b>で、<b>82×112 cm は掲示スペース</b>の寸法（p.7）。<b>提出先＝SharePoint のフォルダ</b>（メールで届いた決勝案内PDF <b>p.5 の「提出先：チーム紹介のポスター」のリンク</b>から到達。<b>09-16 にアクセス確認済み</b>／要ログイン・<a href="https://jsaehq-my.sharepoint.com/:f:/g/personal/inazuma_jsae_cloud/IgBbxTVt7ig1ToP_GUl2o3s0AT7rJCIVWjcpSQSZr_sR7pM?e=4qy1If">リンク</a>）。<b>★09-16 <code>Readme.txt</code> を取得（原文は「当日運用」タブに転記）</b>：<b>A4 であれば様式は自由</b>／テンプレート <code>【Team名(一般_学生クラス)】チーム紹介.docx</code> が同フォルダにあり、<b>【】内にチーム名とクラスを書く</b>／<b>提出＝共有フォルダ（SharePoint / OneDrive）にファイルを直接アップロードするだけ</b>（メール送付や別フォームは不要）／<b>17日12:00までに出せば運営が19日・20日の両日とも掲示</b>、<b>過ぎた場合は失格ではなく「自分でA4に印刷して持ち込む」</b></li>
+          <li><b>9/17（木）12:00</b> — チーム紹介ポスター提出 <b style="color:#0E7048;text-decoration:none;opacity:1">✅ 完了（09-16 提出・<code>【HALX2158(一般クラス)】チーム紹介.docx</code>／A3 縦＝配布テンプレートと同一・画像 5 点・最小 14 pt）</b>。<b>★09-15 訂正</b>：<b>S2R も対象</b>（原典 p.5 の「全員共通」欄。部門限定なのは E2E のプレゼン資料と持参 PC）／提出物は<b>運営が A4 で印刷</b>＝<b>作るのは A4 1 枚</b>で、<b>82×112 cm は掲示スペース</b>の寸法（p.7）。<b>提出先＝SharePoint のフォルダ</b>（メールで届いた決勝案内PDF <b>p.5 の「提出先：チーム紹介のポスター」のリンク</b>から到達。<b>09-16 にアクセス確認済み</b>／要ログイン・<a href="https://jsaehq-my.sharepoint.com/:f:/g/personal/inazuma_jsae_cloud/IgBbxTVt7ig1ToP_GUl2o3s0AT7rJCIVWjcpSQSZr_sR7pM?e=4qy1If">リンク</a>）。<b>★09-16 <code>Readme.txt</code> を取得（原文は「当日運用」タブに転記）</b>：<b>A4 であれば様式は自由</b>／テンプレート <code>【Team名(一般_学生クラス)】チーム紹介.docx</code> が同フォルダにあり、<b>【】内にチーム名とクラスを書く</b>／<b>提出＝共有フォルダ（SharePoint / OneDrive）にファイルを直接アップロードするだけ</b>（メール送付や別フォームは不要）／<b>17日12:00までに出せば運営が19日・20日の両日とも掲示</b>、<b>過ぎた場合は失格ではなく「自分でA4に印刷して持ち込む」</b></li>
           <li><b>9/18（金）18:00</b> — <b>SIM決勝用コード</b>提出（午前に出す）</li>
           <li><b>9/19（土）10:00</b> — 受付完了（<b>遅刻＝棄権・不戦敗</b>）</li>
           <li><b>9/20（日）8:30</b> — 実機決勝 集合</li>
@@ -2659,6 +2659,37 @@
 <!-- ============ 当日運用 ============ -->
 <div class="panel" id="p-day" role="tabpanel" aria-labelledby="tab-day" hidden>
   <div class="wrap">
+    <div class="block key">
+      <h2 class="sec">★会場へ持っていく紙（09-16 確定）— <b>ネットワークが落ちたら Slack も台帳も開けない</b></h2>
+      <p class="lede">会場では回線が不調だと、このページも公式ドキュメントも開けない前提で用意する。<b>以下は紙で持つ。</b></p>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:5%">#</th><th style="width:26%">何を</th><th style="width:9%">部数</th><th>用途</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td>1</td><td><b>決勝当日 読み上げカード</b>（A4 2 枚）</td><td class="n"><b>2</b></td><td>オペレーターと説明員が 1 部ずつ。10 分セットアップの読み上げ・詰まったときの切り分け・提出の控え</td></tr>
+          <tr><td>2</td><td>ランブックの当日手順（詳細版）</td><td class="n">1</td><td>カードに載らない判断基準と手順の根拠</td></tr>
+          <tr class="hi"><td>3</td><td><b>V2X 後方参照の監査文書</b></td><td class="n">1</td><td>★<b>コードチェック対策</b>。<code>make_submit_tar.sh</code> は <code>aichallenge_submit/</code> 配下しか固めないので<b>提出 tar に入っていない</b>＝紙でしか出せない</td></tr>
+          <tr class="hi"><td>4</td><td><b>ソース取得の ID とパスワード</b>（手書き）</td><td class="n"><b>2</b></td><td><code>make download</code> で必ず聞かれる。<b>リポジトリにも台帳にも書かない</b>——手書きのみ、2 人が持つ</td></tr>
+          <tr><td>5</td><td>想定問答（この台帳の「説明員と振り返り」）</td><td class="n">1</td><td>説明員。走行中の司会質問と試合後 10 分の振り返り</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p><b>印刷のしかた</b>：1 は<b>ブラウザで開いて A4・余白既定・「背景のグラフィック」を ON</b>（見出しの色分けが判断に効く）。2・3・5 は Markdown なのでそのまま印刷でよい（読めれば足りる）。</p>
+      <h3>紙に書いておく当日の固定値</h3>
+      <pre style="overflow-x:auto;font-family:'Barlow Semi Condensed',ui-monospace,monospace;background:#DCE2E6;padding:.9rem;border-radius:3px;font-size:.88rem;line-height:1.7">チーム名     HALX2158（一般クラス・個人）
+F2 SIM 用    Submission 0dca9922…   md5 97c152394b70ccf80aa9d66f0e65c1c5
+F1 実機用    Submission 44ce0ca6…   md5 fae55b98c568568946da5246ee7888be
+自チーム判定 mpc.launch.xml の escape_rear_guard_m / wall_cut_push_sec が
+             F2 = 0.0 / 0.0    F1 = 4.0 / 1.0
+1 コマンド   aichallenge/utils/race_day_check.sh &lt;出走位置&gt;
+IP           自分 192.168.10.1N（N＝出走位置）／AWSIM PC 192.168.10.1
+受付         9/19 10:00 までに完了（遅刻＝棄権・不戦敗）</pre>
+      <div class="gap ok">
+        <h4>会場で開けなくても困らないようにしたもの</h4>
+        <p><b>ポスターは 09-16 に提出済み</b>（運営が印刷して 9/19・9/20 とも掲示）＝<b>当日持ち込むものは無い</b>。<b>解説員のエクセルも提出済み</b>。</p>
+      </div>
+    </div>
+
     <div class="block">
       <h2 class="sec">★会場のPC環境（09-12・公式 <code>sim-finals-pc.html</code>／WIP）— <b>自分のPCでAWSIMは動かない</b></h2>
       <p class="lede">このページは台帳に一度も載っていなかった。当日の構成・ネットワーク・実行コマンド・許可行為がここにある。<b>ページ自体がWIPなので9/15・9/18朝・9/19朝に再取得する</b>（下の「出典の版管理」）。</p>
