@@ -396,6 +396,8 @@ F1 候補値: `ESCAPE_STALL_CUT=0.8`（BT の 1.5 s より短く、相の立ち�
     2. `echo $ROS_DOMAIN_ID` を**オペレーターが読み上げ・説明員が対戦表と突き合わせる**（1〜4。0 なら自己位置推定が上がらない＝09-06 の事故）
     3. `make download` → `code .` で自チームか目視（`mpc.launch.xml` の `escape_rear_guard_m` 4.0 なら F1・0.0 なら F2）
     4. `make autoware-build` → **`make autoware-simulator`**（`make dev`/`make eval` は打たない）
+       - ★09-18 会場実績: `can't find …/multi_purpose_mpc_ros/scripts/path_constraints_provider.bash` で落ちたら**前のチームの build 残骸**（tar は無実）。
+         運営に断って `rm -rf aichallenge/workspace/build aichallenge/workspace/install` → 再 build。**再提出しない**。
     5. `make autoware-bash` → `ros2 topic list | grep awsim` に `/awsim/status` `/awsim/state` `/v2x/vehicle_positions`
     6. RViz: 自車の矢印がグリッドに載っている・向きが参照線と同じ・参照線が出ている
     7. ずれていれば `Initial Pose Set`（8-2 の基準）

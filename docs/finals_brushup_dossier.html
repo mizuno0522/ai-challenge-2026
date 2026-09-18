@@ -199,7 +199,7 @@
 
 <header class="hero">
   <div class="wrap">
-    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20<br><span style="color:#6ED3A0">最終更新 2026-09-16（SIM決勝まで3日）</span> ・ 初めて読む方は「はじめに」タブから</p>
+    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20<br><span style="color:#6ED3A0">最終更新 2026-09-18（SIM決勝の前日）</span> ・ 初めて読む方は「はじめに」タブから</p>
     <h1>決勝ブラッシュアップ台帳</h1>
     <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。<br><span style="opacity:.85">★09-12：追い越しの「隙間」を広げる路線は<b>7件すべて不採用</b>で閉じ、提出物は09-10の構成に確定（F1・F2を<b>9/13に両方提出</b>）。同日、原典の目次から<b>当日手順のページを1枚読み落としていた</b>ことが分かり（会場では自分のPCでAWSIMは動かない・自己位置がずれ得る）、当日の手順（「当日運用」タブ）を全面改訂した。<br>09-08時点：連鎖切りパッケージ（N1＋BLOCK退避）採用・<b>F0b が回帰122レースで後退なし</b>＝退路確保。<b>G（壁アクセル抜き）は陽性/陰性の対照まで完了</b>。<b>安全ゲートはクラウドで6/6全PASS</b>（3/6→5/6→6/6）。残るは統合検証（9/12-13）と、新しく見つけた的<b>D4＝MPPIの低速縮退</b>だけ。</span></p>
     <div class="facts">
@@ -708,7 +708,7 @@
           <tr class="hi"><td><b>9/15</b></td><td>✅ 案 R の独立再現 32＝<b>通過</b>（05:30）→ サロゲートの符号出しで 8 閾値は<b>候補ゼロ</b>（GPU 15 h を節約）→ <b>荒らし 32 で線①に該当（11:32）＝案 R 不採用</b>。夜は帰無 4 つ組 64 を連結</td><td>✅ 原典 2 ページ再取得（変更なし）・<b>ポスターの対象と体裁を原典で訂正</b>・提出 tar の最終レビュー</td></tr>
           <tr><td><b>9/16</b></td><td>02:57 帰無 64 完了（合格線 8：新規コード 0/252 発火）→ 03:17 <b>最終検証 合格</b>（提出 tar から焼いて 6 周 240.08 s・罰 0・pytest 281）<b>以後は走らせない</b></td><td>✅ <b>ポスター提出</b>（HALX2158）・✅ 解説員エクセル提出・曜日誤記 12 件を一掃・<code>race_day_check.sh</code>（流してバグ 1 件修正）・読み上げカードと持ち物表・予選編の知識ベースを更新</td></tr>
           <tr class="hi"><td><b>9/17</b></td><td>走行は朝で止める</td><td><b style="color:#0E7048">✅ 12:00 ポスター締切（09-16 に前倒しで消化）</b>・F2 差し替えの最終判断（通ったものが無ければ 0dca9922 が最終）・当日手順の通し訓練</td></tr>
-          <tr><td>9/18</td><td>—</td><td>13:00-17:00 会場練習で当日手順を実測。18:00 運営が事前DL</td></tr>
+          <tr><td><b>9/18</b></td><td>会場練習：運営PCで F2 が<b>ビルドエラー</b>→原因は<b>前のグループの build 残骸</b>（tar は無実・再リリースなし）</td><td>18:00 運営が事前DL（F2 <code>0dca9922</code> のまま）・手元で 2 台レースを録画</td></tr>
           <tr><td>9/19</td><td>—</td><td>09:30-10:30 練習走行 → 10:30 対戦表 → 本番</td></tr>
         </tbody>
       </table>
@@ -1354,6 +1354,39 @@
       </div>
 
       <!-- LOG:NEW ここに新しい記録を追加する -->
+
+      <article class="log">
+        <div class="logdate"><b>09-18</b>会場練習</div>
+        <div class="logmain">
+          <div class="loghead"><h4>会場の運営PCで F2 がビルドエラー → 原因は<b>前のグループの build 残骸</b>（tar は無実・<b>再リリースしなかった</b>）／2 台レースの録画手順を確立</h4><span class="st st-ok">✅ 提出物は不変</span></div>
+          <p class="logmeta">土俵：会場の運営PC（ビルドのみ）／手元：提出 tar の静的検査（走行ゼロ）＋ <code>qualify 2</code> を 2 本（録画用・判定には使わない）</p>
+
+          <p><b>① 症状。</b>会場練習で <code>make autoware-build</code> が
+          <code>ament_cmake_symlink_install_programs() can't find '…/multi_purpose_mpc_ros/scripts/path_constraints_provider.bash'</code> で停止。
+          並列で走っていた <code>behaviortree_cpp</code> などは巻き添えの <code>Aborted</code> で、<code>notify-send</code>／dbus の行は無関係。会場からは「<b>至急再リリースを</b>」。</p>
+
+          <p><b>② 焼き直す前に、提出した tar を読んだ</b>（<code>F2_sim_0912.tar.gz</code>・md5 <code>97c15239…</code>＝提出記録と一致）。
+          <code>path_constraints_provider</code> の文字列は <b>tar 全体で 0 件</b>（<code>CMakeLists.txt</code> にも無い）／全パッケージで <code>CMakeLists.txt</code> が参照する scripts・launch・config の<b>欠け 0 件</b>／
+          このノード一式は <b>08-07 の <code>aa832ec</code> で本体・launch・bash・CMake 登録を同時に削除済み</b>／09-16 にこの tar からまっさら build して 240.08 s・罰 0 で合格している。
+          ⇒ <b>F2 の tar をクリーンな状態でビルドして、このエラーは出せない。</b>同じ内容を焼き直しても結果は変わらないので<b>再リリースは断った</b>。</p>
+
+          <p><b>③ 原因＝運営PCに前のグループのビルド成果物が残っていた</b>（会場で確認）。<code>multi_purpose_mpc_ros</code> は upstream 由来のパッケージ名で、<b>他チームや dev 系のブランチは今もこの bash を参照している</b>（手元の全 ref を検査：origin/dev ほか多数が該当）。
+          推定の機構：tar の展開は mtime を保つ（<code>CMakeLists.txt</code> は 08-12）→ 残骸の build のほうが新しい → cmake が再設定を省く → <b>古い symlink-install 一覧が、こちらの tar には無いファイルを探す</b>。
+          対処は <code>build/</code> と <code>install/</code> を消して build し直すだけ。</p>
+
+          <p><b>④ 2 台レースの録画</b>（利用者依頼）。<code>~/Videos/aic_race2_20260918-170538.mp4</code>（1024×768・30 fps・333 s）。2 台とも現行コード・<code>qualify 2</code>：
+          GoKart2 1 位 305.0 s 罰 0／GoKart1 2 位 306.3 s・発進 3.2 s に接触 1 件（10 s）。ラップ 50 s 台は<b>先頭ハンディ</b>（先頭 24.8 km/h≒6.9 m/s）で、同速 2 台では追い越しは起きない。制御周期 30.0 Hz（録画の影響なし）。<br>
+          <b>途中で分かったこと</b>：組み込みの録画（<code>capture:=true</code>→<code>screen_recorder</code> の <code>grabWindow</code>）は <b>Wayland では真っ黒</b>——<b>09-16 の eval の <code>capture.mp4</code> も黒だった</b>（誰も開いていなかった）。
+          しかも <code>capture:=true</code> だけ渡して録画ノードを起動しないと、<b>orchestrator がサービス待ちで止まり rosbag も始まらない</b>（受け渡しの改造は取り消した）。
+          代わりに GNOME Shell の Screencast を D-Bus で回す（<code>aichallenge/utils/gnome_screencast.py</code>。<b><code>gdbus call</code> 単発は接続が切れた瞬間に録画も止まる</b>ので接続を保つ）＋
+          AWSIM を常に手前にする（<code>x11_window_above.py</code>）。1 本目は後半にターミナルが重なって P1 側が隠れたので撮り直した。webm は 1000 fps の時間軸なので ffmpeg は <code>fps=30</code> を明示する。</p>
+
+          <p class="verdict"><b>決めたこと：</b>F2 は <code>0dca9922</code> のまま。当日運用の build 手順に「<b>このエラーが出たら build/install を消す</b>」を追記（当日運用タブ・読み上げカード・runbook）。<br>
+          <b>教訓：</b>①<b>会場でビルドが落ちても、焼き直す前に提出 tar を grep する</b>——エラーに出たファイル名が tar に 0 件なら、原因は tar の外にある
+          ②<b>共用PCは前の利用者の状態を引き継ぐ</b>。パッケージ名が他チームと同じ（upstream 由来）だと残骸が噛み合ってしまう。<b>クリーンビルドを手順の既定にする</b>
+          ③<b>成果物は開いて見る</b>——<code>capture.mp4</code> は「ファイルが在る・長さが合う」まで確認していたが、中身は 2 日間ずっと黒だった。</p>
+        </div>
+      </article>
 
       <article class="log">
         <div class="logdate"><b>09-16</b>03:00-07:00</div>
@@ -2702,7 +2735,7 @@ IP           自分 192.168.10.1N（N＝出走位置）／AWSIM PC 192.168.10.1
         <ol>
           <li><code>cd ~/aichallenge-racingkart</code> → <code>make download</code>（★<b>ユーザー名とパスワードを聞かれる</b>。紙で2人が持つ。最新は「1」）</li>
           <li><code>code .</code> で<b>自チームのコード</b>か目視（<code>mpc.launch.xml</code>の <code>escape_rear_guard_m</code>／<code>wall_cut_push_sec</code> を見ればF1/F2も分かる）→ 負荷低減のため閉じる</li>
-          <li><code>make autoware-build</code>（エラー0・終了コード0。所要は問わない）</li>
+          <li><code>make autoware-build</code>（エラー0・終了コード0。所要は問わない）<br>★<b>09-18 実績</b>：<code>…can't find …/multi_purpose_mpc_ros/scripts/path_constraints_provider.bash</code> で落ちたら<b>前のチームの build 残骸</b>。運営に断って <code>rm -rf aichallenge/workspace/build aichallenge/workspace/install</code>（急ぐなら <code>multi_purpose_mpc_ros</code> の 2 フォルダだけ）→ もう一度 build。<b>コードは直さない・再提出しない</b></li>
           <li><code>make autoware-simulator</code>（<b>Autowareのみ</b>。AWSIMはAWSIM PC側で運営が起動）</li>
           <li><code>make autoware-bash</code> → <code>echo $ROS_DOMAIN_ID</code> が<b>出走位置と一致</b>／<code>ros2 topic list</code> に <code>/awsim/...</code> が見える／<code>[mppi] Ave:</code> が<b>29.5 Hz以上</b></li>
           <li>RVizで<b>自車の矢印が実際のグリッドに載っているか</b>を目で見る。ずれていたら <code>Initial Pose Set</code>（→ダメなら <code>make down</code> → 再起動）</li>

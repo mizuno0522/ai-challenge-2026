@@ -128,7 +128,7 @@
     <li><span class="box"></span><span><code>cd ~/aichallenge-racingkart</code> → <code>make download</code>。提出 ID とパスワードを聞かれる（下の控えと別紙）。</span></li>
     <li><span class="box"></span><span><code>code .</code> で自チームのコードか目視。<code>mpc.launch.xml</code> の <code>escape_rear_guard_m</code> と <code>wall_cut_push_sec</code> が <b>0.0 / 0.0 なら F2（SIM 用）</b>、4.0 / 1.0 なら F1（実機用）。</span></li>
     <li class="crit"><span class="box"></span><span><span class="hit"><code>aichallenge/utils/race_day_check.sh &lt;出走位置&gt;</code> を流す。</span>DOMAIN_ID・<code>ping</code>・<b>自チームのコードか（F1/F2 の自動判定）</b>・トピック・Hz を一度に確認する。<b>❌ が出たらその項目だけ潰す</b>（何も変更しないスクリプト）。</span></li>
-    <li><span class="box"></span><span><code>make autoware-build</code>。最後まで進み、終了コードが 0。</span></li>
+    <li><span class="box"></span><span><code>make autoware-build</code>。最後まで進み、終了コードが 0。<br><b>「path_constraints_provider.bash が無い」で落ちたら</b>＝前のチームの残骸（09-18 実績）。運営に断って <code>rm -rf aichallenge/workspace/build aichallenge/workspace/install</code> → もう一度 build。コードは直さない。</span></li>
     <li><span class="box"></span><span><code>make autoware-simulator</code>。<b>Autoware だけ</b>を起動する。<code>make dev</code> や <code>make eval</code> は打たない。</span></li>
     <li><span class="box"></span><span><code>make autoware-bash</code> → <code>ros2 topic list | grep awsim</code> に <code>/awsim/status</code>・<code>/awsim/state</code>・<code>/v2x/vehicle_positions</code> が出る。</span></li>
     <li><span class="box"></span><span>RViz で、自車の矢印がグリッドに載っている／向きが参照線と同じ／参照線が描かれている。</span></li>
