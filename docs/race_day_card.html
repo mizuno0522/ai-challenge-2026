@@ -90,10 +90,12 @@
   @media print{
     :root{--paper:#fff; --ground:#fff; --ink:#000; --ink2:#333; --rule:#999; --rule2:#ccc;
           --fill:#f0f0f0; --danger:#000; --danger-bg:#eee;}
-    body{font-size:9.6pt; background:#fff}
+    html{font-size:12.5px}
+    body{font-size:10px; background:#fff}
     .sheet{max-width:none; margin:0; padding:0; border:0; break-after:page}
     .sheet:last-child{break-after:auto}
-    h2,h3,table,pre,.warn{break-inside:avoid}
+    h2,h3,.warn{break-inside:avoid}
+    h2,h3{break-after:avoid}
     ol.steps li,ul.checks li,tr{break-inside:avoid}
     .hit,.warn b{text-decoration:underline}
   }
@@ -105,7 +107,7 @@
     <div class="mast-meta">
       自動運転AIチャレンジ2026 Sim to Real<br>
       <b>9/19 SIM決勝 ・ 9/20 実機決勝</b><br>
-      2026-09-13 版 ・ 1/2
+      2026-09-13 版 ・ 1/4
     </div>
   </div>
   <p class="roles">
@@ -157,7 +159,7 @@
   <p class="note">※ この数値は 9/18 の練習走行（13:00–17:00）で確定させる。</p>
 
   <div class="foot">
-    <span>読み上げカード 1/2</span>
+    <span>読み上げカード 1/4</span>
     <span>正本: <code>docs/runbook_race_day.md</code> §7・§8</span>
     <span>台帳: 決勝ブラッシュアップ台帳「当日運用」タブ</span>
   </div>
@@ -169,7 +171,7 @@
     <div class="mast-meta">
       自動運転AIチャレンジ2026 Sim to Real<br>
       <b>9/19 SIM決勝 ・ 9/20 実機決勝</b><br>
-      2026-09-13 版 ・ 2/2
+      2026-09-13 版 ・ 2/4
     </div>
   </div>
 
@@ -266,8 +268,144 @@ ros2 topic pub --once /awsim/cmd std_msgs/msg/Float32MultiArray "{data: [1.0]}"
   <p class="note">記入欄 — 出走位置 <span class="blank"></span> ／ ROS_DOMAIN_ID <span class="blank"></span> ／ 起動時刻 <span class="blank"></span> ／ Ave Hz <span class="blank"></span></p>
 
   <div class="foot">
-    <span>読み上げカード 2/2</span>
+    <span>読み上げカード 2/4</span>
     <span>正本: <code>docs/runbook_race_day.md</code> §7・§8</span>
     <span>2026-09-13 版</span>
+  </div>
+</div>
+
+<div class="sheet" id="rain">
+  <div class="masthead">
+    <h1>雨の実機 ① 手入力の手順</h1>
+    <div class="mast-meta">
+      自動運転AIチャレンジ2026 Sim to Real<br>
+      <b>9/20 実機決勝 ・ 雨天決行</b><br>
+      2026-09-20 未明 版 ・ 3/4
+    </div>
+  </div>
+
+  <div class="warn"><b>壁、または動きのおかしい他車に寄っていく直前に X を連打 → 左トリガーでブレーキ。</b>押し付けたまま加速が続くとストールし、<b>復帰の手段は無く試合終了まで停止</b>する。止めたら<b>すぐ Y に戻す</b>（SIM で確認：X で止めて 1.5 秒たつと、こちらのスタック判定が<b>後退の脱出</b>を始める）。X のまま再発進するなら<b>先に上ボタン連打でギア D</b>。順位は <b>反則の少なさが先</b>。<b>遅くても当てない方が勝つ。</b></div>
+
+  <h2>直すファイルは 1 つだけ<span class="sub">ソースコードは触らない・再ビルドしない・Autoware の再起動で効く</span></h2>
+  <table>
+    <tbody>
+      <tr><td style="width:9.5rem">ファイル名</td><td class="ids"><b>mpc.launch.xml</b></td></tr>
+      <tr><td><b>② で打つとき</b>（基本）</td><td class="ids">/aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml</td></tr>
+      <tr><td>ホスト側で打つとき<br>（② で書けないときだけ）</td><td class="ids">~/aichallenge-racingkart/aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml</td></tr>
+      <tr><td>直す場所（4 箇所）</td><td class="ids">192 行 MPPI_AY_MAX 11.5 ／ 199 行 MPPI_BOUND_CLEAR 0.85 ／ 434 行 MPPI_A_MAX 2.0 ／ 435 行 MPPI_V_MAX 10.0</td></tr>
+    </tbody>
+  </table>
+  <div class="warn"><b>2 つのパスは同じ 1 つのファイル。</b>直すのは<b>どちらか片方だけ</b>（基本は ②）。② ＝画面の<b>左下 monitor</b>（コンテナの中・<code>ros2</code> もここ）／① ＝<b>左上 tui</b>（起動・停止・check）／③④ は運営。ペインを<b>クリックしてから</b>打つ。</div>
+
+  <h2>手順<span class="sub">読み上げて打つ・紙に記録・すべて運営に申告してから（SIM で通し済み：env なし・同じ sed で 351.3 s・罰 0）</span></h2>
+  <ol class="steps">
+    <li><span class="box"></span><span>運営へ申告：「launch のパラメータの数字を 4 つ書き換えて起動します。コードの変更と再ビルドはしません」</span></li>
+    <li><span class="box"></span><span>① tui の <b>1 Update the acces/brake maps and IMU bias</b> → OK</span></li>
+    <li><span class="box"></span><span>② で「最初の確認」。<code>-&gt;</code> が出て「書ける」が出ること</span></li>
+    <li class="crit"><span class="box"></span><span>② で <b>W3 の 4 行</b>を打つ → 最後の <code>grep</code> の 4 つの数字を<span class="hit">読み上げて紙と照合</span></span></li>
+    <li><span class="box"></span><span>① tui の <b>2 autoware-vehicle</b> → OK → <b>3 check autoware</b> → NG が無いこと</span></li>
+    <li><span class="box"></span><span>② で <code>ros2 param get /mppi_controller ay_max</code>（続けて <code>v_max</code> <code>a_max</code> <code>track_bound_clearance</code>）</span></li>
+    <li><span class="box"></span><span><b>最初から Y（自動）</b>で走らせる。コントローラ係は <b>X と左トリガーに指を置いて</b>壁と他車だけを見る。ボタンは<b>連打</b></span></li>
+  </ol>
+
+<pre>最初の確認（② で）
+cd /aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control
+ls -la /aichallenge/workspace/install/aichallenge_submit_launch/share/aichallenge_submit_launch/launch/control/mpc.launch.xml
+touch mpc.launch.xml &amp;&amp; echo 書ける
+cp mpc.launch.xml /tmp/mpc.ship.xml          ← 出荷値の控え。戻すときは cp /tmp/mpc.ship.xml mpc.launch.xml
+
+W3（最初に入れる値）
+sed -i 's/MPPI_AY_MAX 11.5/MPPI_AY_MAX 3.0/' mpc.launch.xml
+sed -i 's/MPPI_V_MAX 10.0/MPPI_V_MAX 4.5/' mpc.launch.xml
+sed -i 's/MPPI_A_MAX 2.0/MPPI_A_MAX 1.0/' mpc.launch.xml
+sed -i 's/MPPI_BOUND_CLEAR 0.85/MPPI_BOUND_CLEAR 1.0/' mpc.launch.xml
+grep -o 'MPPI_AY_MAX [0-9.]*\|MPPI_V_MAX [0-9.]*\|MPPI_A_MAX [0-9.]*\|MPPI_BOUND_CLEAR [0-9.]*' mpc.launch.xml
+
+上げるとき：車を止める → 申告 → ① の 4 down → 下の sed → 上の grep → ① の 2 → 3 → ros2 param get
+W3 → W2   sed -i 's/MPPI_AY_MAX 3.0/MPPI_AY_MAX 4.0/' mpc.launch.xml
+          sed -i 's/MPPI_V_MAX 4.5/MPPI_V_MAX 5.0/' mpc.launch.xml
+W2 → W1   sed -i 's/MPPI_AY_MAX 4.0/MPPI_AY_MAX 5.0/' mpc.launch.xml
+          sed -i 's/MPPI_V_MAX 5.0/MPPI_V_MAX 6.0/' mpc.launch.xml
+          sed -i 's/MPPI_A_MAX 1.0/MPPI_A_MAX 1.2/' mpc.launch.xml</pre>
+  <p class="note"><code>sed</code> は左側が今の値と違うと<b>何も変えずエラーも出さない</b>。必ず <code>grep</code> で読む。<code>ls -la</code> に <code>-&gt;</code> が無ければ（実体ファイルなら）install 側の同じファイルにも同じ <code>sed</code> を打つ。<b>② で <code>touch</code> が Permission denied なら</b>：① の tui を <code>q</code> で抜けてホスト側のパスで同じ <code>sed</code> → だめなら運営に依頼。</p>
+
+  <div class="warn"><b>走行中に <code>ros2 param set … ay_max</code> を打たない。</b>成功と表示され <code>get</code> も新しい値を返すが、コーナー速度は起動時に焼き込まれていて<b>挙動は変わらない</b>。<code>v_max</code> <code>a_max</code> も同じ。<code>get</code> を信用してよいのは<b>再起動の直後だけ</b>。</div>
+
+  <div class="foot">
+    <span>読み上げカード 3/4</span>
+    <span>正本: <code>docs/runbook_race_day.md</code> §6.8</span>
+  </div>
+</div>
+
+<div class="sheet" id="rain2">
+  <div class="masthead">
+    <h1>雨の実機 ② 値の選び方と判断</h1>
+    <div class="mast-meta">
+      自動運転AIチャレンジ2026 Sim to Real<br>
+      <b>9/20 実機決勝 ・ 雨天決行</b><br>
+      2026-09-20 未明 版 ・ 4/4
+    </div>
+  </div>
+
+  <h2>雨の値<span class="sub">実機では未較正。SIM に雨の物理は無い＝確かめたのは「この値と手順で壊れずに走る」ことと、出る横加速度だけ</span></h2>
+  <table>
+    <thead><tr><th>つまみ</th><th class="n">出荷値</th><th class="n">W3 最初</th><th class="n">W2</th><th class="n">W1</th><th>何が変わるか</th></tr></thead>
+    <tbody>
+      <tr><td><code>ay_max</code>（192 行）</td><td class="n">11.5</td><td class="n"><b>3.0</b></td><td class="n"><b>4.0</b></td><td class="n"><b>5.0</b></td><td>コーナーの目標速度。雨の主つまみ</td></tr>
+      <tr><td><code>v_max</code>（435 行）</td><td class="n">10.0</td><td class="n"><b>4.5</b></td><td class="n"><b>5.0</b></td><td class="n"><b>6.0</b></td><td>直線の上限。<b>他車を避ける切り返しを抑えるのはこちら</b></td></tr>
+      <tr><td><code>a_max</code>（434 行）</td><td class="n">2.0</td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td class="n"><b>1.2</b></td><td>立ち上がりの空転を抑える</td></tr>
+      <tr><td><code>track_bound_clearance</code>（199 行）</td><td class="n">0.85</td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td>壁からの余裕</td></tr>
+      <tr class="crit"><td><b>実際に出る横加速度</b> p95 / 最大 [m/s²]</td><td class="n">10.7 / 14.9</td><td class="n"><b>4.0 / 5.1</b></td><td class="n">4.9 / 6.1</td><td class="n">6.4 / 8.2</td><td><span class="hit"><code>ay_max</code> の約 1.5 倍が出る</span>（目標速度は上限ではない）</td></tr>
+      <tr><td>SIM 1 周 ／ 7 分で走れる周回</td><td class="n">40 s</td><td class="n">78 s ／ 5.4</td><td class="n">69 s ／ 6.0</td><td class="n">58 s ／ 6+</td><td>清走。全本 罰 0・脱出 0・30 Hz</td></tr>
+    </tbody>
+  </table>
+  <p class="note">出荷値の横加速度は「止まった車のいる 4 台レース」での実測。濡れた路面の限界は 4〜6 m/s² の想定＝<b>出荷値のまま雨に出ると限界の 2〜3 倍を要求する</b>。</p>
+
+  <div class="cols">
+    <div>
+      <h2>上げる・下げるの判断</h2>
+      <ul class="checks">
+        <li><span class="box"></span><span><b>W3 から入る。</b>2 周見てまったく滑らず、かつ 1 周 78 秒が低速走行の反則に掛かりそうなら W2 へ。<b>上げるのは 1 回だけ</b>。自由走行が 10 分しか無い回は<b>上げない</b>。</span></li>
+        <li><span class="box"></span><span>W1 は<b>路面が乾きかけているとき</b>だけ。</span></li>
+        <li><span class="box"></span><span>滑りの兆候（1 つで 1 段下げる）：コーナー出口で膨らむ／リアが流れる／RViz の自己位置が飛ぶ。</span></li>
+        <li><span class="box"></span><span><b>蛇行したら 1 段下げる</b>（SIM で確認：舵のモデルを外しても、速度を下げると横ずれが 0.79→0.47→0.36 m に縮む）。重みは触らない（走行中の <code>w_cte</code> 100 は効かなかった）。</span></li>
+        <li><span class="box"></span><span>練習試合を走り切った値のまま本番に出る。本番 7 分は何も打たない。</span></li>
+      </ul>
+    </div>
+    <div>
+      <h2>X は「直前の回避」だけに使う</h2>
+      <ul class="checks">
+        <li><span class="box"></span><span><b>X を連打 → 左トリガーでブレーキ → すぐ Y。</b>これだけ。X で速度を加減しながら周回する使い方は<b>しない</b>。X で減速しても舵は乱れない（SIM：横ずれ p90 0.24 m・罰 0）。</span></li>
+        <li><span class="box"></span><span><b>止まりかけ・切り返し中の他車</b>に自車が寄っていくときも同じ。SIM では完全に止まった車とは 0 回、<b>もがいている車とは 9 回中 7 回</b>接触した。</span></li>
+        <li><span class="box"></span><span>動けなくなったら運営へ申告して <b>A（手動）</b>で走路へ戻す → 正常位置に戻ったら <b>5 秒以内に Y へ</b>。A は 3 回で反則 1。</span></li>
+        <li><span class="box"></span><span><b>書き換えを断られたら</b>：運営に車両側の速度上限を下げてもらう → それも不可なら出荷値のまま Y で走り、上の回避だけを構える。</span></li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>朝いちに運営へ聞く 6 点</h2>
+  <ol class="steps">
+    <li class="crit"><span class="box"></span><span><b>launch のパラメータの数字を、最初の起動の前に書き換えてよいか</b>（公式は「非推奨＝走行枠を消費するため」。起動前なら消費しない）。<b>② の端末でそのファイルに書き込めるか</b></span></li>
+    <li class="crit"><span class="box"></span><span><b>低速走行の反則の「所定の時間」は何秒以内に 1 周か</b>（W3 は 78 秒・W2 は 69 秒・W1 は 58 秒）。<b>78 秒より短ければ W2 から入る</b></span></li>
+    <li><span class="box"></span><span>雨の速度制限・中止の条件。<b>運営側で車両の速度上限を下げられるか</b>（書き換え不可のときの代わり）</span></li>
+    <li><span class="box"></span><span>車両側のビルドは symlink install か（公式リポジトリはそうなっている）</span></li>
+    <li><span class="box"></span><span>自己位置の再設定は誰がどの画面で打つのか（④ の RViz は運営の担当）</span></li>
+    <li><span class="box"></span><span>自チームのモニタの写真を撮ってよいか（rosbag は運営が記録し提供なし＝記録は紙と写真だけ）</span></li>
+  </ol>
+
+  <h2>記入欄<span class="sub">ログは持ち出せない。ここに書いたものだけが残る</span></h2>
+  <table>
+    <tbody>
+      <tr><td style="width:11rem">所定の時間（運営の回答）</td><td><span class="blank"></span> 秒以内に 1 周</td><td style="width:9rem">書き換えの可否</td><td>可 ・ 不可</td></tr>
+      <tr><td>入れた値</td><td>W3 ・ W2 ・ W1 ・ 出荷値</td><td><code>grep</code> の 4 数字</td><td><span class="blank"></span></td></tr>
+      <tr><td>滑ったコーナー・水溜まり</td><td colspan="3"><span class="blank" style="min-width:26rem"></span></td></tr>
+      <tr><td>X で回避した回数／A の回数</td><td><span class="blank"></span></td><td>1 周の実測</td><td><span class="blank"></span> 秒</td></tr>
+    </tbody>
+  </table>
+
+  <div class="foot">
+    <span>読み上げカード 4/4</span>
+    <span>正本: <code>docs/runbook_race_day.md</code> §6.8</span>
+    <span>根拠：09-19 夜〜09-20 未明の SIM 検証（清走 13 本・launch 経路 1 本・止まった車 6 本・4 台交通 4 本・蛇行 4 本）</span>
   </div>
 </div>

@@ -199,7 +199,7 @@
 
 <header class="hero">
   <div class="wrap">
-    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20<br><span style="color:#6ED3A0">最終更新 2026-09-18（SIM決勝の前日）</span> ・ 初めて読む方は「はじめに」タブから</p>
+    <p class="kicker">自動運転AIチャレンジ2026 / Sim to Real SW部門 一般クラス / SIM選抜戦 09-19 ・ 実機決勝 09-20<br><span style="color:#6ED3A0">最終更新 2026-09-20 未明（SIM選抜戦を通過・実機決勝の当日朝まで・雨天決行）</span> ・ 初めて読む方は「はじめに」タブから</p>
     <h1>決勝ブラッシュアップ台帳</h1>
     <p class="thesis">09-05に公式ルールが確定し、更新版AWSIMの実測が出そろった。決勝は<b>構造的に荒れる</b>——追突が5倍、罰で這うとBLOCK+20秒が乗り、全車が150ms古い世界を見る。<b>実力より「事故の連鎖に巻き込まれたか」が順位を動かす。</b>だから「荒れるから慎重に」ではなく<b>「荒れても連鎖しない」</b>に投資する。<br><span style="opacity:.85">★09-12：追い越しの「隙間」を広げる路線は<b>7件すべて不採用</b>で閉じ、提出物は09-10の構成に確定（F1・F2を<b>9/13に両方提出</b>）。同日、原典の目次から<b>当日手順のページを1枚読み落としていた</b>ことが分かり（会場では自分のPCでAWSIMは動かない・自己位置がずれ得る）、当日の手順（「当日運用」タブ）を全面改訂した。<br>09-08時点：連鎖切りパッケージ（N1＋BLOCK退避）採用・<b>F0b が回帰122レースで後退なし</b>＝退路確保。<b>G（壁アクセル抜き）は陽性/陰性の対照まで完了</b>。<b>安全ゲートはクラウドで6/6全PASS</b>（3/6→5/6→6/6）。残るは統合検証（9/12-13）と、新しく見つけた的<b>D4＝MPPIの低速縮退</b>だけ。</span></p>
     <div class="facts">
@@ -673,6 +673,41 @@
 
 <div class="panel" id="p-now" role="tabpanel" aria-labelledby="tab-now" hidden>
   <div class="wrap">
+    <div class="block">
+      <h2 class="sec">★09-19 夜 — SIM選抜戦を通過（4チーム中2位）。明日の実機決勝は<b>大雨・雨天決行</b></h2>
+      <p class="lede">SIM選抜戦は<b>試合内2位＝実機決勝へ進出</b>。明日（9/20・シティサーキット東京ベイ）は予報が大雨で、運営は雨天決行。提出物（F1）は<b>9/14で確定済みでコードは変えられない</b>ので、今夜は「<b>当日に手入力でできること</b>」を公式の原文と提出コードから洗い出し、SIMで検証している。</p>
+      <div class="gap hot">
+        <h4>★結論 — 主＝launch の数字を4つ書き換えて Y（自動）で走る／X は直前の回避だけ</h4>
+        <p><b>コーナー速度を決めているのは <code>ay_max</code> ただ1つ</b>（<code>v = √(ay_max/κ)</code>）で、出荷値 11.5 は半径4 mのヘアピンでも目標 6.8 m/s＝実機の上限 25 km/h（6.94 m/s）では<b>ほぼ全コーナー全開</b>の設定。濡れた路面では確実に滑る。<br>
+        ところが <code>ay_max</code>・<code>v_max</code>・<code>a_max</code> は<b>起動時に1回読むだけ</b>（<code>core/mppi.py</code> がコーナー目標速度を焼き込む）。走行中の <code>ros2 param set</code> は<b>成功と表示され <code>get</code> も新しい値を返すのに、挙動は変わらない</b>。走行中に効くのは重み6個（<code>w_cte w_head w_speed w_prog w_obs sigma_steer</code>）だけで、その中に速度を落とせるものは無い。<br>
+        ⇒ <b>主</b>：<code>mpc.launch.xml</code> の既定値の数字を<b>最初の Autoware 起動の前に</b>4つ書き換える（再ビルド不要・走行枠を消費しない）。<b>この経路そのものを SIM で通した</b>（env を1つも渡さず、手入力と同じ <code>sed</code> を当てた launch で6周 351.3 s・罰0・<code>ros2 param get</code> 一致）。書き換えを断られたら、運営に車両側の速度上限を下げてもらう。</p>
+      </div>
+      <div class="scroll">
+      <table class="tbl">
+        <thead><tr><th style="width:26%">つまみ（<code>mpc.launch.xml</code> の行）</th><th class="n">出荷値</th><th class="n">W3 最初</th><th class="n">W2</th><th class="n">W1</th><th>意味</th></tr></thead>
+        <tbody>
+          <tr class="hi"><td><code>ay_max</code>（192行）</td><td class="n">11.5</td><td class="n"><b>3.0</b></td><td class="n"><b>4.0</b></td><td class="n"><b>5.0</b></td><td>コーナーの目標速度＝雨の主つまみ</td></tr>
+          <tr><td><code>v_max</code>（435行）</td><td class="n">10.0</td><td class="n"><b>4.5</b></td><td class="n"><b>5.0</b></td><td class="n"><b>6.0</b></td><td>直線の上限。<b>他車を避ける切り返しを抑えるのはこちら</b></td></tr>
+          <tr><td><code>a_max</code>（434行）</td><td class="n">2.0</td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td class="n"><b>1.2</b></td><td>立ち上がりの空転を抑える</td></tr>
+          <tr><td><code>track_bound_clearance</code>（199行）</td><td class="n">0.85</td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td class="n"><b>1.0</b></td><td>壁からの余裕（幾何の必要値 0.999 m）</td></tr>
+          <tr class="hi"><td><b>実際に出る横加速度</b> p95／最大 [m/s²]</td><td class="n">10.7／14.9</td><td class="n"><b>4.0／5.1</b></td><td class="n">4.9／6.1</td><td class="n">6.4／8.2</td><td>★<b><code>ay_max</code> の約1.5倍が出る</b>（目標速度は上限ではない）</td></tr>
+          <tr><td>SIM 清走 6周 ／ 1周</td><td class="n">240 s／40 s</td><td class="n">464 s／78 s</td><td class="n">416 s／69 s</td><td class="n">351 s／58 s</td><td>全本 罰0・脱出0・29.8 Hz 以上。7分で W3 は約5.4周</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="prose">⚠️ <b>値は実機で未較正</b>（SIM に雨の物理は無い）。SIM で確かめたのは「この値と手順でスタックが壊れないか」と「出る横加速度」だけ。当日は <b>W3 から入り</b>、自由走行でまったく滑らず、かつ1周78秒が低速走行の反則に掛かりそうなら1回だけ W2 へ。W1 は路面が乾きかけているときだけ。触らないもの：<code>sdf_margin</code>・N1・G・隙間の閾値（門を狭めると雨で逆効果＝09-11 のサロゲート）。<br>
+      <b>X モード（ステアのみ自動）は「壁、または動きのおかしい他車の直前に X → ブレーキ → すぐ Y」の1動作だけに使う</b>（利用者の実感：手動で SIM を走らせると壁にぶつかってばかりで、X の介入は難易度が高い）。</p>
+      <div class="gap hot">
+        <h4>★実機決勝の順位は「反則の少なさ」が先（原典 <code>sw-class.html</code>）</h4>
+        <p><b>反則回数が少ないほど上位 → 同数なら周回数＋セクション数 → SIM決勝の順位。</b>反則＝衝突・進路妨害・コース端以外の停車・長時間停車・<b>低速走行（所定の時間以内に1周しない）</b>・手動走行（3回につき1回）。<b>X（ステアのみ自動）は反則にならない。</b><br>
+        ⇒ 雨では<b>遅くても当てない方が勝つ</b>。ただし「所定の時間」が原文に無い（W2 は1周 69 s・W1 は 58 s）＝<b>朝いちに運営へ聞く最優先の項目</b>。</p>
+      </div>
+      <div class="gap ok">
+        <h4>夜間検証の結果（09-19 21:50 〜 09-20 02:10・計32本）</h4>
+        <p>清走 13本（W0〜W3）<span class="st st-ok">✅ 全本 罰0・脱出0</span>／<b>明日の経路そのもの</b>（env なし・手入力の <code>sed</code>）<span class="st st-ok">✅ 351.3 s＝env 経由と0.3 s差</span>／止まった車が複数いる土俵 6本 <span class="st st-wip">舵は2.3倍・横加速度は清走と同じ・もがく車に接触</span>／4台の交通 4レース <span class="st st-ok">✅ 16台とも6周・脱出連鎖なし</span>／蛇行の備え 4本 <span class="st st-ok">✅ 速度を下げると縮む・<code>w_cte</code> は効かない</span>／X モードの代理 <span class="st st-ng">⚠️ 止めて1.5秒で後退の脱出が発動</span>。詳細は実験ログ。</p>
+      </div>
+    </div>
+
     <div class="block">
       <h2 class="sec">★09-12 夜 — 外部相談の回答と、残り7日の配分を決めた</h2>
       <p class="lede">台帳を4通に圧縮して外部のLLMに相談した。回答は <b>A（D4b・弧長刻み）不採用／B（CMA-ES）不採用／C（ブースト見直し）条件つき／D は「率の推定」ではなく「失敗モードの分類」として必要</b>。⚠️ <b>回答はDの途中で切れており、E・Fと我々の暫定案への賛否は未取得</b>（残りを取りに行く）。</p>
@@ -1354,6 +1389,51 @@
       </div>
 
       <!-- LOG:NEW ここに新しい記録を追加する -->
+
+      <article class="log">
+        <div class="logdate"><b>09-19</b>夜・実機前夜</div>
+        <div class="logmain">
+          <div class="loghead"><h4>SIM選抜戦を通過（4チーム中2位）→ 明日の実機決勝は<b>大雨・雨天決行</b>。「当日に手入力でできること」を原典と提出コードから確定し、雨の値を SIM で検証</h4><span class="st st-ok">✅ 手順は SIM で通した</span> <span class="st st-wip">値は実機で未較正</span></div>
+          <p class="logmeta">土俵：清走（<code>clean_ab.sh</code>・1台6周・N1/G は F1 の値）／判定 <code>rain_smoke_report.py</code>（<b>走らせる前に書いた</b>）／鎖 <code>rain_verify_chain.sh</code>。合格線：6周完走・罰0・脱出0・Hz 最小 ≥29.5・2〜6周目の幅 &lt;2.0 s</p>
+
+          <p><b>① 前提の確定（提出コード F1_real_0912）。</b><code>ay_max</code>・<code>v_max</code>・<code>a_max</code>・<code>track_bound_clearance</code> は MPPI ノードが<b>起動時に1回読むだけ</b>で、set-parameters のコールバックが無い。
+          走行中に効くのは毎tick <code>get_parameter</code> している重み6個だけ。<b><code>ros2 param set … ay_max</code> は成功し <code>get</code> も新値を返すが、<code>v_target_ref</code> は焼き込み済みで挙動は変わらない</b>＝確認手順が嘘をつく。
+          env（<code>MPPI_AY_MAX</code> など）をコンテナへ渡すのは我々の <code>docker-compose.yml</code> で、提出 tar に無い＝会場では効かない。⇒ 残る経路は <b>launch の既定値の書き換え＋再起動</b>だけ。</p>
+
+          <p><b>② 原典を生の HTML で読んだ。</b>別のセッションが「launch の書き換えは禁止事項欄にある＝やらない」と結論していたが、<b>読み違い</b>。<code>kart-finals.html</code> の操作一覧は「非推奨（反映に Autoware の再起動が必要）」、<code>operation.html</code> は「再起動は可能ですが、限られた走行枠を消費するため推奨しません」。「不可」は4項目だけ。
+          <code>sw-class.html</code>：実機決勝の順位は<b>反則回数 → 周回数＋セクション数</b>。「自動走行」と「ステアのみ自動」のみ許可、手動走行は3回につき反則1回。</p>
+
+          <p><b>③ Q1 の結果（4本・全数合格）。</b>W1（5.0/6.0/1.2/1.0）＝<b>351.0・350.1 s</b>、W2（4.0/5.0/1.0/1.0）＝<b>416.3・415.7 s</b>。全本 罰0・脱出0・最小 29.83 Hz・周回の幅 0.66〜1.11 s・cte p90 0.35〜0.40 m・計画の壁余裕 p10 0.70〜0.76 m。
+          陽性対照＝走行中のコンテナで <code>ros2 param get</code> が 5.0/6.0/1.2/1.0/4.0/1.0 を返すことを確認（規律：新しい env の A/B は、走らせる前に実効値を読む）。
+          ⇒ <b>低い速度でも発振・床張り付き・脱出連鎖は出ない。</b>W2 は7分に余裕4秒＝脱出が1回入れば6周に届かない。</p>
+
+          <p><b>③-2 Q2・Q3 の結果（23:10）。</b>W0（6.0/6.5/1.2/1.0）＝<b>325.8〜328.5 s</b>（4本・罰0・脱出0）。
+          <b>Q3＝明日の経路そのもの</b>：env を<b>1つも渡さず</b>（コンテナ内の MPPI_/ESCAPE_ 変数 0 個を確認）、手入力カードと同じ <code>sed</code>（出荷→W2→W1）を当てた F1 の launch を、09-16 に焼いたままの eval イメージへ被せて起動。
+          <code>ros2 param get</code> は 5.0/6.0/1.2/1.0/4.0/1.0 で一致、<b>6周 351.3 s・罰0・脱出0・29.92 Hz</b>＝env 経由の Q1（351.0・350.1 s）と <b>0.3 s 差</b>。⇒ <b>再ビルドなしで「数字を書き換えて再起動」が効く</b>ことを走らせて確かめた。</p>
+
+          <p><b>③-3 ★<code>ay_max</code> は実現の上限ではない（00:50）。</b>清走のログ（2 Hz の v×Δyaw/Δt）から実現横加速度を出すと、<b>名目の約1.5倍</b>：W1（5.0）＝p95 6.4／最大 8.2、W2（4.0）＝4.9／6.1、<b>W3（3.0/4.5/1.0）＝3.95／4.9〜5.1</b> m/s²。
+          原因は、目標速度を重みで追っているだけでコーナーへ 0.5〜0.7 m/s 速く入ることと、追従の遅れで実半径が参照線より小さいこと。中間の 3.5/5.0 は W2 とほぼ同じ（効いているのは <code>v_max</code>）で採らない。
+          ⇒ <b>最初に入れる値を W2 から W3 に下げた</b>。代償は1周 77〜78 s（7分で約5.4周）＝低速走行の反則の「所定の時間」次第。</p>
+
+          <p><b>③-4 止まった車が複数いる土俵（利用者の指摘「スタック車両が複数あると細かい回避でハンドリングが増え、雨ではスリップしやすい。単独走行では現れないリスク」・6本）。</b>
+          コードの事実：MPPI のロールアウトに横加速度の罰は無く、<code>ay_max</code> は参照線（と平行線）の目標速度にしか効かない＝回避の切り返しを抑えるのは <code>v_max</code>。
+          土俵：ポールの車は <code>v_max</code> 0（実際は 0.3 m/s で這って壁に当たり続ける）／1台は45秒後に Autoware を落として静止／1台は普通に走る／自車は最後尾。
+          結果：<b>舵は清走の2.3倍</b>（p95 0.23→0.53 rad）だが、<b>横加速度のピークは清走とほぼ同じ</b>（W3 5.1→5.3・W2 6.1→6.3・W1 8.2→8.3）＝舵が増えるのは低速で回り込む場面だから。<b>出荷値のままだと最大 14.9 m/s²</b>。
+          自車の接触9回のうち<b>7回が這っている車・完全に静止した車とは0回</b>。脱出と罰は本ごとのばらつきが大きく（W2 の脱出 7回と0回）、値との関係は6本では言えない。</p>
+
+          <p><b>③-5 4台の交通・蛇行・X モード（02:00）。</b>4台（W3/W2/W1/出荷値）×4レース＝<b>16台とも6周完走</b>・罰は1台あたり最大1・脱出連鎖なし・全車 30 Hz。
+          蛇行の代理（舵モデルの遅れを 0.25→0.08 s に外す）：舵の反転 2.2→7.5 回/周で土俵は成立、<b>速度を下げると横ずれ p90 が 0.79→0.47→0.36 m に縮む</b>。走行中の <code>w_cte</code> 100 は反映されたが効かず、手順から外した。
+          X モードの代理：ブレーキで止めて<b>1.5秒後に後退の脱出が発動</b>（陽性対照）。一方、計画より遅く走っても舵は乱れない（横ずれ p90 0.24 m・罰0）。</p>
+
+          <p><b>④ 手入力の経路の静的確認。</b>F1 の実ファイルで <code>MPPI_AY_MAX 11.5</code> など4つの文字列は<b>各1箇所だけ</b>に当たる／出荷→W2→W1 の <code>sed</code> の連鎖で正しい値になる／書き換え後も XML として読める／install は src への symlink（手元・eval イメージ・公式リポジトリの3つで確認）。</p>
+
+          <p><b>⑤ 昨年（2025）の一般クラス1位チームの公開資料</b>（スライドと Qiita）：雨でカーブでスピン・横加速度制限は 6.0 / 9.8 / 20.0 の3段で雨の最保守が 6.0・<b>1日目は SIM と違って蛇行し壁に何度も接触</b>（舵の応答遅れ・GNSS ノイズ・速度バイアス）。
+          ⇒ 値は制御器の名目値なので直輸入しない（我々も ay_max 11.5 で SIM 実測 12.9〜13.5）。ただし3段目 W0（6.0/6.5/1.2）を追加し、<b>蛇行を未対策リスクとして Q4 で検証</b>する。</p>
+
+          <p class="verdict"><b>決めたこと。</b><code>mpc.launch.xml</code> の数字4つを<b>最初の起動の前に W3 へ</b>（滑らず、低速走行の反則に掛かりそうなら1回だけ W2。W1 は乾きかけのときだけ）。最初から Y（自動）。X は「壁か、動きのおかしい他車の直前に X → ブレーキ → すぐ Y」の1動作だけ。蛇行したら1段下げる。走行中に <code>ay_max</code> を <code>param set</code> しない。
+          <b>次回への宿題</b>：公式は「走行中に変えたい値は dynamic reconfigure 対応で実装」を提出前の要件として挙げていた（対象に「目標速度・加減速度の上限」を明記）。速度系を動的更新に入れず、<code>get</code> が真実を返さないパラメータを declare したままにしたのが、当日のレバーを launch 1本に狭めた原因。</p>
+        </div>
+      </article>
 
       <article class="log">
         <div class="logdate"><b>09-18</b>会場練習</div>
@@ -2693,6 +2773,56 @@
 <div class="panel" id="p-day" role="tabpanel" aria-labelledby="tab-day" hidden>
   <div class="wrap">
     <div class="block key">
+      <h2 class="sec">★9/20 実機決勝・雨天決行 — 手入力で直すのは <code>mpc.launch.xml</code> の数字4つだけ（09-19 夜）</h2>
+      <p class="lede">読み上げカードに<b>雨の実機の2枚</b>（①手入力の手順 ②値の選び方と判断）を足した（<code>docs/race_day_card.html</code>・印刷用 <code>docs/race_day_card.pdf</code> の4・5ページ）。正本はランブック §6.8。ここは要点だけ。</p>
+      <div class="gap hot">
+        <h4>壁に当たる直前に X を連打 → 左トリガーでブレーキ</h4>
+        <p>押し付けたまま加速が続くと<b>ストールし、復帰の手段は無く試合終了まで停止</b>（公式）。モードの状態を確認する手段が無いので<b>ボタンは連打</b>。Y＝自動／X＝ステアのみ自動（反則なし）／A＝手動（申告必須・3回で反則1・正常位置に戻ったら5秒以内に解除）／B＝使用禁止。</p>
+      </div>
+      <h3>直すファイル（2つのパスは<b>同じ1つのファイル</b>＝どちらか片方だけ直す）</h3>
+      <pre style="overflow-x:auto;font-family:'Barlow Semi Condensed',ui-monospace,monospace;background:#DCE2E6;padding:.9rem;border-radius:3px;font-size:.86rem;line-height:1.7;white-space:pre-wrap;word-break:break-all">② 左下 monitor（車両PCの Autoware コンテナの中・ros2 もここ）＝基本
+/aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml
+ホスト側（② で書けないときだけ）
+~/aichallenge-racingkart/aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control/mpc.launch.xml
+
+cd /aichallenge/workspace/src/aichallenge_submit/aichallenge_submit_launch/launch/control
+ls -la /aichallenge/workspace/install/aichallenge_submit_launch/share/aichallenge_submit_launch/launch/control/mpc.launch.xml   ← "->" で src を指していること
+touch mpc.launch.xml && echo 書ける
+cp mpc.launch.xml /tmp/mpc.ship.xml
+sed -i 's/MPPI_AY_MAX 11.5/MPPI_AY_MAX 3.0/' mpc.launch.xml        ← W3（最初に入れる値）
+sed -i 's/MPPI_V_MAX 10.0/MPPI_V_MAX 4.5/' mpc.launch.xml
+sed -i 's/MPPI_A_MAX 2.0/MPPI_A_MAX 1.0/' mpc.launch.xml
+sed -i 's/MPPI_BOUND_CLEAR 0.85/MPPI_BOUND_CLEAR 1.0/' mpc.launch.xml
+grep -o 'MPPI_AY_MAX [0-9.]*\|MPPI_V_MAX [0-9.]*\|MPPI_A_MAX [0-9.]*\|MPPI_BOUND_CLEAR [0-9.]*' mpc.launch.xml   ← 4つの数字を読み上げて紙と照合
+W3 → W2   s/MPPI_AY_MAX 3.0/MPPI_AY_MAX 4.0/   s/MPPI_V_MAX 4.5/MPPI_V_MAX 5.0/
+W2 → W1   s/MPPI_AY_MAX 4.0/MPPI_AY_MAX 5.0/   s/MPPI_V_MAX 5.0/MPPI_V_MAX 6.0/   s/MPPI_A_MAX 1.0/MPPI_A_MAX 1.2/</pre>
+      <div class="runbook">
+        <h4>順序（すべて運営へ申告してから）</h4>
+        <ol>
+          <li>① 左上 tui の <b>1 Update the acces/brake maps and IMU bias</b> → OK</li>
+          <li>② で上の確認2行 → <code>sed</code> 4本 → <code>grep</code> で実値を読む（<code>sed</code> は左側が今の値と違うと<b>何も変えずエラーも出さない</b>）</li>
+          <li>① の <b>2 autoware-vehicle</b> → <b>3 check autoware</b>（NG が無いこと）</li>
+          <li>② で <code>ros2 param get /mppi_controller ay_max</code>（<code>v_max</code> <code>a_max</code> <code>track_bound_clearance</code> も）。<b><code>get</code> を信用してよいのは再起動の直後だけ</b></li>
+          <li><b>最初から Y（自動）</b>。コントローラ係は X と左トリガーに指を置き、壁と他車だけを見る</li>
+        </ol>
+      </div>
+      <p class="prose" style="font-size:.92rem"><b>なぜ再ビルドが要らないか</b>：実機の起動（<code>autoware-vehicle</code>）はソースを<b>コピーせずマウント</b>（<code>./aichallenge:/aichallenge</code>）し、ビルドは <code>colcon build --symlink-install</code>＝install 側の launch は src への symlink。公式リポジトリ（main・dev）も同じ構成。ビルドが要るのは <code>/aichallenge</code> を焼き込む eval イメージだけで、実機は使わない。<br>
+      <b>公式の扱い</b>：操作一覧は「launch ファイル・YAML の書き換え｜<b>非推奨（反映に Autoware の再起動が必要）</b>」「Autoware の停止・再起動｜<b>可（非推奨）</b>」。理由は「限られた走行枠を消費するため」だけ＝<b>最初の起動の前に書き換えれば当たらない</b>。「不可」は4つ：<code>ros2 topic</code> のギア／ターボ・rosbag 取得・コード変更／再ビルド・提出物差し替え。</p>
+      <div class="gap hot">
+        <h4>⚠️ X モードの罠（提出コードで確認）</h4>
+        <p>こちらのスタック判定は<b>走行モードを見ない</b>。<b>SIM で実際に起こした</b>：X の代理でブレーキ → 停止 → <b>1.5秒後に後退の脱出が発動</b>（<code>Escape started (dir=REV)</code>）。⇒ X で止めたら<b>すぐ Y へ</b>。X のまま再発進するなら<b>先に上ボタン連打でギア D</b>。動けなくなったら A（手動・申告・3回で反則1）。</p>
+      </div>
+      <div class="gap">
+        <h4>朝いちに運営へ聞く6点</h4>
+        <p>①<b>launch の数字を最初の起動の前に書き換えてよいか・② の端末でそのファイルに書き込めるか</b> ②<b>低速走行の反則の「所定の時間」は何秒以内に1周か</b>（W3 は 78 s・W2 は 69 s・W1 は 58 s。<b>78 s より短ければ W2 から入る</b>）③雨の速度制限・中止条件、<b>運営側で車両の速度上限を下げられるか</b> ④車両側のビルドは symlink install か ⑤自己位置の再設定は誰がどの画面で打つのか（④ の RViz は運営の担当）⑥自チームのモニタの写真を撮ってよいか（rosbag は運営が記録し<b>提供なし</b>＝記録は紙と写真だけ）</p>
+      </div>
+      <div class="gap">
+        <h4>09-19 SIM選抜戦で起きたこと — <code>ros2: command not found</code></h4>
+        <p>スタートで<b>4台とも走り出さず</b>、運営がシミュレーターをリセットして対処した。RViz に自車の矢印は載っていた（＝自己位置は上がっていた）ので、原因は AWSIM／通信側（<code>/clock</code>・制御モード・開始状態のどれか）と見るのが自然だが、<b>こちらは <code>ros2</code> が打てず何も確認できなかった</b>。原因は<b>コンテナの外で打ったこと</b>：<code>ros2</code> はコンテナの中だけ＝<code>make autoware-bash</code> で入ってから打つ（<code>docker exec … bash</code> で入ったら <code>source /aichallenge/workspace/install/setup.bash</code>）。実機は <b>② がコンテナの中の端末</b>なのでそこで打つ。</p>
+      </div>
+    </div>
+
+    <div class="block key">
       <h2 class="sec">★会場へ持っていく紙（09-16 確定）— <b>ネットワークが落ちたら Slack も台帳も開けない</b></h2>
       <p class="lede">会場では回線が不調だと、このページも公式ドキュメントも開けない前提で用意する。<b>以下は紙で持つ。</b></p>
       <div class="scroll">
@@ -2929,7 +3059,7 @@ A4サイズであれば、様式は問いません。自由に作成ください
         </tbody>
       </table>
       </div>
-      <p class="prose" style="font-size:.92rem">順位は<b>①反則回数が少ない ②周回数＋セクション数が多い ③SIM決勝順位</b>。<b>時間内自由走行型</b>（規定時間<b>7分</b>・周回数の上限なし）で、SIM決勝の<b>上位16チーム</b>が進出する。走行間隔は安全のためSIMより長く取られる。</p>
+      <p class="prose" style="font-size:.92rem">順位は<b>①反則回数が少ない ②周回数＋セクション数が多い ③SIM決勝順位</b>。<b>時間内自由走行型</b>（規定時間<b>7分</b>・周回数の上限なし）で、SIM決勝の<b>各試合の上位2チーム（クラスごとに4試合＝8チーム）</b>が進出する（★09-19 訂正：以前は「上位16チーム」と書いていたが、原典 <code>sw-class.html</code> は「各クラス4試合行い、各試合の上位2チームが実機決勝に進出」）。走行間隔は安全のためSIMより長く取られる。</p>
       <div class="scroll">
       <table class="tbl">
         <thead><tr><th style="width:20%">役割</th><th style="width:24%">職掌</th><th>主な役割</th><th style="width:14%">担当者</th></tr></thead>
@@ -2952,7 +3082,8 @@ A4サイズであれば、様式は問いません。自由に作成ください
           <li>★<b>決勝は3本ある</b>（09-16 訂正）：15:00 決勝 一般クラス → 15:40 決勝 学生クラス → <b>16:30 決勝 クラス混在＝グランドファイナル</b>。準決勝4本と合わせて<b>計7ヒート</b></li>
           <li>★<b>ランオーダーは当日の朝までに発表</b>。出場チームの発表は<b>19日のS2R終了後</b>（＝19日の夜に分かる）</li>
           <li>★<b>20分の練習走行中にインタビューとチーム紹介が行われる</b>＝GS（ゲストスピーカー）の出番。<b>MC席で実況中継</b>するので、SIMの説明員と同じ想定問答をそのまま使う</li>
-          <li>車両は <b>TOM'S製EVカート2024年仕様・改</b> 4台、<b>最高速度は約30 km/h</b>（実機性能上限）</li>
+          <li>車両は <b>TOM'S製EVカート2024年仕様・改</b> 4台、<b>最高速度は約25 km/h（6.9 m/s）</b>（★09-19 訂正：案内PDFは約30 km/h だが、原典 <code>kart-finals.html</code>・<code>sw-class.html</code> は「実車両の上限速度は 25 km/h 程度」）</li>
+          <li>★<b>09-19 訂正・時間割は原典 <code>kart-finals.html</code> が正</b>：準決勝60分＝5分 入れ替え／<b>10〜25分 自由走行（パラメータ調整）</b>／10分 練習試合／7〜15分 試合走行（7分）／5分 採点。決勝45分＝5分／<b>0〜15分 待機（自由走行なし・遠隔手動の練習のみ）</b>／5分 練習試合（2周だけ）／7〜15分 試合走行／5分。⇒ <b>調整できるのは準決勝の自由走行だけ</b>。全体は 08:50 開会・09:00〜13:00 準決勝4試合・14:30 決勝 一般・15:15 決勝 学生・16:45 クラス混在・17:30 閉会</li>
         </ul>
       </div>
       <p class="prose" style="font-size:.92rem">競技中はコース内に絶対に入らない。運営が危険と判断した場合は緊急停止・車両移動が行われる可能性がある。当日緊急連絡先：070-1067-7180（9/18-20のみ）。</p>
